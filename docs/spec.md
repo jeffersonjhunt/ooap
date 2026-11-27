@@ -2,31 +2,43 @@
 
 Status: draft for the agent extending the OO-1 emulator, 2026-11-14; revised 2026-11-27 for GW-BASIC's MBF32 and
 MBF64 formats (the OO-1 GW-BASIC is a translation of Microsoft's, not a 6502 Microsoft BASIC).
+Revised 2026-11-27 for the new bus: module ID 5 as a normal card (a slot or the expansion bus), DMA by module ID on
+a channel OODOS assigns with WIDE words on VDATA, /WAIT for wait states, the 8.18 MHz design clock, vector memory's
+proposed range at `$E40000`, and the machine wiring corrected to today's emulator (the owner's decisions,
+[hw/roadmap.md](../roadmap.md#decided-and-still-open)).
 Design source of truth: [ooap-design.md](ooap-design.md), in this folder. Where this spec and the design document
 disagree, stop and ask the owner. Where this spec is more precise (bit layouts, file formats, emulator wiring), it
 is the proposal to implement, and the design document gets updated to match.
 
 ## 0. Read this first
 
-OO-AP is a microcoded array processor (bit-slice style, 1970s attached-processor model) on the OO-1 backplane as
-module ID 5, ROM B, reached through the Game Cart edge connector. This pass builds it as an emulator device: phase 1
-of the design document's implementation path. The emulator device becomes the reference that the later FPGA and
+OO-AP is a microcoded array processor (bit-slice style, 1970s attached-processor model): a normal card on the OO-1's
+new bus, module ID 5, in a backplane slot or on the expansion bus (the board design's choice; the emulator models
+the bus, not where the card sits). This pass builds it as an emulator device: phase 1 of the design document's
+implementation path, run in parallel with the work before OODOS 1.0 (the owner, 2026-11-27). The emulator device becomes the reference that the later FPGA and
 discrete builds must match, cycle for cycle.
 
 Before writing code, read:
 
 - [AGENTS.md](../../AGENTS.md): the owner's rules. Especially: OODOS owns interrupts, DMA channels and the north
-  bridge's windows; interfaces only grow; ask the owner before changing an interface.
+  bridge's windows; interfaces programs use change freely before OODOS 1.0, each change named, and only grow after
+  it; no superseded hardware and no version gates before 1.0.
 - [emulator/README.md](../../emulator/README.md) and [emulator/docs/EMULATOR_PLAN.md](../../emulator/docs/EMULATOR_PLAN.md).
 - [hw/design.md](../design.md): "North bridge registers" (I/O blocks at `$C000 + ID × $80`, the ID byte at `+$7F`,
-  the window format with the ROM bit), "Module decode", "DMA", "DMA registers", "Interrupts", "Emulator".
-- [hw/modules.md](../modules.md): the 62-pin bus and the module ID list.
-- `emulator/components/bus/include/device.h` and `decoder.h`: the `Device` interface, spaces, mappings, wait
-  states, DRQ and /DACK.
+  the window format, WINnH), "The new bus" and "The physical map on the new bus" (memory by address, the region
+  kept for cards' memory), "The DMA controller, revision 2" (the poll, the grant, CARD's MODULE and WIDE),
+  "16-bit transfers", "One backplane", "Wait states and the read budget" (/WAIT), "Interrupts", "Emulator".
+- [hw/modules.md](../modules.md): the new bus's 98-pin draft pin-out and the module ID list.
+- [hw/clock-8mhz.md](../clock-8mhz.md): the 8.18 MHz design clock, and [hw/future/dma-rev3.md](../future/dma-rev3.md):
+  the DMA campaign, WIDE on the cards and the transfer framework.
+- `emulator/components/bus/include/device.h` and `decoder.h`: the `Device` interface, spaces, mappings, /WAIT
+  (a mapping's `wait`), /DREQ (`drq()`, a mapping's `Dreq::Wired`) and the grant's hooks (`dack_read`,
+  `dack_write` and their `_word` forms).
 - `emulator/components/machine/machine.cpp`: how a machine-file line becomes a device (the `video` and `aperture`
   pair is the closest model).
-- `emulator/components/devices/include/video_card.h` (`VideoAperture` forwarding to its card) and
-  `sound_card.h` (a timed card with its own processor, DRQ on a channel, an ID byte).
+- `emulator/components/devices/include/video_card.h` (`VideoAperture` forwarding to its card, and the port's word
+  grant as two PDATA accesses) and `sound_card3.h` (a timed card with its own processor, /DREQ by its module, an
+  ID byte).
 - `emulator/test/host/harness.h`, `test_sound.cpp`, `test_dma.cpp`, `test_video_rev2.cpp`: how suites are
   written.
 
@@ -37,8 +49,8 @@ warning set with `-Werror`; ASan/UBSan in the `dev` preset; everything builds fo
 
 **In scope**
 
-1. The card's host interface: the register block, vector memory through the VDATA port and through ROM B's flash
-   space, the job ring, IRQ, DMA channel 3.
+1. The card's host interface: the register block, vector memory through the VDATA port (and through its memory
+   range, once that is decided: section 2), the job ring, IRQ, DMA by module ID 5 in bytes and WIDE words.
 2. A high-level execution engine (HLE) that carries out scalar commands and jobs exactly (bit-exact results) with
    modelled timing. Software (the `ooap` library, test programs, the Wolfenstein 3D work) can start against it.
 3. The microcode engine: control store, mapping RAM, Am2910-style sequencer, the 13 Am2901-style slices, the
@@ -51,46 +63,65 @@ warning set with `-Werror`; ASan/UBSan in the `dev` preset; everything builds fo
 
 **Out of scope (later passes, or the owner's call)**
 
-- The `ooap` 6502 library, BDOS functions and BIOS probe. They change OODOS interfaces, so the owner approves them
-  first (AGENTS.md). Tests in this pass drive the registers directly from C++ and from small test programs.
+- The `ooap` 6502 library, the BDOS function group, GW-BASIC's floats on the card and OO-Amp's FFT. They come after
+  OODOS 1.0, as additions (the owner, 2026-11-27). Tests in this pass drive the registers and the DMA controller
+  directly from C++ and from small test programs.
 - Game overlays (`WOLF.MC`, `DOOM.MC`) beyond what section 12 lists.
 - WebUI panels. Exposing state through the web bindings is welcome but not required.
 - The OO-2 linear map.
 
 ## 2. Machine wiring
 
-Add two lines to `machines/backplane.machine`, after `rom_b` so they win over its upper half (later mappings win):
+Add the card to `machines/backplane.machine` as the other cards are added on the new bus (read
+`emulator/components/machine/machine.cpp`'s line parser first). Put the lines in module order, before the serial
+card's:
 
 ```
-ooap     280-2FF       space=io     name=ooap  irq  drq=3          # OO-AP registers: module 5's I/O block
-ooapmem  BC000-FFFFF   space=flash  module=5  name=ooap_mem        # option ROM (block 47) + vector memory (blocks 48-63)
+ooap     280-2FF        space=io  name=ooap  irq  drq    # OO-AP: module 5's I/O block; /DREQ by module 5
+ooapmem  E40000-E7FFFF  name=ooap_mem                    # vector memory by address: proposed, the owner's to decide
 ```
 
-- Flash offsets are ROM B-relative bus addresses as the decoder spells them: ROM B is `80000-FFFFF` in flash space,
-  so block 47 is `BC000-BFFFF` and blocks 48–63 are `C0000-FFFFF`. Blocks 32–46 (`80000-BBFFF`) stay the cart's
-  (`rom_b`), which keeps the Apple IIe ROM image at the cartridge's start working.
-- Check how an `io` line gets its module ID (5 here, from offset `$280`) and how IRQL/IRQH are gathered by the
-  backplane bridge. Use the existing mechanism; don't add a parallel one.
-- `ooap` and `ooapmem` pair like `video` and `aperture`: one card per machine, `ooapmem` forwards to it, and is
-  inert (`$FF` read, writes dropped) with no card.
+- **The module ID comes from the I/O block.** A `space=io` line takes its module from its offset (`first >> 7`, so
+  5 for `280`), and must not cross a 128-byte block. Don't add `module=`: behind the north bridge only I/O lines
+  use one.
+- **The interrupt:** `irq` wires the card's `irq()`; the backplane bridge gathers IRQL and IRQH from the wired
+  mappings by their module, so OO-AP is IRQL bit 5 with no new code.
+- **DMA:** `drq` is a bare flag (since B2): the card pulls /DREQ through `drq()`, answers the controller's poll on
+  its module's data line, and a grant finds it by its module (`Decoder::dreq_from()`, `dreq_card()`). The machine file
+  names no channel. A channel serves the card when software writes its CARD with MODULE 5 (`$05`, or `$15` with
+  WIDE); no channel's reset value names module 5, so nothing is granted until one is armed, as OODOS's transfer
+  framework will do.
+- **`ooapmem` pairs with `ooap` as `aperture` pairs with `video`:** one card per machine; `ooapmem` forwards to the
+  card. With no `ooap` line it isn't mapped, as `machine.cpp` maps the aperture only with a video card, so its range
+  floats `$FF` and drops writes. It is in the memory space (no `space=`), and carries no `module=`: memory is chosen
+  by address. Check the range as the parser checks the aperture's (`E00000-E0FFFF`): 256 KB at the decided place.
+  **Until the owner decides the range** (the design document's open question), milestone 1 builds VDATA and leaves
+  `ooapmem` out; nothing else depends on it.
+- The parser's type list gains `ooap` and `ooapmem`, with "only one per machine" as the other cards have.
 - Add `Machine::ooap_card()` and the `MachineOptions` fields:
   - `ooap_microcode` (path to `AP.MC`; empty: the card starts with no microcode and runs HLE only),
   - `ooap_engine` (`hle`, `microcode`, or `check`: run both and fail on any difference; default `hle` until bank 0's
     microcode is complete),
   - `ooap_clock_hz` (the card's microcycle clock, default 25,000,000 for the FPGA build; 6,000,000 models the
-    discrete build),
-  - `ooap_chassis` (true: the external chassis, so the BIOS's expected WAIT1 setting matters; see below).
+    discrete build).
 - Emulator CLI flags mirror them: `--ooap-ucode FILE`, `--ooap-engine hle|microcode|check`, `--ooap-clock HZ`.
-- **Wait states:** the external chassis needs one wait state for ID 5 through the north bridge's WAIT1 (bits 3–2).
-  The decoder already models `wait_states(module)`. Model only what the bridge does; the card never pulls RDY.
+- **Wait states are /WAIT, a line's `wait=`** (the decoder's only source of them; the north bridge's WAIT0–3 slow
+  nothing). In a slot the card needs none: leave `wait=` off. On the expansion bus its bridge pulls /WAIT for the
+  link: model it as `wait=N` on both lines, which holds the CPU and stretches a DMA grant alike. The memory range's
+  contention wait (a host access while the datapath holds the SRAM) varies by cycle, which a mapping's constant
+  `wait` can't say; leave it unmodelled, as the video aperture's cache misses are ([hw/clock-8mhz.md](../clock-8mhz.md)),
+  and say so in the card's header.
 
 ## 3. Timing model
 
-- The decoder ticks timed devices in CPU cycles (7.15909 MHz native, about 1.02 MHz in Apple II mode). The card
+- The decoder ticks timed devices in CPU cycles: native mode is `BackplaneBridge::NATIVE_HZ`, 7,159,090 today and
+  8,181,818 once the emulator moves to the 8.18 MHz design clock (phase 2, [hw/clock-8mhz.md](../clock-8mhz.md)),
+  and Apple II mode about 1.02 MHz (`APPLE_HZ`). Take the rate from those names, never a literal. The card
   runs on its own clock: convert with an exact fixed-point accumulator (microcycles += cycles × card_hz; carry by
   cpu_hz), never floating point, so runs are deterministic and identical native and in WASM.
-- Use the north bridge's current CPU clock (`clock_hz()`), so Apple II mode's slower CPU sees the card run faster
-  per CPU cycle, as the real hardware would.
+- Use the north bridge's current CPU clock (`clock_hz()`, which is `APPLE_HZ` in Apple II mode and 0 for native,
+  meaning `NATIVE_HZ`), so Apple II mode's slower CPU sees the card run faster per CPU cycle, as the real hardware
+  would.
 - **HLE timing:** each scalar command and each job element takes the microcycle count in the table in section 7.
   BUSY stays set until that many microcycles have passed. When a routine moves to microcode, its HLE count is
   replaced by the measured count, so both engines agree (the `check` engine compares them).
@@ -140,8 +171,8 @@ Offsets are from `$C280`. The card decodes A0–A6.
   `irq()` output is `STATUS.4 && CONTROL.3`, and so drives IRQL bit 5 through the existing /IACK model. CONTROL bit 6
   clears STATUS bit 4.
 - `peek()` has no side effects (VDATA's peek doesn't step VADDR).
-- In Apple II mode (AMODE) the block is hidden like other native cards, if the bridge models that; the card keeps
-  running.
+- In Apple II mode (AMODE) the bridge sends `$C000`–`$CFFF` to the IIe's slots, not the native I/O hole, so the
+  block can't be reached, as no native card's can; the card keeps running.
 
 ## 5. Number formats
 
@@ -200,7 +231,8 @@ INT32_MAX, the clamp boundary on both sides).
 ## 6. Scalar commands (CMD)
 
 Low 6 bits: the operation. Bit 6 (`$40`): the source is R[src] instead of OPBUF. "d" and "s" are REGSEL's
-nibbles. Results are rounded per CONTROL bit 4. Version 1 of the set; it only grows.
+nibbles. Results are rounded per CONTROL bit 4. Version 1 of the set. Before OODOS 1.0 it may change, each change
+named; once software built on it ships after 1.0, it only grows (AGENTS.md).
 
 | CMD | Name | Operation |
 | --- | --- | --- |
@@ -265,10 +297,16 @@ stopped on an error restarts nothing until CONTROL reset.
 **Opcodes:** as the design document's job table: `$01` VCOPY … `$7F` SYNC, `$18`–`$1A` the fixed-point vector ops,
 `$24` VGATHER, `$35` VATAN2, `$80`–`$BF` overlay ops, `$F0`/`$F1` HOSTIN/HOSTOUT. Unknown opcode: bad descriptor.
 
-**HOSTIN / HOSTOUT on DMA channel 3:** the host programs the DMA controller's channel 3 (address, COUNT, MODE card
-to memory or memory to card), then posts the job; DST or SRC_A and COUNT give the vector-memory side. The card
-raises `drq()` while it has room or data; `dack_read()` and `dack_write()` move one byte each, fly-by; TC ends the
-job. Test it against the real `DmaController` in single, demand and block modes.
+**HOSTIN / HOSTOUT, DMA by module ID:** the host arms a channel (any of 0–7; under OODOS, the one its transfer
+framework assigns, [hw/future/dma-rev3.md](../future/dma-rev3.md)) with CARD's MODULE 5, WIDE set or clear, and
+ADDR, COUNT and MODE (card to memory or memory to card), then posts the job; DST or SRC_A and COUNT give the
+vector-memory side. The card raises `drq()` while the job has room for a word (HOSTIN) or holds one (HOSTOUT), so
+a grant never waits on it. In a byte grant `dack_read()` and `dack_write()` move one byte; in a WIDE grant
+`dack_read_word()` and `dack_write_word()` move two, the even byte (D0–D7) at VADDR and the odd (D8–D15) at
+VADDR + 1 (override both: the defaults are a byte-only card). VADDR steps by each byte; the controller sends a lone
+odd head or tail byte as a byte grant. TC ends the job. Test it against the real `DmaController` in single, demand
+and block modes, byte and WIDE, and with the card's `wait=` set (the expansion bus's bridge) to see the grant
+stretched.
 
 **Estimated microcycle counts** (HLE until measured):
 
@@ -393,12 +431,12 @@ by `--ooap-ucode` and one loaded through the registers give identical state).
 | Suite | Checks |
 | --- | --- |
 | `test_ooap_regs` | ID `$51` and "OAP", reserved bytes `$FF`, CONTROL bits, BUSY set in the CMD's own cycle, ERRCODE, IRQ through IRQL bit 5 and its acknowledge, reset keeping vector memory |
-| `test_ooap_vmem` | VDATA stepping, the two VDATA addresses, packed 4-byte elements, peek without side effects, vector memory through a window with ROM = 1, RO = 0, BLOCK = 48–63, the RO bit dropping writes, block 47 and the cart's blocks unaffected |
+| `test_ooap_vmem` | VDATA stepping, the two VDATA addresses, packed 4-byte elements, peek without side effects, and, once the memory range is decided, vector memory by address: through a window (WINnH `$0E`, BLOCK 16–31 for `$E40000`), the RO bit dropping writes, DMA memory to memory in and out of it (bytes and WIDE), the aperture at `$E00000` and the cartridge unaffected, and the range floating `$FF` with no `ooap` line |
 | `test_ooap_scalar` | Every scalar command against the golden vectors, both rounding modes, every error flag |
 | `test_ooap_gwbasic` | MBF32 and MBF64 loads and stores, and FADD, FSUB, FMUL, FDIV in single precision, against the OO-1 GW-BASIC's own routines run on the emulated 6502 (as `oodos/gwbasic/test/run6502.cpp` does): bit for bit |
 | `test_ooap_fixed` | FXMUL/FXDIV/FXRECIP against the C definitions in section 5 (millions of random cases are cheap) |
 | `test_ooap_jobs` | The ring, strides, packed mode, accumulate, stop flag, bad descriptors, FAIL_TAG, SYNC, each opcode against a C++ loop over the scalar reference |
-| `test_ooap_dma` | HOSTIN/HOSTOUT through the real `DmaController` on channel 3, all three transfer modes, TC |
+| `test_ooap_dma` | HOSTIN/HOSTOUT through the real `DmaController` on a channel whose CARD names module 5 (and on another channel, to show the channel is the software's choice), all three transfer modes, byte and WIDE grants (odd head and tail bytes as byte grants), TC, no grant with no channel armed for module 5, and a grant stretched by the card's `wait=` |
 | `test_ooap_2901` | Every source × function × destination combination of the slice model, carries and shifts, against hand-worked results |
 | `test_ooap_2910` | All sixteen sequencer instructions, pass and fail, stack full and empty, the counter, BANK |
 | `test_ooap_ucode` | The `check` engine over the vector suites: microcode and HLE identical in results, flags and microcycle counts |
@@ -409,10 +447,13 @@ use. Suites that need generated vectors exit 77 (skipped) when they're absent, l
 
 ## 12. Milestones
 
-1. **Card shell:** registers, vector memory, `ooapmem`, IRQ, machine wiring, `test_ooap_regs` and `test_ooap_vmem`.
+1. **Card shell:** registers, vector memory through VDATA, IRQ, machine wiring, `test_ooap_regs` and `test_ooap_vmem`;
+   `ooapmem` when the owner has decided the memory range.
 2. **HLE arithmetic:** formats, scalar commands, fixed point, golden vectors; `test_ooap_scalar`, `test_ooap_fixed`.
-3. **HLE jobs and DMA:** the ring, all job opcodes up to `$7F`, channel 3; `test_ooap_jobs`, `test_ooap_dma`.
-   Software can now start.
+3. **HLE jobs and DMA:** the ring, all job opcodes up to `$7F`, DMA by module ID with WIDE; `test_ooap_jobs`,
+   `test_ooap_dma`. The transfer framework's endpoint follows the DMA campaign's design
+   ([hw/future/dma-rev3.md](../future/dma-rev3.md)); until then the tests arm the controller directly. Software
+   could start against the card here; by the owner's schedule it comes after OODOS 1.0.
 4. **Microcode engine:** slices, sequencer, units, the microword header from `microword.py`, `.MC` loading, trace,
    debugger; `test_ooap_2901`, `test_ooap_2910`.
 5. **Bank 0 microcode,** in the design document's control-store map order (kernel, primitives, scalar float, fixed
@@ -427,9 +468,12 @@ and the owner gets a short report of what changed and what's still open.
 
 ## 13. Decisions to bring to the owner, not make alone
 
-- The ROM B split (registers at `$C280`, block 47 option ROM, blocks 48–63 vector memory, blocks 32–46 the cart)
-  and the ID byte `$51` with "OAP".
-- DMA channel 3, shared with general-use memory-to-memory copies.
+- The ID byte `$51` with "OAP" (the registers at `$C280`, module 5's block, are decided).
+- Vector memory's memory range (proposed `$E40000`–`$E7FFFF`), and with it the `ooapmem` line.
+- Wait states as /WAIT (proposed), not a WAIT1 setting.
+- The option ROM (proposed: none on the bus; `AP.MC` from the disk).
+- *Decided (the owner, 2026-11-27), not to reopen:* module ID 5 as a normal card; DMA by module ID on a channel
+  OODOS assigns, with WIDE on VDATA; a slot or the expansion bus is the board design's; the software after 1.0.
 - The default rounding mode.
 - Whether the card does GW-BASIC doubles in full (16 mantissa slices, or multi-pass microcode).
 - Any change to the microword layout after milestone 5 starts.

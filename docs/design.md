@@ -4,6 +4,8 @@ Nov 12, 2026 · @Jefferson · Status: Draft for review · exported from the Clau
 
 Revised 2026-11-27: the OO-1's GW-BASIC is a translation of Microsoft's GW-BASIC, so its floats are 4-byte and 8-byte MBF, not the 5-byte MBF40 this document first assumed. MBF32 and MBF64 are now load/store formats, CONTROL bit 7 is single-precision mode, the 5-byte slot-pack mode is dropped, and GW-BASIC doubles are an open question.
 
+Revised 2026-11-27 for the new bus ([hw/design.md, "The new bus"](../design.md#the-new-bus-memory-by-address-dma-by-module-id-one-backplane); the owner's decisions in [hw/roadmap.md](../roadmap.md#decided-and-still-open)): OO-AP is a normal card, module ID 5, in a backplane slot or on the expansion bus (BR0–BR2), not ROM B through the Game Cart edge. Its DMA is by module ID on a channel OODOS assigns through the transfer framework, with WIDE words on VDATA, not DRQ3 and /DACK3. A slow path pulls /WAIT; the design clock is 8.18 MHz ([hw/clock-8mhz.md](../clock-8mhz.md)); there is no +24 V. Vector memory leaves ROM B's flash blocks for a proposed range of its own in the 24-bit map. The datapath, the microcode, the formats, the jobs, the register offsets and the game work are unchanged.
+
 ## Overview and goals
 
 OO-AP is a microcoded floating-point array processor card for the OO-1 (6502) and OO-2 (65816), modelled on 1970s attached array processors and bit-slice FPUs. It is built three times from one microcode source: a C++ emulator (a device in the OO-1 emulator, native and WASM), then an FPGA card, then a discrete-logic card.
@@ -67,7 +69,7 @@ Each microword selects one D-bus source, one operation in each slice group, and 
 
 **A vector job, start to finish**
 
-1. The host copies operands into vector memory (VDATA port or linear map) and writes a descriptor into the job ring.
+1. The host copies operands into vector memory (VDATA port, by DMA or the CPU, or its memory range) and writes a descriptor into the job ring.
 2. The host bumps HEAD. The sequencer's idle loop sees a job pending and MAPs the opcode to its routine.
 3. The routine loads pointers and the element count, then loops: read slots onto the D bus, compute in the slices, write results back over the Y bus.
 4. At the end it writes DONE\_TAG, advances TAIL, and raises IRQ if the descriptor asked for it.
@@ -316,13 +318,13 @@ The card has 256 KB of its own SRAM, organised as 32K 8-byte slots. The host wri
 | `$80` | RAYCAST | Game overlay: Wolfenstein 3D–style grid ray cast, one result per column (see Game workloads) |
 | `$81` | WALLCOLS | Game overlay: DOOM `R_RenderSegLoop` column math for one seg |
 | `$82` | PLANEROWS | Game overlay: DOOM `R_MapPlane` row math for one visplane |
-| `$F0` / `$F1` | HOSTIN / HOSTOUT | Bus-master copy between host memory and vector memory, only if the backplane supports it (open question) |
+| `$F0` / `$F1` | HOSTIN / HOSTOUT | DMA copy between host memory and vector memory through VDATA: the card requests on /DREQ and the DMA controller grants module 5, on a channel OODOS assigns (see Host interface) |
 
 ## Host interface
 
-Both machines see the same 32-byte register window with the same offsets. The card never stretches the bus. The OO-2 differs only in how it reaches vector memory: a linear 24-bit map instead of a data port.
+Both machines see the same 32-byte register window with the same offsets. The registers and the VDATA port answer with no wait state; only a slower path (the memory range while the datapath holds it, or the expansion bus's link) pulls /WAIT (see Backplane attachment). The OO-2 differs only in how its CPU reaches vector memory: by long addresses straight into the card's memory range, where the OO-1 maps a window onto it.
 
-**Register window** (ROM B's I/O block, `$C280`–`$C2FF`: module ID 5 × `$80`. Offsets `$20`–`$7B` are for later registers; `$7C`–`$7E` read "OAP" and `$7F` is the ID byte, as every card's block ends)
+**Register window** (module 5's I/O block, `$C280`–`$C2FF`: ID 5 × `$80`, chosen by PS0–PS3 = 5 with /MEM and /DMA high. Offsets `$20`–`$7B` are for later registers; `$7C`–`$7E` read "OAP" and `$7F` is the ID byte, as every card's block ends)
 
 | Offset | Name | R/W | Contents |
 | --- | --- | --- | --- |
@@ -340,7 +342,7 @@ Both machines see the same 32-byte register window with the same offsets. The ca
 | `$12` | DONE\_TAG | R | TAG of the last finished job |
 | `$13` | FAIL\_TAG | R | TAG of the job that set ERR |
 | `$14`–`$16` | VADDR | R/W | 18-bit vector-memory byte pointer |
-| `$18`–`$19` | VDATA | R/W | Data port; every access steps VADDR. Two addresses, so one 16-bit 65816 access moves two bytes |
+| `$18`–`$19` | VDATA | R/W | Data port; every access steps VADDR. Two addresses, so one 16-bit 65816 access moves two bytes. It is also the card's DMA data register, 16 bits wide: a WIDE grant moves a word, the even byte (D0–D7) at VADDR and the odd (D8–D15) at VADDR + 1, and VADDR steps by 2 |
 | `$1A`–`$1B` | UPC | R | Current microaddress (debug) |
 | `$1C`–`$1D` | UBRK | W | Microcode breakpoint address |
 | `$1E` | UCODE | W | Microcode load port: 9 bytes per word, address steps automatically |
@@ -361,58 +363,73 @@ That is about 22 bus accesses. Writing CMD sets BUSY in the host clock domain im
 |  | OO-1 (6502) | OO-2 (65816) |
 | --- | --- | --- |
 | Register window | 32 bytes in the I/O page | Same window and offsets, in both emulation and native mode |
-| Vector memory | VADDR/VDATA port; a 16 KB aperture slot as well, if one is free | All 256 KB mapped linearly in four banks (bank numbers TBD), plus the port |
-| Bulk copy | About 14 cycles per byte (`LDA (zp),Y` / `STA VDATA` / `INY` / `BNE`) | About 7 cycles per byte with `MVN` to the linear map; 16-bit stores to VDATA cut loop overhead |
+| Vector memory | VADDR/VDATA port; any 16 KB of the card's memory range through a window, once the range is settled (see Backplane attachment) | All 256 KB at the card's memory range by long address (proposed `$E40000`–`$E7FFFF`, banks `$E4`–`$E7`), plus the port |
+| Bulk copy by the CPU | About 14 cycles per byte (`LDA (zp),Y` / `STA VDATA` / `INY` / `BNE`) | About 7 cycles per byte with `MVN` into the memory range; 16-bit stores to VDATA cut loop overhead |
+| Bulk copy by DMA | HOSTIN/HOSTOUT: fly-by on VDATA, with WIDE a word a cycle, about half a cycle per byte | The same, the same card |
 | Pointers | 16-bit, zero page | 24-bit long pointers, direct page |
-| Interrupts | /IRQ, shared; STATUS bit 4 identifies the card | Same, through the native-mode IRQ vector |
+| Interrupts | /IRQ, shared; IRQL bit 5 (ID 5) and STATUS bit 4 identify the card | Same, through the native-mode IRQ vector |
 | Library build | ooap, 6502 | ooap, 65816: same API, 16-bit registers |
-| Bus-master copies | HOSTIN/HOSTOUT, if the backplane supports DMA | Same, with 24-bit host addresses |
 
 **Electrical and timing**
 
-- Signals: decoded chip select, A0–A4, D0–D7, R/W, PHI2, /RESET, /IRQ (open collector). The OO-2's linear map also needs the latched bank byte from the backplane.
-- The card runs on its own oscillator. Host writes land in registers clocked by PHI2, and commands cross to the card clock through two-flop synchronisers (a flip-flop handshake in the discrete build). RDY is never pulled.
-- The FPGA build uses 74LVC245-class level translation to the 5 V backplane, the same as the video card. The discrete build is 5 V native.
+- Signals: PS0–PS3 (the card's ID, 5), /MEM, /DMA, /IACK, A0–A6 for the registers, D0–D15, RWB, /OE, /WORD, PHI2, /RESET, /IRQ, /DREQ, TC and /WAIT (open drain). The memory range, if it is taken, adds A18–A23 with /MEM low. The 98-pin edge carries A16–A23 from the CPU card ([hw/modules.md](../modules.md#bus-pin-out)), so the OO-2's long addresses need no bank latch on the card: the north bridge latches the 65816's bank byte on the CPU card ([hw/design.md](../design.md#future-a-65c816-and-16-mb)).
+- The card runs on its own oscillator. Host writes land in registers clocked by PHI2, and commands cross to the card clock through two-flop synchronisers (a flip-flop handshake in the discrete build). RDY is never the card's: it is the DMA controller's and the Console card's. A card that needs time pulls /WAIT, and the north bridge turns it into RDY ([hw/design.md](../design.md#wait-states-and-the-read-budget)).
+- The design clock is 8.18 MHz: 122.2 ns a cycle, about 27.5 ns to spare on a card's CPLD register read and 47.2 ns for memory over the backplane ([hw/clock-8mhz.md](../clock-8mhz.md)). The register window answers from latches, and VDATA from a read-ahead latch and a small write buffer, so neither needs a wait state in a slot.
+- The bus is 5 V only ([hw/modules.md](../modules.md)). The FPGA build uses 74LVC245-class level translation on the card, the same as the video card; the discrete build is 5 V native.
 
-## Backplane attachment and external chassis
+## Backplane attachment
 
-The OO-1 backplane (62-pin ISA-style, `modules.md`) carries everything OO-AP needs, including DMA. Module ID `0xF` is reserved for the network card, so OO-AP answers ROM B's ID `0x5` and plugs into the Game Cart port's external edge connector. Its chassis has a pass-through cart slot, so carts still work with it attached. Precedent: the C64 expansion port carried the full bus, and Commodore's RAM Expansion Units did DMA through it.
+OO-AP is a normal card on the new bus ([hw/design.md, "The new bus"](../design.md#the-new-bus-memory-by-address-dma-by-module-id-one-backplane)): module ID `0x5`, one of the six IDs freed when memory came to be selected by address ([today's cards and their IDs](../design.md#one-backplane-the-slots-and-the-reserved-pins)). ID `0xF` is the idle bus's, never a card's. ROM B is the game cartridge, a card of its own selected by its address, and OO-AP has no part in it. The card sits in a backplane slot or on the expansion bus (BR0–BR2); which one is the board design's choice (the owner, 2026-11-27), and everything below holds for both.
 
 **Signal use**
 
 | Backplane signal | OO-AP use |
 | --- | --- |
-| D0–D7, RWB, /OE, PHI2 | Register window, VDATA port, aperture reads and writes |
-| PS = `0x5`, I/O hole | Registers in ROM B's I/O block, `$C280`–`$C2FF` (ID 5 × `$80`); the card decodes A0–A6, ID byte at `+$7F` |
-| PS = `0x5`, flash space | ROM B's 512 KB (a window's ROM bit, blocks 32–63), split by the chassis: blocks 48–63 (the upper 256 KB) are OO-AP's vector memory, read and write; block 47 is the OO-AP option ROM; blocks 32–46 go to the cart slot. A window with ROM = 1, RO = 0 and BLOCK = 48–63 shows 16 KB of vector memory |
+| PS0–PS3 = `0x5`, /MEM and /DMA high | Registers in module 5's I/O block, `$C280`–`$C2FF` (ID 5 × `$80`); the card decodes A0–A6, ID byte at `+$7F` |
+| D0–D15, RWB, /OE, /WORD, PHI2 | Register window and VDATA on D0–D7 (byte cycles); a WIDE DMA grant on VDATA on D0–D15 (a word cycle, /WORD low); reads and writes of the memory range, bytes or words |
+| /MEM low, A18–A23 | The card's memory range, if it is taken (proposed `$E40000`–`$E7FFFF`, see below): the card answers by address, as the video card answers its aperture at `$E00000` |
+| /DREQ, /DMA with PS0–PS3 = `0x5`, TC | **HOSTIN/HOSTOUT.** The card pulls /DREQ while a job wants data and has room (or has data); in the DMA controller's poll (/DMA and /IACK low) it pulls D5; in a grant (/DMA low, /IACK high, PS = 5) VDATA moves a byte, or a word with WIDE, fly-by; TC ends the block. The channel is whichever one OODOS assigns, through its transfer framework, whose CARD names module 5 ([DMA revision 2](../design.md#the-dma-controller-revision-2), [16-bit transfers](../design.md#16-bit-transfers); the campaign in [hw/future/dma-rev3.md](../future/dma-rev3.md)) |
 | /IRQ, /IACK | Job-done and error interrupt: IRQL bit 5 (ID 5) reads 0 while OO-AP is interrupting |
-| DRQ3, /DACK3, TC | **HOSTIN/HOSTOUT** on channel 3 (0 is SD, 1 video, 2 sound). OO-AP raises DRQ and the DMA controller moves bytes between RAM and the VDATA port, fly-by; TC ends the block. Channel 3 is also design.md's general-use channel for memory-to-memory copies, so OODOS schedules the two |
 | /RESET | Open drain both ways: the card resets with the host and may hold reset during its own power-up |
-| Wait states | The native bus runs at 7.16 MHz: 140 ns a cycle, about 100 ns to answer a read. A cabled chassis takes one wait state for ID 5 through the north bridge's WAIT1 (bits 3–2), which the BIOS sets when it finds OO-AP. The card itself never pulls RDY |
-| +24VDC | Not taken from the cart port; the chassis has its own supply |
-| Other PS values, BE, SYNC, VPB, AMODE, /BOOTSEL, OSC, /NMI | Not used |
+| /WAIT | Pulled only by a slow path (below); never RDY |
+| BE, SYNC, VPB, AMODE, /BOOTSEL, OSC, /NMI, RDY | Not used |
 
-**Game Cart edge connector requirements**
+**DMA by module ID.** The new bus has no DRQ or DACK lines: a card asks on the shared /DREQ, answers the controller's poll on its own data line, and is named in a grant by its ID on PS0–PS3. So OO-AP needs no channel of its own. Vector memory is one endpoint in OODOS's transfer framework (the owner, 2026-11-27), which arms a channel with CARD = `$05`, or `$15` with WIDE, for each HOSTIN or HOSTOUT. VDATA takes words (the owner, 2026-11-27: WIDE on the OO-AP), so a word grant costs what a byte grant does, one cycle, and a 512-byte demand take costs 2 + 256 cycles. That is the same on the OO-1 and the OO-2: the 16-bit path is the DMA controller's, not the CPU's. The card requests only while its buffer has room for a word (or holds one), so a grant never waits on it.
 
-Met: the edge connector carries all 62 backplane pins, so the chassis sees exactly what a backplane card sees. The chassis decodes PS0–PS3 = `0x5` itself, and since the whole bus is there, the chassis is effectively an expansion chassis that could host other cards later. +24 V is on the edge too, but the chassis still runs from its own supply because of the discrete build's load.
+**Vector memory in the memory map (proposed, an open question).** The first design showed vector memory in ROM B's flash blocks 48–63. ROM B is now the cartridge, chosen by its address at `$F80000`–`$FFFFFF`, so a window's ROM bit can no longer reach OO-AP. The physical map keeps `$E10000`–`$EFFFFF` for cards' memory ([the physical map](../design.md#the-physical-map-on-the-new-bus)), and the wider windows reach it: WINnH `$0E` with BLOCK *b* is physical `$E00000` + *b* × `$4000`. **Recommended: `$E40000`–`$E7FFFF`,** the first 256 KB boundary above the aperture's 64 KB, decoded on A18–A23 alone.
+- The OO-1 maps any 16 KB of it with WINnH `$0E` and BLOCK 16–31; RO in the window keeps its meaning (writes dropped).
+- The OO-2 reaches all of it by long address, banks `$E4`–`$E7`, which answers the old "which four banks" question.
+- The DMA controller reaches it by address too, memory to memory (2 cycles a word with WIDE). Fly-by on VDATA stays twice as fast, and works without the range.
+- Host accesses share the vector SRAM with the datapath. A host access that finds the datapath using it pulls /WAIT until the next free microcycle: at most one wait state at the FPGA's 25 MHz, two at the discrete build's 6 MHz.
+- Until this is decided, VDATA is the only way in, and it is enough for every job and for DMA.
 
-**Option ROM**
+**Wait states: /WAIT, not WAIT1 (proposed).** The first design had the BIOS set one wait state for ID 5 in the north bridge's WAIT1 (bits 3–2) for a cabled chassis. On the new bus it is /WAIT instead, pulled by whatever is slow:
+- **In a slot:** the registers and VDATA take none at 8.18 MHz (above); only the memory range's contention pulls /WAIT.
+- **On the expansion bus:** its bridge pulls /WAIT for its link, as many cycles as the cable and its buffers need; 8.18 MHz leaves less room than 7.16 MHz did, so at least one ([the 8-slot correction](../design.md#wait-states-and-the-read-budget): an expansion bus's cards take wait states anyway).
+- **Why /WAIT:**
+  - It is how any card asks for wait states on the new bus ([hw/design.md](../design.md#wait-states-and-the-read-budget)). WAIT0–WAIT3 are reserved for a turbo, slow nothing in the emulator (B2, the owner's answer 4), and stay 0 at 8.18 MHz ([hw/clock-8mhz.md](../clock-8mhz.md)).
+  - A WAIT1 setting needs software to find the card before its reads are safe, but finding it is a read of its ID byte. /WAIT holds from the first cycle after reset.
+  - The ROM diagnostics own WAIT3 while they run and write every wait state 0 on the way out, so a WAIT1 set at boot wouldn't survive them.
+  - The DMA controller stretches a grant by /WAIT, so HOSTIN/HOSTOUT across the bridge stays correct; a north bridge wait setting slows only the CPU's cycles.
 
-Part of OO-AP's slice of the ROM B window is a ROM holding the `ooap` driver, the resident microcode (`AP.MC`) and the self-test. At boot the OO-1 can load microcode straight from it, without a disk. It must either present the cart signature on purpose or never look like a bootable cart by accident.
+**Option ROM (an open question).** The first design gave OO-AP a block of ROM B for an option ROM (the `ooap` driver, `AP.MC` and the self-test), to load microcode without a disk. ROM B is the cartridge's alone now. Recommended: no option ROM on the bus. `AP.MC` loads from `A:` through UCODE, as the CP/M plan says; a boot flash on the card that fills the control store at reset is the later choice, if a start without a disk is wanted, and needs no address space. The old cart-signature rule goes with the option ROM.
 
-**External chassis**
+**Where it sits: a slot or the expansion bus**
 
-- **Connection:** the Game Cart edge connector, through a short buffered cable to the chassis. A direct-plug adapter is also possible if the chassis sits right next to the OO-1.
-- **Buffering:** level-shift/drive buffers at both ends, the same job the LSD module does. Address and control go out; data is bidirectional, steered by RWB and the ROM B select. DRQ, /IRQ and /RESET come back open-drain.
-- **Cable:** short (30–50 cm), ground between signal pairs, about 33 Ω series termination on driven lines, and PHI2 shielded by grounds as it is on the backplane.
-- **Power and grounding:** a separate supply sized for the discrete build, grounds tied through the cable, no +24 V across it. The chassis buffers stay disabled until both sides are powered, so neither side back-feeds the other.
-- **Pass-through cart slot (required):** carts plug into the chassis and get the part of the ROM B window that OO-AP doesn't use.
-- **Inside the chassis:** the control, arithmetic and memory boards on their own backplane, plus a front panel with microaddress LEDs, single-step and status lamps.
-- **Timing:** The native bus runs at 7.16 MHz, so a read has about 100 ns. The cable and two sets of buffers take a good share of that, so the chassis runs with one wait state for ID 5 (WAIT1). The OO-2 at 10 MHz needs at least the same.
+The backplane has 8 slots, and a possible expansion bus on BR0–BR2 takes the machine to the module IDs' 15 cards; OO-AP is its likely only device ([one backplane](../design.md#one-backplane-the-slots-and-the-reserved-pins), corrected by the owner, 2026-11-22). The choice is the board design's.
+
+- **In a slot:** the control board is the backplane card, and the arithmetic and memory boards ride the private ribbon or stacking bus (see Discrete build parts list). It takes the slot's +5 V and needs no bridge or wait states. Six +5V contacts carry a slot's whole current; whether they carry the discrete build's several amps is open with the connector ([hw/modules.md](../modules.md)), so the FPGA card is the natural slot card.
+- **On the expansion bus:** a bridge card in a backplane slot, a short buffered cable, and a chassis with the control, arithmetic and memory boards on their own backplane, its own supply, and a front panel with microaddress LEDs, single-step and status lamps. The expansion bus is not designed yet. For OO-AP it must carry:
+  - PS0–PS3, /MEM, /DMA, /IACK, /WORD, RWB, /OE, A0–A23 and PHI2 out; D0–D15 both ways, steered by RWB and the bridge's own decode of what lies behind it;
+  - /IRQ, /DREQ, /WAIT and /RESET back, open drain;
+  - the interrupt poll's D5 and the DMA poll's D5, answered within their cycles;
+  - TC out, with a grant's last transfer.
+- **Cable and power (expansion bus):** short (30–50 cm), ground between signal pairs, about 33 Ω series termination on driven lines, PHI2 shielded by grounds as on the backplane. A separate supply sized for the discrete build, grounds tied through the cable, and the bridge's buffers disabled until both sides are powered, so neither side back-feeds the other. The bus carries 5 V only; nothing else crosses.
+- Carts plug into the cartridge's own slot, so OO-AP needs no pass-through.
 
 ## Host software
 
-A single ca65 library, `ooap`, builds for both the 6502 and the 65816 with the same API. When no card is present it falls back to software float, so programs run (slowly) without one. CP/M programs reach the card through BDOS, and GW-BASIC uses it for its float math.
+A single ca65 library, `ooap`, builds for both the 6502 and the 65816 with the same API. When no card is present it falls back to software float, so programs run (slowly) without one. CP/M programs reach the card through BDOS, and GW-BASIC uses it for its float math. All of this software comes after OODOS 1.0, as additions (the owner, 2026-11-27): the library, the BDOS function group, GW-BASIC's singles on the card and OO-Amp's FFT. The emulator comes first, in parallel with the work before 1.0 ([hw/roadmap.md](../roadmap.md#the-oo-ap-track-a4-parallel-after-phase-1)).
 
 **Library layers**
 
@@ -420,7 +437,7 @@ A single ca65 library, `ooap`, builds for both the 6502 and the 65816 with the s
 | --- | --- | --- |
 | Init | `ap_init`, `ap_load_ucode` | Detects the card by its ID register and loads the microcode. Carry set means no card, so the software fallback is used |
 | Scalar | `FLD`, `FST`, `FADD`, `FSUB`, `FMUL`, `FDIV`, `FCMP`, `FSQRT`, `FSIN`, … | Macros over the CMD/OPBUF flow; operands are MBF32 (GW-BASIC singles), MBF40 or any other format, per FMT |
-| Transfer | `ap_put`, `ap_get` | Host memory ↔ vector memory. Uses VDATA on the OO-1 and `MVN` to the linear map on the OO-2 |
+| Transfer | `ap_put`, `ap_get` | Host memory ↔ vector memory. Uses VDATA, by DMA through OODOS's transfer framework (vector memory is one of its endpoints) or by the CPU, and `MVN` into the memory range on the OO-2 |
 | Jobs | `ap_submit`, `ap_wait`, `ap_poll` | Writes a descriptor to the ring, bumps HEAD and returns the TAG |
 | Fallback | Same entry points | Software MBF routines; vector jobs become loops of scalar calls |
 
@@ -452,8 +469,9 @@ GW-BASIC stores arrays densely: 4 bytes a single, 8 a double, 2 an integer. Sing
 
 **CP/M and BDOS**
 
-- A new BDOS function group (numbers to be assigned in the OO-1 BDOS table): query card, submit job, wait, transfer.
-- At cold boot the BIOS loads `A:AP.MC` into the control store and checks its revision against VER.
+- A new BDOS function group (numbers to be assigned in the OO-1 BDOS table): query card, submit job, wait, transfer. It comes after OODOS 1.0, as an addition; from then on it only grows, as every interface programs use does ([AGENTS.md](../../AGENTS.md), "Interfaces programs use").
+- Transfers go through OODOS's transfer framework, which owns the DMA channels: vector memory is its endpoint, and HOSTIN/HOSTOUT the endpoint's way to finish a piece.
+- At cold boot OODOS loads `A:AP.MC` into the control store. VER reports the hardware and microcode revisions, as SYSINFO reports versions: reported, never checked.
 - Tools: `APTEST.COM` (diagnostics and test vectors), `APBENCH.COM` (benchmarks), `APMON.COM` (single-step, breakpoints and microcode/register dump).
 
 **Users**
@@ -597,7 +615,7 @@ The discrete card comes to roughly 160–170 ICs on three boards. All counts are
 | Control | Pipeline register | 74F574 × 9 | 9 |
 | Control | Sequencer | Am2910, or 74F163/74F157 + SRAM stack | 1–10 |
 | Control | Mapping RAM, bank stack, condition mux, element counter | 27C/SST39 flash, 74F151 × 2, 74F163 × 4 | 8 |
-| Control | Host interface | 74F245, 74F574 latches, 22V10 decode, synchronisers | 14 |
+| Control | Host interface | 74F245 × 2 (D0–D15, for WIDE grants), 74F574 latches, 22V10 decode (PS0–PS3, /DMA, the memory range), /WAIT and /DREQ drivers, synchronisers | 15 |
 | Control | Clock, reset, debug | Oscillator, 74F74, LED drivers, headers | 8 |
 | Arithmetic | Mantissa and exponent slices | Am2901 / IDT39C01 × 13, 74F182 × 4 | 17 |
 | Arithmetic | Sign bits and flags | 74F189, 74F174, 74F74 | 5 |
@@ -613,24 +631,32 @@ The discrete card comes to roughly 160–170 ICs on three boards. All counts are
 
 - **Power:** bipolar Am2901s and 74F parts are hungry. Prefer the CMOS IDT39C01 and 74ACT where the timing allows. Budget several amps at 5 V and measure on the first board.
 - **Sourcing:** Am2901, IDT39C01 and Am2910 are NOS or pulled parts. Buy spares and test them in a socket before committing a board. All other parts are current production or easy to find.
-- **Boards:** three cards on a private ribbon or stacking bus (control, arithmetic, memory). Only the control card touches the OO backplane.
+- **Boards:** three cards on a private ribbon or stacking bus (control, arithmetic, memory). Only the control card touches the OO bus, in a backplane slot or on the expansion bus (see Backplane attachment).
 - **Allowed modern parts:** fast SRAM, flash in place of PROM, and 22V10 GALs. A CPLD is allowed only where Open questions says so.
 
 ## Open questions and decisions for review
 
-- [ ] **ROM B split (proposed):** registers at `$C280`–`$C2FF`; flash blocks 48–63 vector memory, block 47 the option ROM, blocks 32–46 the cart. Confirm, and confirm the ID byte value (`$51`, type 5 revision 1, with "OAP" at `$7C`–`$7E` so it can't be mistaken for a cart with registers).
-- [x] **Game Cart edge pins:** answered: all 62 backplane pins are on the edge connector.
-- [ ] **OO-2 linear map:** which four banks hold vector memory, and how does the OO-2 backplane present the bank byte?
-- [ ] **DMA channel 3 (proposed):** shared with design.md's general-use memory-to-memory copies. OODOS owns the channels, so its driver arbitrates; needs the owner's approval as an OODOS change.
-- [x] **/IACK poll:** answered by design.md: OO-AP pulls D5 during /IACK with A0 = 0 (IRQL bit 5).
+- [x] **ROM B split:** replaced (the owner, 2026-11-27): OO-AP is a normal card, module ID 5, with its registers in its own I/O block at `$C280`–`$C2FF`. ROM B is the cartridge, chosen by its address, and OO-AP has no part of it.
+- [x] **Game Cart edge pins:** no longer asked (2026-11-27). The 62-pin bus and its cart edge are the first design's; OO-AP plugs into the new bus's 98-pin edge, or the expansion bus.
+- [ ] **ID byte:** `$51` (module 5, revision 1, as `$71`, `$92` and `$A3` name theirs), with "OAP" at `$7C`–`$7E` to tell OO-AP from any other card given ID 5. Recommended: confirm both.
+- [ ] **Vector memory in the memory map (new):** ROM B's blocks 48–63 are gone with the cartridge's move to its address. Recommended: `$E40000`–`$E7FFFF`, in the region the physical map keeps for cards' memory; the OO-1 reaches 16 KB of it through a window (WINnH `$0E`, BLOCK 16–31), the OO-2 by long address, and a host access the datapath is holding pulls /WAIT. Until it is decided, VDATA (by the CPU or DMA) is the only way in, and every job works through it.
+- [ ] **A window onto vector memory under OODOS (new):** the windows are OODOS's, and only OOLIB maps W1 for a program, under the W1 contract. Recommended: the `ooap` library maps a window onto the range under a contract of the same kind, designed with the library after 1.0; until then, programs go through VDATA and the transfer framework.
+- [ ] **OO-2 linear map:** answered by the memory range if it is taken (banks `$E4`–`$E7`). The new bus carries A16–A23 from the CPU card, so the card needs no bank-byte latch.
+- [x] **DMA channel 3:** replaced (the owner, 2026-11-27): DMA is by module ID, so OO-AP needs no channel of its own. Vector memory is an endpoint of OODOS's transfer framework ([hw/future/dma-rev3.md](../future/dma-rev3.md)), which arms a channel with CARD = module 5 for each HOSTIN or HOSTOUT.
+- [x] **WIDE on VDATA:** decided (the owner, 2026-11-27): VDATA takes words in a WIDE grant, on the OO-1 and the OO-2 alike.
+- [ ] **Wait states (new):** /WAIT, pulled by the card for the memory range's contention and by the expansion bus's bridge for its link, or WAIT1 set by software, as the first design had it. Recommended: /WAIT. It is how any card asks on the new bus, it holds before software has found the card, the DMA controller obeys it in a grant, and WAIT0–WAIT3 are a turbo's, slow nothing in the emulator and are cleared by the ROM diagnostics.
+- [ ] **Option ROM (new):** ROM B's block 47 is gone. Recommended: no option ROM on the bus; `AP.MC` loads from `A:`, and a boot flash on the card that fills the control store at reset is the later choice if a start without a disk is wanted.
+- [ ] **Slot or expansion bus (new):** the owner's board design chooses (2026-11-27), and this document works for both. Recommended: the FPGA card in a slot, if one of the 8 is free (no bridge, no wait states, 5 V from the slot); the discrete build on the expansion bus, with its own supply, since six +5V contacts may not carry its several amps. The expansion bus, when it is designed, must carry what Backplane attachment lists.
+- [x] **/IACK poll:** answered by design.md: OO-AP pulls D5 during /IACK with A0 = 0 (IRQL bit 5). Unchanged on the new bus.
 - [ ] **Default rounding:** MBF mode (matches GW-BASIC's routines bit for bit) or nearest-even?
 - [ ] **FPGA part:** the same family and board style as the video card, so the toolchain and level shifting are reused?
-- [ ] **Emulator host:** decided: a C++ device in the OO-1 emulator, native and WASM. Still open: should the microassembler also be C++, so microcode can be edited and reloaded in the browser build?
+- [ ] **Emulator host:** decided: a C++ device in the OO-1 emulator, native and WASM, built in parallel after phase 1 (the owner, 2026-11-27). Still open: should the microassembler also be C++, so microcode can be edited and reloaded in the browser build?
 - [ ] **Shifter in the discrete build:** byte aligner + 1-bit slice shifts (period-correct, about 25 chips), or a CPLD barrel shifter (faster, fewer chips, not period)?
 - [ ] **Am2910 vs discrete sequencer:** commit to sourcing the Am2910, or design the 74F version from the start?
 - [ ] **Doubles for GW-BASIC:** MBF64's 56-bit mantissa plus the 8 guard bits needs 64 bits: 16 mantissa slices instead of 10, or multi-pass microcode on the 40-bit datapath. Until then GW-BASIC's doubles stay in software.
 - [ ] **Video card draw commands:** a scaled-column command (Wolfenstein 3D walls and sprites) and textured column/span commands with colormap lighting (DOOM). These belong in the video card spec; OO-AP only produces their parameters. Approach decided: add them one at a time during the Wolfenstein 3D port, then the DOOM port, and keep the options open until then.
 - [x] **Control store size:** decided: 8K words, resident bank plus overlay bank (see Control store map).
-- [x] **Attachment:** decided: ROM B (ID `0x5`) through the Game Cart edge connector, external chassis with a pass-through cart slot. ID `0xF` belongs to the network card.
+- [x] **Attachment:** decided (the owner, 2026-11-27): a normal card on the new bus, module ID `0x5`, DMA by module ID; a backplane slot or the expansion bus is the board design's choice. This replaces the first decision, ROM B through the Game Cart edge connector in an external chassis with a pass-through cart slot. ID `0xF` is the idle bus's, never a card's.
+- [x] **Software schedule:** decided (the owner, 2026-11-27): the emulator (milestones 1–5) runs in parallel after phase 1; the `ooap` library, the BDOS function group, GW-BASIC's floats on the card and OO-Amp's FFT come after OODOS 1.0, as additions.
 - [ ] **First game target:** decided: Wolfenstein 3D first, then DOOM. Still open: start with a `RAYCAST` demo on the OO-1, or port the Wolfenstein 3D source straight to the OO-2?
 - [ ] **Name:** OO-AP (One Off Array Processor) is a working name.
