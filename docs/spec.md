@@ -6,9 +6,6 @@ Revised 2026-11-27 for the new bus: module ID 5 as a normal card (a slot or the 
 a channel OODOS assigns with WIDE words on VDATA, /WAIT for wait states, the 8.18 MHz design clock, vector memory's
 proposed range at `$E40000`, and the machine wiring corrected to today's emulator (the owner's decisions,
 [hw/roadmap.md](../roadmap.md#decided-and-still-open)).
-Revised 2026-11-27 for the owner's answers to the design's open questions ("recommendations as listed"): vector
-memory at `$E40000`–`$E7FFFF`, so the `ooapmem` line is built; /WAIT for wait states; no option ROM; channel 4
-under OODOS ([hw/future/dma-rev3.md](../future/dma-rev3.md#open-questions), open question 6).
 Design source of truth: [ooap-design.md](ooap-design.md), in this folder. Where this spec and the design document
 disagree, stop and ask the owner. Where this spec is more precise (bit layouts, file formats, emulator wiring), it
 is the proposal to implement, and the design document gets updated to match.
@@ -81,7 +78,7 @@ card's:
 
 ```
 ooap     280-2FF        space=io  name=ooap  irq  drq    # OO-AP: module 5's I/O block; /DREQ by module 5
-ooapmem  E40000-E7FFFF  name=ooap_mem                    # vector memory by address (decided, the owner, 2026-11-27)
+ooapmem  E40000-E7FFFF  name=ooap_mem                    # vector memory by address: proposed, the owner's to decide
 ```
 
 - **The module ID comes from the I/O block.** A `space=io` line takes its module from its offset (`first >> 7`, so
@@ -97,8 +94,9 @@ ooapmem  E40000-E7FFFF  name=ooap_mem                    # vector memory by addr
 - **`ooapmem` pairs with `ooap` as `aperture` pairs with `video`:** one card per machine; `ooapmem` forwards to the
   card. With no `ooap` line it isn't mapped, as `machine.cpp` maps the aperture only with a video card, so its range
   floats `$FF` and drops writes. It is in the memory space (no `space=`), and carries no `module=`: memory is chosen
-  by address. Check the range as the parser checks the aperture's (`E00000-E0FFFF`): 256 KB at `E40000-E7FFFF`,
-  the range the owner decided (2026-11-27). Milestone 1 builds it with VDATA.
+  by address. Check the range as the parser checks the aperture's (`E00000-E0FFFF`): 256 KB at the decided place.
+  **Until the owner decides the range** (the design document's open question), milestone 1 builds VDATA and leaves
+  `ooapmem` out; nothing else depends on it.
 - The parser's type list gains `ooap` and `ooapmem`, with "only one per machine" as the other cards have.
 - Add `Machine::ooap_card()` and the `MachineOptions` fields:
   - `ooap_microcode` (path to `AP.MC`; empty: the card starts with no microcode and runs HLE only),
@@ -111,9 +109,8 @@ ooapmem  E40000-E7FFFF  name=ooap_mem                    # vector memory by addr
   nothing). In a slot the card needs none: leave `wait=` off. On the expansion bus its bridge pulls /WAIT for the
   link: model it as `wait=N` on both lines, which holds the CPU and stretches a DMA grant alike. The memory range's
   contention wait (a host access while the datapath holds the SRAM) varies by cycle, which a mapping's constant
-  `wait` can't say; leave it unmodelled, as the emulator leaves the video aperture cache's misses until the video
-  card's RTL exists ([hw/clock-8mhz.md](../clock-8mhz.md#open-questions), open question 3), and say so in the
-  card's header.
+  `wait` can't say; leave it unmodelled, as the video aperture's cache misses are ([hw/clock-8mhz.md](../clock-8mhz.md)),
+  and say so in the card's header.
 
 ## 3. Timing model
 
@@ -300,9 +297,8 @@ stopped on an error restarts nothing until CONTROL reset.
 **Opcodes:** as the design document's job table: `$01` VCOPY … `$7F` SYNC, `$18`–`$1A` the fixed-point vector ops,
 `$24` VGATHER, `$35` VATAN2, `$80`–`$BF` overlay ops, `$F0`/`$F1` HOSTIN/HOSTOUT. Unknown opcode: bad descriptor.
 
-**HOSTIN / HOSTOUT, DMA by module ID:** the host arms a channel (any of 0–6; under OODOS, channel 4, which its
-transfer framework gives the OO-AP, [hw/future/dma-rev3.md](../future/dma-rev3.md#open-questions); channel 7 is the
-north bridge's millisecond mirror) with CARD's MODULE 5, WIDE set or clear, and
+**HOSTIN / HOSTOUT, DMA by module ID:** the host arms a channel (any of 0–7; under OODOS, the one its transfer
+framework assigns, [hw/future/dma-rev3.md](../future/dma-rev3.md)) with CARD's MODULE 5, WIDE set or clear, and
 ADDR, COUNT and MODE (card to memory or memory to card), then posts the job; DST or SRC_A and COUNT give the
 vector-memory side. The card raises `drq()` while the job has room for a word (HOSTIN) or holds one (HOSTOUT), so
 a grant never waits on it. In a byte grant `dack_read()` and `dack_write()` move one byte; in a WIDE grant
@@ -435,7 +431,7 @@ by `--ooap-ucode` and one loaded through the registers give identical state).
 | Suite | Checks |
 | --- | --- |
 | `test_ooap_regs` | ID `$51` and "OAP", reserved bytes `$FF`, CONTROL bits, BUSY set in the CMD's own cycle, ERRCODE, IRQ through IRQL bit 5 and its acknowledge, reset keeping vector memory |
-| `test_ooap_vmem` | VDATA stepping, the two VDATA addresses, packed 4-byte elements, peek without side effects, and vector memory by address: through a window (WINnH `$0E`, BLOCK 16–31 for `$E40000`), the RO bit dropping writes, DMA memory to memory in and out of it (bytes and WIDE), the aperture at `$E00000` and the cartridge unaffected, and the range floating `$FF` with no `ooap` line |
+| `test_ooap_vmem` | VDATA stepping, the two VDATA addresses, packed 4-byte elements, peek without side effects, and, once the memory range is decided, vector memory by address: through a window (WINnH `$0E`, BLOCK 16–31 for `$E40000`), the RO bit dropping writes, DMA memory to memory in and out of it (bytes and WIDE), the aperture at `$E00000` and the cartridge unaffected, and the range floating `$FF` with no `ooap` line |
 | `test_ooap_scalar` | Every scalar command against the golden vectors, both rounding modes, every error flag |
 | `test_ooap_gwbasic` | MBF32 and MBF64 loads and stores, and FADD, FSUB, FMUL, FDIV in single precision, against the OO-1 GW-BASIC's own routines run on the emulated 6502 (as `oodos/gwbasic/test/run6502.cpp` does): bit for bit |
 | `test_ooap_fixed` | FXMUL/FXDIV/FXRECIP against the C definitions in section 5 (millions of random cases are cheap) |
@@ -451,15 +447,13 @@ use. Suites that need generated vectors exit 77 (skipped) when they're absent, l
 
 ## 12. Milestones
 
-1. **Card shell:** registers, vector memory through VDATA and by address (`ooapmem` at `E40000-E7FFFF`), IRQ,
-   machine wiring, `test_ooap_regs` and `test_ooap_vmem`.
+1. **Card shell:** registers, vector memory through VDATA, IRQ, machine wiring, `test_ooap_regs` and `test_ooap_vmem`;
+   `ooapmem` when the owner has decided the memory range.
 2. **HLE arithmetic:** formats, scalar commands, fixed point, golden vectors; `test_ooap_scalar`, `test_ooap_fixed`.
-3. **HLE jobs and DMA:** the ring, all job opcodes up to `$7F`, DMA by module ID with WIDE, on the emulator's
-   controller; `test_ooap_jobs`, `test_ooap_dma`. The tests arm the controller directly. The transfer framework's
-   endpoint (`EP_OOAP`, channel 4, [hw/future/dma-rev3.md](../future/dma-rev3.md)) comes with the OO-AP's software
-   after OODOS 1.0. If DMA revision 3 lands first, `test_ooap_dma` is written to its map; if it lands after, its
-   unit M2 moves the suite to the new map. Software could start against the card here; by the owner's schedule it
-   comes after OODOS 1.0.
+3. **HLE jobs and DMA:** the ring, all job opcodes up to `$7F`, DMA by module ID with WIDE; `test_ooap_jobs`,
+   `test_ooap_dma`. The transfer framework's endpoint follows the DMA campaign's design
+   ([hw/future/dma-rev3.md](../future/dma-rev3.md)); until then the tests arm the controller directly. Software
+   could start against the card here; by the owner's schedule it comes after OODOS 1.0.
 4. **Microcode engine:** slices, sequencer, units, the microword header from `microword.py`, `.MC` loading, trace,
    debugger; `test_ooap_2901`, `test_ooap_2910`.
 5. **Bank 0 microcode,** in the design document's control-store map order (kernel, primitives, scalar float, fixed
@@ -475,10 +469,11 @@ and the owner gets a short report of what changed and what's still open.
 ## 13. Decisions to bring to the owner, not make alone
 
 - The ID byte `$51` with "OAP" (the registers at `$C280`, module 5's block, are decided).
-- *Decided (the owner, 2026-11-27), not to reopen:* module ID 5 as a normal card; DMA by module ID, on channel 4
-  under OODOS, with WIDE on VDATA; vector memory at `$E40000`–`$E7FFFF` (the `ooapmem` line); wait states by
-  /WAIT, not WAIT0–WAIT3; no option ROM on the bus (`AP.MC` from `A:`); the FPGA card in a slot if one is free, the
-  discrete build on the expansion bus with its own supply; the software after 1.0.
+- Vector memory's memory range (proposed `$E40000`–`$E7FFFF`), and with it the `ooapmem` line.
+- Wait states as /WAIT (proposed), not a WAIT1 setting.
+- The option ROM (proposed: none on the bus; `AP.MC` from the disk).
+- *Decided (the owner, 2026-11-27), not to reopen:* module ID 5 as a normal card; DMA by module ID on a channel
+  OODOS assigns, with WIDE on VDATA; a slot or the expansion bus is the board design's; the software after 1.0.
 - The default rounding mode.
 - Whether the card does GW-BASIC doubles in full (16 mantissa slices, or multi-pass microcode).
 - Any change to the microword layout after milestone 5 starts.
