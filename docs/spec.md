@@ -8,7 +8,7 @@ proposed range at `$E40000`, and the machine wiring corrected to today's emulato
 [hw/roadmap.md](../roadmap.md#decided-and-still-open)).
 Revised 2026-11-27 for the owner's answers to the design's open questions ("recommendations as listed"): vector
 memory at `$E40000`–`$E7FFFF`, so the `ooapmem` line is built; /WAIT for wait states; no option ROM; channel 4
-under OODOS ([hw/oodos.md, the DMA campaign's decisions](../oodos.md#the-dma-campaigns-decisions), open question 6).
+under OODOS ([hw/oodos.md, the DMA campaign's decisions](https://github.com/jeffersonjhunt/oodos/blob/v1.0/hw/oodos.md#the-dma-campaigns-decisions), open question 6).
 Design source of truth: [ooap-design.md](ooap-design.md), in this folder. Where this spec and the design document
 disagree, stop and ask the owner. Where this spec is more precise (bit layouts, file formats, emulator wiring), it
 is the proposal to implement, and the design document gets updated to match.
@@ -23,16 +23,16 @@ discrete builds must match, cycle for cycle.
 
 Before writing code, read:
 
-- [AGENTS.md](../../AGENTS.md): the owner's rules. Especially: OODOS owns interrupts, DMA channels and the north
+- [AGENTS.md](https://github.com/jeffersonjhunt/oodos/blob/v1.0/AGENTS.md): the owner's rules. Especially: OODOS owns interrupts, DMA channels and the north
   bridge's windows; interfaces programs use change freely before OODOS 1.0, each change named, and only grow after
   it; no superseded hardware and no version gates before 1.0.
-- [emulator/README.md](../../emulator/README.md) and [emulator/docs/EMULATOR_PLAN.md](../../emulator/docs/EMULATOR_PLAN.md).
+- [emulator/README.md](https://github.com/jeffersonjhunt/ooe-6502/blob/v1.0/README.md) and [emulator/docs/EMULATOR_PLAN.md](https://github.com/jeffersonjhunt/ooe-6502/blob/v1.0/docs/EMULATOR_PLAN.md).
 - [hw/design.md](../design.md): "North bridge registers" (I/O blocks at `$C000 + ID × $80`, the ID byte at `+$7F`,
   the window format, WINnH), "The new bus" and "The physical map on the new bus" (memory by address, the region
   kept for cards' memory), "The DMA controller, revision 2" (the poll, the grant, CARD's MODULE and WIDE),
   "16-bit transfers", "One backplane", "Wait states and the read budget" (/WAIT), "Interrupts", "Emulator".
 - [hw/modules.md](../modules.md): the new bus's 98-pin draft pin-out and the module ID list.
-- [hw/clock-8mhz.md](../clock-8mhz.md): the 8.18 MHz design clock, and [hw/oodos.md, "The transfer framework"](../oodos.md#the-transfer-framework) with [hw/design.md, "The DMA
+- [hw/clock-8mhz.md](../clock-8mhz.md): the 8.18 MHz design clock, and [hw/oodos.md, "The transfer framework"](https://github.com/jeffersonjhunt/oodos/blob/v1.0/hw/oodos.md#the-transfer-framework) with [hw/design.md, "The DMA
   controller, revision 3"](../design.md#the-dma-controller-revision-3) (the DMA campaign's spec, built and removed):
   the DMA campaign, WIDE on the cards and the transfer framework.
 - `emulator/components/bus/include/device.h` and `decoder.h`: the `Device` interface, spaces, mappings, /WAIT
@@ -302,7 +302,7 @@ stopped on an error restarts nothing until CONTROL reset.
 `$24` VGATHER, `$35` VATAN2, `$80`–`$BF` overlay ops, `$F0`/`$F1` HOSTIN/HOSTOUT. Unknown opcode: bad descriptor.
 
 **HOSTIN / HOSTOUT, DMA by module ID:** the host arms a channel (any of 0–6; under OODOS, channel 4, which its
-transfer framework gives the OO-AP, [hw/oodos.md](../oodos.md#the-dma-campaigns-decisions); channel 7 is the
+transfer framework gives the OO-AP, [hw/oodos.md](https://github.com/jeffersonjhunt/oodos/blob/v1.0/hw/oodos.md#the-dma-campaigns-decisions); channel 7 is the
 north bridge's millisecond mirror) with CARD's MODULE 5, WIDE set or clear, and
 ADDR, COUNT and MODE (card to memory or memory to card), then posts the job; DST or SRC_A and COUNT give the
 vector-memory side. The card raises `drq()` while the job has room for a word (HOSTIN) or holds one (HOSTOUT), so
@@ -457,7 +457,7 @@ use. Suites that need generated vectors exit 77 (skipped) when they're absent, l
 2. **HLE arithmetic:** formats, scalar commands, fixed point, golden vectors; `test_ooap_scalar`, `test_ooap_fixed`.
 3. **HLE jobs and DMA:** the ring, all job opcodes up to `$7F`, DMA by module ID with WIDE, on the emulator's
    controller; `test_ooap_jobs`, `test_ooap_dma`. The tests arm the controller directly. The transfer framework's
-   endpoint (`EP_OOAP`, channel 4, [hw/oodos.md](../oodos.md#the-transfer-framework)) comes with the OO-AP's software
+   endpoint (`EP_OOAP`, channel 4, [hw/oodos.md](https://github.com/jeffersonjhunt/oodos/blob/v1.0/hw/oodos.md#the-transfer-framework)) comes with the OO-AP's software
    after OODOS 1.0. If DMA revision 3 lands first, `test_ooap_dma` is written to its map; if it lands after, its
    unit M2 moves the suite to the new map. Software could start against the card here; by the owner's schedule it
    comes after OODOS 1.0.
