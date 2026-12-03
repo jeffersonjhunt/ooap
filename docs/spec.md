@@ -8,7 +8,8 @@
 > OO-2's: sections 2 and 4 are rewritten for the device protocol ([design.md, "The OO-AP"](../design.md#the-oo-ap)),
 > and section 7's queue and HOSTIN/HOSTOUT become the JOB command and MEM_WRITE/MEM_READ. The number formats, the
 > scalar commands, the job operations, the microcode engine, the toolchain and the timing counts are unchanged. Which
-> emulator builds the card, and its machine file's syntax, are batch 6's; where the rest of this file names the
+> emulator builds the card (ooe-6502, on the device protocol's base) and its machine file's line (`ooap`) are batch
+> 6's, proposed in [design.md's Emulator](../design.md#the-device-models); where the rest of this file names the
 > OO-1 emulator's files, it is the OO-1's record.
 
 Status: draft for the agent extending the OO-1 emulator, 2026-11-14; revised 2026-11-27 for GW-BASIC's MBF32 and
