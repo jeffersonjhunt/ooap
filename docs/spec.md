@@ -2,6 +2,13 @@
 
 > **Ported from oo-1 v1.0.1 on 2026-12-02** as the OO-2's starting point. It describes the OO-1 until the
 > OO-2's spec rewrites it; where it differs from [the kickoff](../kickoff.md), the kickoff stands.
+>
+> **The OO-2's spec, batch 5 (2026-12-02, proposed until the owner's dispositions):** the host interface is the
+> OO-2's: sections 2 and 4 are rewritten for the device protocol ([design.md, "The OO-AP"](../design.md#the-oo-ap)),
+> and section 7's queue and HOSTIN/HOSTOUT become the JOB command and MEM_WRITE/MEM_READ. The number formats, the
+> scalar commands, the job operations, the microcode engine, the toolchain and the timing counts are unchanged. Which
+> emulator builds the card, and its machine file's syntax, are batch 6's; where the rest of this file names the
+> OO-1 emulator's files, it is the OO-1's record.
 
 Status: draft for the agent extending the OO-1 emulator, 2026-11-14; revised 2026-11-27 for GW-BASIC's MBF32 and
 MBF64 formats (the OO-1 GW-BASIC is a translation of Microsoft's, not a 6502 Microsoft BASIC).
@@ -79,45 +86,25 @@ warning set with `-Werror`; ASan/UBSan in the `dev` preset; everything builds fo
 
 ## 2. Machine wiring
 
-Add the card to `machines/backplane.machine` as the other cards are added on the new bus (read
-`emulator/components/machine/machine.cpp`'s line parser first). Put the lines in module order, before the serial
-card's:
+**OO-2 (batch 5).** The card is module 5:
 
-```
-ooap     280-2FF        space=io  name=ooap  irq  drq    # OO-AP: module 5's I/O block; /DREQ by module 5
-ooapmem  E40000-E7FFFF  name=ooap_mem                    # vector memory by address (decided, the owner, 2026-11-27)
-```
-
-- **The module ID comes from the I/O block.** A `space=io` line takes its module from its offset (`first >> 7`, so
-  5 for `280`), and must not cross a 128-byte block. Don't add `module=`: behind the north bridge only I/O lines
-  use one.
-- **The interrupt:** `irq` wires the card's `irq()`; the backplane bridge gathers IRQL and IRQH from the wired
-  mappings by their module, so OO-AP is IRQL bit 5 with no new code.
-- **DMA:** `drq` is a bare flag (since B2): the card pulls /DREQ through `drq()`, answers the controller's poll on
-  its module's data line, and a grant finds it by its module (`Decoder::dreq_from()`, `dreq_card()`). The machine file
-  names no channel. A channel serves the card when software writes its CARD with MODULE 5 (`$05`, or `$15` with
-  WIDE); no channel's reset value names module 5, so nothing is granted until one is armed, as OODOS's transfer
-  framework will do.
-- **`ooapmem` pairs with `ooap` as `aperture` pairs with `video`:** one card per machine; `ooapmem` forwards to the
-  card. With no `ooap` line it isn't mapped, as `machine.cpp` maps the aperture only with a video card, so its range
-  floats `$FF` and drops writes. It is in the memory space (no `space=`), and carries no `module=`: memory is chosen
-  by address. Check the range as the parser checks the aperture's (`E00000-E0FFFF`): 256 KB at `E40000-E7FFFF`,
-  the range the owner decided (2026-11-27). Milestone 1 builds it with VDATA.
-- The parser's type list gains `ooap` and `ooapmem`, with "only one per machine" as the other cards have.
-- Add `Machine::ooap_card()` and the `MachineOptions` fields:
-  - `ooap_microcode` (path to `AP.MC`; empty: the card starts with no microcode and runs HLE only),
-  - `ooap_engine` (`hle`, `microcode`, or `check`: run both and fail on any difference; default `hle` until bank 0's
-    microcode is complete),
-  - `ooap_clock_hz` (the card's microcycle clock, default 25,000,000 for the FPGA build; 6,000,000 models the
-    discrete build).
-- Emulator CLI flags mirror them: `--ooap-ucode FILE`, `--ooap-engine hle|microcode|check`, `--ooap-clock HZ`.
-- **Wait states are /WAIT, a line's `wait=`** (the decoder's only source of them; the north bridge's WAIT0–3 slow
-  nothing). In a slot the card needs none: leave `wait=` off. On the expansion bus its bridge pulls /WAIT for the
-  link: model it as `wait=N` on both lines, which holds the CPU and stretches a DMA grant alike. The memory range's
-  contention wait (a host access while the datapath holds the SRAM) varies by cycle, which a mapping's constant
-  `wait` can't say; leave it unmodelled, as the emulator leaves the video aperture cache's misses until the video
-  card's RTL exists ([hw/clock-8mhz.md](../clock-8mhz.md#open-questions), open question 3), and say so in the
-  card's header.
+- **Its block:** `$F85000-$F85FFF` (`OOAP` in `backplane.inc`), chosen by PS0-PS3 = 5 on an I/O cycle. The first
+  128 bytes are section 4's registers; `$080-$FFF` is the device protocol's front end, the one the video and sound
+  cards' models share (DP_MAGIC, DP_CLASS 4, DP_DEVICE `$0005`, the rings, DP_DATA).
+- **No memory line:** the OO-1's range at `$E40000-$E7FFFF` is dropped; vector memory is reached only by the
+  protocol's MEM_ commands, by handle.
+- **The interrupt:** module 5, IRQL bit 5 (`NB_IRQ_OOAP`), its vector at IVBASE + 20; the card's line is DP_ISR AND
+  DP_IEN not 0, where DP_ISR's OWN is the scalar unit's `STATUS.4 && CONTROL.3`.
+- **DMA:** a request on /DREQ, answered on D5 in the controller's poll, and a grant by module 5, as every card's. A
+  channel serves the card when software writes its CARD with module 5 (`$05`, or `$15` with WIDE); no channel's
+  reset value names it. Under OODOS it is channel 4. DP_DATA is the card's data register in a grant: a byte, or a
+  word with WIDE.
+- **Options,** as before: the resident microcode's image (empty: the card starts with no microcode and runs HLE
+  only), the engine (`hle`, `microcode`, or `check`: run both and fail on any difference), and the card's clock
+  (25,000,000 for the FPGA build; 6,000,000 models the discrete build).
+- **Wait states:** none in a slot within the I/O wait state; the card pulls /WAIT only where its front end must
+  (a ring's memory shared with the card's processor), which the model leaves out until the card's RTL exists, and
+  says so.
 
 ## 3. Timing model
 
@@ -128,58 +115,52 @@ ooapmem  E40000-E7FFFF  name=ooap_mem                    # vector memory by addr
   cpu_hz), never floating point, so runs are deterministic and identical native and in WASM.
 - Use the north bridge's current CPU clock (`clock_hz()`, which is `APPLE_HZ` in Apple II mode and 0 for native,
   meaning `NATIVE_HZ`), so Apple II mode's slower CPU sees the card run faster per CPU cycle, as the real hardware
-  would.
+  would. **OO-2 (batch 5):** native mode is 10,227,272 Hz (`HZ`); in Apple IIe mode the card is idle and out of
+  sight, as every protocol card.
 - **HLE timing:** each scalar command and each job element takes the microcycle count in the table in section 7.
   BUSY stays set until that many microcycles have passed. When a routine moves to microcode, its HLE count is
   replaced by the measured count, so both engines agree (the `check` engine compares them).
 - **Microcode timing:** one microword per microcycle, exactly.
-- Host-visible rule: writing CMD (or HEAD with a job pending) sets BUSY in the same CPU cycle. A poll right after a
-  command never reads "not busy".
+- Host-visible rule: writing CMD sets BUSY in the same CPU cycle (on the OO-1, so did HEAD with a job pending; on
+  the OO-2 a job sets STATUS's JOBS when the card takes it from the ring). A poll right after a command never reads
+  "not busy".
 
-## 4. Register block (`$C280`–`$C2FF`)
+## 4. Register block (`$F85000`–`$F8507F`)
 
-Offsets are from `$C280`. The card decodes A0–A6.
+**OO-2 (batch 5).** Offsets are from `OOAP` (`$F85000`); the card decodes A0-A11, and the protocol's registers are
+at `$080` up. The scalar unit's registers keep the OO-1's offsets; the job ring's, the port's and the control
+store's are gone and read `$FF`.
 
 | Offset | Name | R/W | Contents |
 | --- | --- | --- | --- |
-| `$00` | ID | R | `$41` ("A") |
-| `$01` | VER | R | Hardware revision (high nibble), resident microcode revision (low nibble; 0 = none loaded) |
-| `$02` | STATUS | R | 7 BUSY · 6 DONE · 5 ERR · 4 IRQ pending · 3 queue running · 2 queue empty · 1 halted · 0 microcode loaded |
-| `$03` | CONTROL | R/W | 0 reset (strobe) · 1 run (0 = halt) · 2 single-step (strobe) · 3 IRQ enable · 4 rounding mode (0 MBF, 1 nearest-even) · 5 microcode load mode · 6 IRQ acknowledge (strobe) · 7 single precision (round every result to 24 bits, as GW-BASIC singles) |
+| `$00` | — | — | Reserved, reads `$FF` (the OO-1's `$41`) |
+| `$01` | VER | R | Hardware revision (high nibble), resident microcode revision (low nibble; 0 = none) |
+| `$02` | STATUS | R | 7 BUSY · 6 DONE · 5 ERR · 4 IRQ pending · 3 JOBS, a job runs · 2 IDLE, no job waits · 1 halted · 0 the resident microcode is up |
+| `$03` | CONTROL | R/W | 0 reset (strobe) · 1 run (0 = halt) · 2 single-step (strobe) · 3 IRQ enable · 4 rounding mode (0 MBF, 1 nearest-even) · 5 reserved · 6 IRQ acknowledge (strobe) · 7 single precision (round every result to 24 bits, as GW-BASIC singles) |
 | `$04` | CMD | W | Scalar opcode (section 6); writing starts it |
 | `$05` | REGSEL | W | Destination register (high nibble), source register (low nibble), R0–R7 |
 | `$06` | FMT | W | Format code for OPBUF transfers (section 5) |
-| `$07` | ERRCODE | R | 0 OVF · 1 UNF · 2 DZ · 3 OPERR · 4 bad opcode · 5 bad descriptor · 6 no microcode · 7 INEXACT (an MBF64 load lost bits). Cleared by the next CMD or by CONTROL reset |
+| `$07` | ERRCODE | R | 0 OVF · 1 UNF · 2 DZ · 3 OPERR · 4 bad opcode · 5 reserved · 6 no microcode · 7 INEXACT (an MBF64 load lost bits). Cleared by the next CMD or by CONTROL reset |
 | `$08`–`$0F` | OPBUF | R/W | 8-byte operand and result buffer |
-| `$10` | HEAD | R/W | Job ring head index, 0–63 (host writes) |
-| `$11` | TAIL | R | Job ring tail index (card advances) |
-| `$12` | DONE_TAG | R | TAG of the last finished job |
-| `$13` | FAIL_TAG | R | TAG of the job that set ERR |
-| `$14`–`$16` | VADDR | R/W | 18-bit vector-memory byte address, low byte first |
-| `$17` | — | — | Reserved, reads `$FF` |
-| `$18`, `$19` | VDATA | R/W | Data port at VADDR; every access steps VADDR by 1. Both addresses are the same port, so a 16-bit 65816 access moves two bytes. |
+| `$10`–`$19` | — | — | Reserved, read `$FF` (the OO-1's HEAD, TAIL, DONE_TAG, FAIL_TAG, VADDR, VDATA) |
 | `$1A`–`$1B` | UPC | R | Current microaddress, 13 bits (BANK in bit 12) |
 | `$1C`–`$1D` | UBRK | R/W | Microcode breakpoint address, 13 bits; bit 15 enables it. A hit halts the card and sets STATUS halted |
-| `$1E` | UCODE | R/W | Control-store port: 9 bytes per word, most significant first; UADDR steps after the 9th byte. Writes only in load mode |
-| `$1F` | — | — | Reserved |
-| `$20`–`$21` | UADDR | R/W | Control-store address for UCODE, 13 bits |
-| `$22`–`$23` | MAPIDX | R/W | Mapping RAM index, 0–511, low byte first (`$100 + n` is job OP n) |
-| `$24`–`$25` | MAPDATA | R/W | Mapping RAM entry at MAPIDX, 13 bits, low byte first; writing `$25` commits and steps MAPIDX |
-| `$26`–`$7B` | — | — | Reserved, read `$FF` |
-| `$7C`–`$7E` | SIG | R | "OAP" (`$4F $41 $50`) |
-| `$7F` | ID | R | `$51`: type 5 (module ID), revision 1 |
+| `$1E`–`$3F` | — | — | Reserved, read `$FF` (the OO-1's UCODE, UADDR, MAPIDX, MAPDATA) |
+| `$40`–`$5F` | TEXT | R/W | 32 bytes: the scalar FTOA's ASCII result, NUL-terminated, and ATOF's input |
+| `$60`–`$7E` | — | — | Reserved, read `$FF` ("OAP" dropped) |
+| `$7F` | ID | R | `$51`: module 5, revision 1 |
 
 **Behaviour**
 
-- Load mode (CONTROL bit 5) holds the sequencer; leaving it with bit 1 set starts the kernel at microaddress 0.
 - CONTROL reset clears STATUS, ERRCODE, the pipeline and the sequencer; it keeps vector memory, the control store and
-  the mapping RAM. Backplane /RESET does the same (override `bus_reset()`).
-- IRQ: STATUS bit 4 is set by job completion with descriptor FLAGS bit 0, by any ERR, and by a SYNC job. The card's
-  `irq()` output is `STATUS.4 && CONTROL.3`, and so drives IRQL bit 5 through the existing /IACK model. CONTROL bit 6
-  clears STATUS bit 4.
-- `peek()` has no side effects (VDATA's peek doesn't step VADDR).
-- In Apple II mode (AMODE) the bridge sends `$C000`–`$CFFF` to the IIe's slots, not the native I/O hole, so the
-  block can't be reached, as no native card's can; the card keeps running.
+  the mapping RAM. Backplane /RESET does the same, and the protocol's CTRL RESET resets the card's front end too
+  (handles freed, the rings empty).
+- IRQ: STATUS bit 4 is set by a scalar command's DONE or ERR; its line is `STATUS.4 && CONTROL.3`, reported as DP_ISR's
+  OWN. A job's end is its REPLY, an event, not STATUS bit 4. CONTROL bit 6 clears STATUS bit 4.
+- `peek()` has no side effects.
+- In Apple IIe mode (AMODE) the block is out of sight and the card is idle.
+- The control store is filled from the card's firmware images at reset (the protocol's firmware, booted on trial
+  with fallback); an overlay comes by UCLOAD (section 7).
 
 ## 5. Number formats
 
@@ -279,8 +260,11 @@ the same algorithm (range reduction + CORDIC with the constant-ROM tables), in i
 
 ## 7. Jobs
 
-Vector memory is 256 KB: 32,768 slots of 8 bytes. Slots 0–127 hold the job ring (64 descriptors × 16 bytes, two
-slots each); slots 128–255 hold text buffers and the error log; the rest is user data.
+Vector memory is 256 KB: 32,768 slots of 8 bytes. **OO-2 (batch 5):** all of it is the host's, named by handles
+(MEM_ALLOC; DP_MEMSIZE 4), and a job is the protocol's **JOB command** (`$20`, LEN 24): the descriptor below with
+SRC_A, SRC_B and DST as a handle and a slot offset each (+4 A, +6 AOFF, +8 B, +10 BOFF, +12 D, +14 DOFF), the
+strides at +16-18, SCALAR +19, PARAM +20; FLAGS's bits 0 and 3 and TAG gone, the command's tag and its REPLY
+standing for them ([design.md](../design.md#jobs-the-job-command)). The OO-1's layout below is the record.
 
 **Descriptor (16 bytes):**
 
@@ -297,14 +281,19 @@ slots each); slots 128–255 hold text buffers and the error log; the rest is us
 | 14 | PARAM | Op-specific |
 | 15 | TAG | Copied to DONE_TAG when the job finishes |
 
-**Queue:** the card runs jobs while TAIL ≠ HEAD (indices mod 64), advancing TAIL after each and writing DONE_TAG.
+**Queue** (the OO-1's; **OO-2:** the jobs run in the command ring's order, each REPLY at its end, with status 0 or
+a class error, `$40-$45`; an error ends that job only, and an operand run past its handle's end is `E_RANGE` with
+nothing written): the card runs jobs while TAIL ≠ HEAD (indices mod 64), advancing TAIL after each and writing DONE_TAG.
 On an error it stops with ERR set, TAIL on the failing job, FAIL_TAG set, and IRQ if enabled. A HEAD write while
 stopped on an error restarts nothing until CONTROL reset.
 
 **Opcodes:** as the design document's job table: `$01` VCOPY … `$7F` SYNC, `$18`–`$1A` the fixed-point vector ops,
 `$24` VGATHER, `$35` VATAN2, `$80`–`$BF` overlay ops, `$F0`/`$F1` HOSTIN/HOSTOUT. Unknown opcode: bad descriptor.
 
-**HOSTIN / HOSTOUT, DMA by module ID:** the host arms a channel (any of 0–6; under OODOS, channel 4, which its
+**HOSTIN / HOSTOUT, DMA by module ID** (the OO-1's; **OO-2 (batch 5):** gone. MEM_WRITE and MEM_READ move a
+host buffer to or from a handle through DP_DATA, the protocol's transfer, on a channel whose CARD names module 5;
+the grant's byte and word moves below carry over to DP_DATA. An overlay comes by UCLOAD, `$30`, +0 its bank 1-3,
++4-7 its length, a transfer like MEM_WRITE): the host arms a channel (any of 0–6; under OODOS, channel 4, which its
 transfer framework gives the OO-AP, [hw/oodos.md](https://github.com/jeffersonjhunt/oodos/blob/v1.0/hw/oodos.md#the-dma-campaigns-decisions); channel 7 is the
 north bridge's millisecond mirror) with CARD's MODULE 5, WIDE set or clear, and
 ADDR, COUNT and MODE (card to memory or memory to card), then posts the job; DST or SRC_A and COUNT give the
