@@ -3,10 +3,10 @@
 > **Ported from oo-1 v1.0.1 on 2026-12-02** as the OO-2's starting point. It describes the OO-1 until the
 > OO-2's spec rewrites it; where it differs from [the kickoff](../kickoff.md), the kickoff stands.
 >
-> **The OO-2's spec, batch 5 (2026-12-02, proposed until the owner's dispositions; the kickoff's 17 and batch 3's
+> **The OO-2's spec, batch 5 (2026-12-02, decided by the owner's dispositions the same day; the kickoff's 17 and batch 3's
 > dispositions decided its outline):** on the OO-2 the OO-AP takes the device protocol, and
 > [design.md, "The OO-AP"](../design.md#the-oo-ap) is its host interface: module 5 at `$F85000`, ID byte `$51`,
-> DP_CLASS 4, DP_DEVICE `$0005`; the scalar registers kept at their offsets in the block's first 128 bytes; jobs as
+> DP_CLASS 4, DP_DEVICE `$0051`; the scalar registers kept at their offsets in the block's first 128 bytes; jobs as
 > the JOB command in the protocol's command ring; vector memory named by handles; HOSTIN and HOSTOUT replaced by
 > MEM_WRITE and MEM_READ; the resident microcode the protocol's firmware, an overlay loaded by the UCLOAD command;
 > no memory range in the top megabyte; no use of BR0-BR2. The parts of this document marked **OO-2 (batch 5)** say
@@ -467,7 +467,7 @@ A single ca65 library, `ooap`, builds for both the 6502 and the 65816 with the s
 **Library layers**
 
 **OO-2 (batch 5):** the library's layers keep their calls; on the OO-2, `ap_init` finds the card by the device
-protocol (DP_CLASS 4, DP_DEVICE `$0005`) and needs no load, `ap_load_ucode` sends UCLOAD for an overlay, `ap_put` and
+protocol (DP_CLASS 4, DP_DEVICE `$0051`) and needs no load, `ap_load_ucode` sends UCLOAD for an overlay, `ap_put` and
 `ap_get` are MEM_WRITE and MEM_READ on a handle, and `ap_submit` sends JOB, its tag the protocol's.
 
 | Layer | Calls | Notes |
@@ -673,8 +673,8 @@ The discrete card comes to roughly 160–170 ICs on three boards. All counts are
 
 ## Open questions and decisions for review
 
-**OO-2 (batch 5, proposed, for the owner):** the OO-2's port is [design.md's batch 5 open points](../design.md#batch-5s-open-points),
-16 to 21: the card's identity (ID `$51`, class 4, device `$0005`, 256 KB), the JOB command, the microcode as the
+**OO-2 (decided 2026-12-02, batch 5's dispositions):** the OO-2's port is [the plan's batch 5 dispositions](../plans/spec.md#batch-5s-dispositions-2026-12-02),
+16 to 21: the card's identity (ID `$51`, class 4, device `$0051`, 256 KB), the JOB command, the microcode as the
 protocol's firmware with UCLOAD for overlays, its own registers and TEXT buffer, its class's errors and features, and
 the discrete build on a private ribbon. They answer, for the OO-2, the ID byte below ("OAP" dropped), the memory map
 (no range), the option ROM (the card's own flash), and slot or expansion bus (a slot). The OO-1's answers below stand

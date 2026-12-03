@@ -3,7 +3,8 @@
 > **Ported from oo-1 v1.0.1 on 2026-12-02** as the OO-2's starting point. It describes the OO-1 until the
 > OO-2's spec rewrites it; where it differs from [the kickoff](../kickoff.md), the kickoff stands.
 >
-> **The OO-2's spec, batch 5 (2026-12-02, proposed until the owner's dispositions):** the host interface is the
+> **The OO-2's spec, batch 5 (2026-12-02; the owner's dispositions the same day,
+> [the plan](../plans/spec.md#batch-5s-dispositions-2026-12-02)):** the host interface is the
 > OO-2's: sections 2 and 4 are rewritten for the device protocol ([design.md, "The OO-AP"](../design.md#the-oo-ap)),
 > and section 7's queue and HOSTIN/HOSTOUT become the JOB command and MEM_WRITE/MEM_READ. The number formats, the
 > scalar commands, the job operations, the microcode engine, the toolchain and the timing counts are unchanged. Which
@@ -90,7 +91,7 @@ warning set with `-Werror`; ASan/UBSan in the `dev` preset; everything builds fo
 
 - **Its block:** `$F85000-$F85FFF` (`OOAP` in `backplane.inc`), chosen by PS0-PS3 = 5 on an I/O cycle. The first
   128 bytes are section 4's registers; `$080-$FFF` is the device protocol's front end, the one the video and sound
-  cards' models share (DP_MAGIC, DP_CLASS 4, DP_DEVICE `$0005`, the rings, DP_DATA).
+  cards' models share (DP_MAGIC, DP_CLASS 4, DP_DEVICE `$0051`, the rings, DP_DATA).
 - **No memory line:** the OO-1's range at `$E40000-$E7FFFF` is dropped; vector memory is reached only by the
   protocol's MEM_ commands, by handle.
 - **The interrupt:** module 5, IRQL bit 5 (`NB_IRQ_OOAP`), its vector at IVBASE + 20; the card's line is DP_ISR AND
