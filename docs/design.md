@@ -1,10 +1,13 @@
 # OO-AP Array Processor — Design Document
 
+> **Ported from oo-1 v1.0.1 on 2026-12-02** as the OO-2's starting point. It describes the OO-1 until the
+> OO-2's spec rewrites it; where it differs from [the kickoff](../kickoff.md), the kickoff stands.
+
 Nov 12, 2026 · @Jefferson · Status: Draft for review · exported from the Claude doc; the emulator spec is [ooap-emulator-spec.md](ooap-emulator-spec.md)
 
 Revised 2026-11-27: the OO-1's GW-BASIC is a translation of Microsoft's GW-BASIC, so its floats are 4-byte and 8-byte MBF, not the 5-byte MBF40 this document first assumed. MBF32 and MBF64 are now load/store formats, CONTROL bit 7 is single-precision mode, the 5-byte slot-pack mode is dropped, and GW-BASIC doubles are an open question.
 
-Revised 2026-11-27 for the new bus ([hw/design.md, "The new bus"](../design.md#the-new-bus-memory-by-address-dma-by-module-id-one-backplane); the owner's decisions in [hw/roadmap.md](../roadmap.md#decided-and-still-open)): OO-AP is a normal card, module ID 5, in a backplane slot or on the expansion bus (BR0–BR2), not ROM B through the Game Cart edge. Its DMA is by module ID on channel 4, which the DMA spec gives it ([hw/oodos.md, the DMA campaign's decisions](https://github.com/jeffersonjhunt/oodos/blob/v1.0/hw/oodos.md#the-dma-campaigns-decisions), open question 6), through the transfer framework, with WIDE words on VDATA, not DRQ3 and /DACK3. A slow path pulls /WAIT; the design clock is 8.18 MHz ([hw/clock-8mhz.md](../clock-8mhz.md)); there is no +24 V. Vector memory leaves ROM B's flash blocks for a range of its own in the 24-bit map. The datapath, the microcode, the formats, the jobs, the register offsets and the game work are unchanged.
+Revised 2026-11-27 for the new bus ([hw/design.md, "The new bus"](../design.md#the-new-bus-memory-by-address-dma-by-module-id-one-backplane); the owner's decisions in [hw/roadmap.md](https://github.com/jeffersonjhunt/oo-1/blob/v1.0.1/hw/roadmap.md#decided-and-still-open)): OO-AP is a normal card, module ID 5, in a backplane slot or on the expansion bus (BR0–BR2), not ROM B through the Game Cart edge. Its DMA is by module ID on channel 4, which the DMA spec gives it ([hw/oodos.md, the DMA campaign's decisions](https://github.com/jeffersonjhunt/oodos/blob/v1.0/hw/oodos.md#the-dma-campaigns-decisions), open question 6), through the transfer framework, with WIDE words on VDATA, not DRQ3 and /DACK3. A slow path pulls /WAIT; the design clock is 8.18 MHz ([hw/clock-8mhz.md](../clock-8mhz.md)); there is no +24 V. Vector memory leaves ROM B's flash blocks for a range of its own in the 24-bit map. The datapath, the microcode, the formats, the jobs, the register offsets and the game work are unchanged.
 
 Revised 2026-11-27 for the owner's answers ("recommendations as listed"): vector memory at `$E40000`–`$E7FFFF`; under OODOS a window onto it that the `ooap` library maps, under a contract like OOLIB's W1 contract, designed with the library after 1.0; wait states by /WAIT; no option ROM on the bus; the FPGA card in a slot if one is free, the discrete build on the expansion bus with its own supply ([Open questions](#open-questions-and-decisions-for-review)).
 
@@ -432,7 +435,7 @@ The backplane has 8 slots, and a possible expansion bus on BR0–BR2 takes the m
 
 ## Host software
 
-A single ca65 library, `ooap`, builds for both the 6502 and the 65816 with the same API. When no card is present it falls back to software float, so programs run (slowly) without one. CP/M programs reach the card through BDOS, and GW-BASIC uses it for its float math. All of this software comes after OODOS 1.0, as additions (the owner, 2026-11-27): the library, the BDOS function group, GW-BASIC's singles on the card and OO-Amp's FFT. The emulator comes first, in parallel with the work before 1.0 ([hw/roadmap.md](../roadmap.md#the-oo-ap-track-a4-parallel-after-phase-1)).
+A single ca65 library, `ooap`, builds for both the 6502 and the 65816 with the same API. When no card is present it falls back to software float, so programs run (slowly) without one. CP/M programs reach the card through BDOS, and GW-BASIC uses it for its float math. All of this software comes after OODOS 1.0, as additions (the owner, 2026-11-27): the library, the BDOS function group, GW-BASIC's singles on the card and OO-Amp's FFT. The emulator comes first, in parallel with the work before 1.0 ([hw/roadmap.md](https://github.com/jeffersonjhunt/oo-1/blob/v1.0.1/hw/roadmap.md#the-oo-ap-track-a4-parallel-after-phase-1)).
 
 **Library layers**
 

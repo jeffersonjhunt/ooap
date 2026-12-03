@@ -1,11 +1,14 @@
 # OO-AP emulator implementation spec
 
+> **Ported from oo-1 v1.0.1 on 2026-12-02** as the OO-2's starting point. It describes the OO-1 until the
+> OO-2's spec rewrites it; where it differs from [the kickoff](../kickoff.md), the kickoff stands.
+
 Status: draft for the agent extending the OO-1 emulator, 2026-11-14; revised 2026-11-27 for GW-BASIC's MBF32 and
 MBF64 formats (the OO-1 GW-BASIC is a translation of Microsoft's, not a 6502 Microsoft BASIC).
 Revised 2026-11-27 for the new bus: module ID 5 as a normal card (a slot or the expansion bus), DMA by module ID on
 a channel OODOS assigns with WIDE words on VDATA, /WAIT for wait states, the 8.18 MHz design clock, vector memory's
 proposed range at `$E40000`, and the machine wiring corrected to today's emulator (the owner's decisions,
-[hw/roadmap.md](../roadmap.md#decided-and-still-open)).
+[hw/roadmap.md](https://github.com/jeffersonjhunt/oo-1/blob/v1.0.1/hw/roadmap.md#decided-and-still-open)).
 Revised 2026-11-27 for the owner's answers to the design's open questions ("recommendations as listed"): vector
 memory at `$E40000`–`$E7FFFF`, so the `ooapmem` line is built; /WAIT for wait states; no option ROM; channel 4
 under OODOS ([hw/oodos.md, the DMA campaign's decisions](https://github.com/jeffersonjhunt/oodos/blob/v1.0/hw/oodos.md#the-dma-campaigns-decisions), open question 6).
