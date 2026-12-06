@@ -185,9 +185,11 @@ def edge_pairs(fmt):
         (F(1), F(0)), (F(0), F(1)), (F(0), F(0)), (F(-5, 2), F(0)),
     ]
     # GW-BASIC's quirks in MBF mode (docs/ref.md): an FMUL past a half taken for a tie, an FADD's sticky bit lost on a
-    # carry, an FADD 25 bits apart, an FSUB that takes the extension byte whole
+    # carry, an FADD 25 bits apart, an FSUB that takes the extension byte whole; and FMUL's signed overflow after
+    # $AEXPS, as real GW-BASIC 3.22 gives it
     pairs += [tuple(x.decode(x.MBF32, bytes.fromhex(h)) for h in pair) for pair in
-              (("3ebb4f81", "6cb22081"), ("4b3a7d81", "629d2b7d"), ("00000081", "01008068"), ("b3ac2781", "0e893d7c"))]
+              (("3ebb4f81", "6cb22081"), ("4b3a7d81", "629d2b7d"), ("00000081", "01008068"), ("b3ac2781", "0e893d7c"),
+               ("0000c0ff", "00004081"))]
     core = [F(0), F(1), F(-3, 2), m, t]
     pairs += [(a, b) for a in core for b in core]
     out = []

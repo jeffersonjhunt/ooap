@@ -1,3 +1,6 @@
+# Derived from Microsoft GW-BASIC (1983).
+# Copyright (c) Microsoft Corporation. MIT licence, see THIRD-PARTY.md.
+
 """ref.gw: MBF mode's arithmetic, GW-BASIC's own steps, quirks included (the owner, 2026-12-06).
 
 FADD, FSUB, FMUL and FDIV in MBF mode (CONTROL's ROUND 0) don't round the true value once. They do what oodos 1.x's
@@ -14,6 +17,9 @@ A value here is a Fraction, 0 or with at most `p` significant bits, in MBF's ran
 (value, flags): OVF with +-max where GW-BASIC prints "Overflow" and goes on with its infinity; DZ for a divide by 0;
 UNF where GW-BASIC flushes a result that wasn't 0 to 0 with no message (the card sets UNF; contract (d) lets
 GW-BASIC's data show nothing there).
+
+Where real GW-BASIC 3.22, measured, differs from these routines, 3.22 wins (the owner, 2026-12-06): see FMUL's
+overflow below, and docs/ref.md, "Checked against real GW-BASIC 3.22".
 """
 
 from fractions import Fraction
@@ -50,9 +56,9 @@ def _join(sign, exp, m, p):
 
 
 class _Overflow(Exception):
-    """$OVFLS (math1.s 41): the infinity, and on. DOINF (81-88) signs it by the FAC's sign only while BH, the other
-    operand's exponent, isn't 0; the routines that have cleared BH by then (FADD's FA20, 965; $AEXPS, 897) overflow
-    to +infinity whatever the result's sign. Those raise it with sign 0."""
+    """$OVFLS (math1.s 41): the infinity, and on. DOINF (81-88) signs it by the FAC's sign only while BH isn't 0.
+    FADD has cleared BH by its overflows (FA20, 965), and SDIV's rounding carry runs through it, so those give
+    +infinity whatever the result's sign: they raise this with sign 0. FMUL's overflows are signed (below)."""
 
     def __init__(self, sign):
         super().__init__()
@@ -203,10 +209,15 @@ def fmul(a, b, p):
         if r >> (p + EXT - 1):                       # 231-232, 238-240: already normalised: the exponent up
             exp += 1
             if exp == 0x100:
-                raise _Overflow(0)                   # BH is 0 after $AEXPS (897): +infinity
+                raise _Overflow(sign)                # signed: see the note below
         else:
             r = (r << 1) & ((1 << (p + EXT)) - 1)    # 233-237: one bit left, a 0 in
-        exp, m = _rouns(r, exp, p, 0)                # 248: $ROUNS, BH still 0
+        exp, m = _rouns(r, exp, p, sign)             # 248: $ROUNS; an overflow there is signed too
+        # FMUL's overflows after $AEXPS follow real GW-BASIC 3.22, measured 2026-12-06: -1.5 x 2^126 x 1.5 gives
+        # -max with "Overflow". The 1983 source forms the product in BX:CX, so at its normalising overflow
+        # ($FMULS's FMS30) and at $ROUNS's (reached from FMS37) BH holds the product's top byte, which isn't 0, and
+        # DOINF keeps the sign. oodos's translation keeps the product in T2:T1:T0 (math2.s 205-248) and leaves its
+        # BH 0 from $AEXPS (math1.s 897), so it, and this model before, gave +max: a slip in the translation.
         return sign, exp, m
 
     return _result(run, a * b, p)

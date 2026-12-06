@@ -143,12 +143,14 @@ class GwBasicQuirks(unittest.TestCase):
         self.both(x.FSUB, "b3ac2781", "0e893d7c", "6ac02181", "6bc02181")
 
     def test_an_overflow_after_bh_is_cleared_is_positive(self):
-        # DOINF signs the infinity only while BH isn't 0; FADD clears it (965) and $AEXPS too (897).
+        # DOINF signs the infinity only while BH isn't 0; FADD has cleared it (965): +max, as 3.22 gives too.
         m24 = x.max_value(24)
         self.assertEqual(x.fadd(-m24, -m24, MBF_S), (m24, x.OVF))
         self.assertEqual(x.fadd(-m24, -m24, NE_S), (-m24, x.OVF))
         self.assertEqual(x.fmul(F(-2 ** 126), F(4), MBF_S), (-m24, x.OVF))          # in $AEXPS: signed
-        self.assertEqual(x.fmul(F(-(2 ** 126)) * F(3, 2), F(3, 2), MBF_S), (m24, x.OVF))   # after: +
+        # After $AEXPS: signed, as real GW-BASIC 3.22 gives it (measured 2026-12-06; oodos's translation gives +).
+        self.assertEqual(run(x.FMUL, MBF_S, x.MBF32, H("0000c0ff"), H("00004081")), (H("ffffffff"), x.OVF))
+        self.assertEqual(x.fmul(F(2 ** 126) * F(3, 2), F(3, 2), MBF_S), (m24, x.OVF))
 
     def test_underflow_is_gwbasics_zero_with_unf(self):
         # GW-BASIC flushes silently; the card gives the same 0 and sets UNF (contract (d) allows the difference).
