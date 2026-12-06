@@ -461,7 +461,7 @@ is fixed.
 
 ## 9. Questions for the owner
 
-Questions 1-12 are the first draft's, unanswered. Questions 13-17 are new with this repository.
+Questions 1-12 are the first draft's; 13-17 are new with this repository. **All 17 decided as PROPOSED (the owner, 2026-12-06, "as recommended"):** each PROPOSED below is the decision.
 
 1. **The default rounding mode.**
    - Options: MBF (GW-BASIC's) or nearest-even.
@@ -605,4 +605,10 @@ These are additions after this plan, not built by it:
 1. The OO-AP is its own repository, `ooap` (2026-12-06).
 2. The repositories work by versioned contracts, with pins (2026-12-06).
 3. The reference model is Python with mpmath, independent of the emulator; the tools are Python (2026-12-06).
-4. Questions 1-12 are open (2026-12-06). Questions 13-17 are new.
+4. Questions 1-17 of section 9, all as PROPOSED ("as recommended, record the ooap answers and merge the plan", 2026-12-06).
+   Among them: MBF the default rounding; no doubles in v1; the microcode the timing reference; CORDIC within 1 ulp,
+   with `+ - * /` and the conversions bit for bit with GW-BASIC; the 25F on the iCESugar-Pro to prototype, the 45F in
+   caBGA-256 with external vector SRAM for the card; MIT for everything, the logo all rights reserved; `usim.py`;
+   DP_FWVER's major.minor the host contract's version; the docs moved from oo-2 with their history.
+5. **Real hardware on hand** (the owner, 2026-12-06): a few LFE5U-25F iCESugar-Pro development kits, for real-world
+   testing of the prototype (AP12) and of the RTL as it grows, alongside the simulation of section 7.
