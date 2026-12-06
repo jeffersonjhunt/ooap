@@ -1,0 +1,358 @@
+# Contract (a): the host interface
+
+**Version 0.1, draft (AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
+below; from `ooap-1.0` it only grows ([the plan, section 3](../docs/plan.md#3-the-contracts)).
+
+This is what a host may rely on when it drives the OO-AP: the card's own registers at `+$00-$7F` and their bits;
+the scalar commands; the formats and the rounding; the class's commands JOB and UCLOAD, their arguments and
+replies; the job operations; the class's errors, feature bits and SELFTEST bits. The names and numbers are
+[host.toml](host.toml)'s, and `tools/gen_host.py` makes `ooap.inc` (ca65) and `ooap.h` (C) from it. How the card
+behaves behind this interface is [the spec](../docs/spec.md).
+
+The device protocol itself (its registers at `+$080-$0BF`, the rings, the records, handles, transfers, the firmware
+update, its errors `$01-$3F` and DP_FEATURES's bytes 0-1) is the OO-2's, in oo-2's `hw/design.md`, "The device
+protocol", and isn't repeated here.
+
+## Finding the card
+
+- **Module 5,** its block at `$F85000`. The ID byte at `+$7F` reads `$51`; `$FF` is an empty slot.
+- **The protocol's identity:** DP_MAGIC "DP", DP_CLASS 4, DP_VENDOR `$4F4F`, DP_DEVICE `$0051`.
+- **The version:** DP_FWVER's major and minor are the version of this contract that the running firmware implements;
+  DP_FWBUILD is its build (the plan's question 16). A host needs DP_FWVER at least the version it was built for,
+  with the same major: it compares with `>=`, never `=`. The ID byte's revision is the hardware's and never changes
+  for firmware.
+- **What may be absent:** a host tests DP_FEATURES's bits, never a version, for what a card may lack:
+
+| Byte | Bit | Name | Set when |
+|---|---|---|---|
+| 0 | 0 | FWUPDATE | always: FW_BEGIN and FW_COMMIT work |
+| 0 | 1 | READ | always: MEM_READ works |
+| 0 | 2 | WIDE | always: DP_DATA takes words |
+| 0 | 3 | APERTURE | never: the card has no aperture |
+| 0 | 4 | SELFTEST | always |
+| 2 | 0 | `OOAP_F_JOBS` | JOB works |
+| 2 | 1 | `OOAP_F_OVERLAYS` | UCLOAD works |
+| 2 | 2 | `OOAP_F_DOUBLE` | reserved: doubles in full; 0 in v1 |
+
+Bytes 3-7 and the rest of byte 2 are reserved, 0. A host ignores bits it doesn't know.
+
+- **DP_MEMSIZE** is 4 (256 KB). The handles' allocation unit is one slot, 8 bytes (`OOAP_SLOT`).
+
+## The card's own registers
+
+Offsets from the block (`OOAP`). Every offset not listed reads `$FF` and ignores writes. Reading never has a side
+effect.
+
+| Offset | Name | Access | What |
+| --- | --- | --- | --- |
+| `$01` | VER | read | the hardware's revision (high nibble); the resident microcode's revision (low nibble), 0 for none |
+| `$02` | STATUS | read | the bits below |
+| `$03` | CONTROL | read/write | the bits below; `$02` after any reset |
+| `$04` | CMD | write | a scalar command: writing it starts the command and sets BUSY in the same cycle |
+| `$05` | REGSEL | write | the destination register *d* (high nibble) and the source *s* (low nibble), 0-7 |
+| `$06` | FMT | write | the format of OPBUF's loads and stores |
+| `$07` | ERRCODE | read | the bits below; cleared by the next CMD write and by any reset |
+| `$08-$0F` | OPBUF | read/write | the 8-byte operand and result buffer |
+| `$1A-$1B` | UPC | read | the microaddress now, 13 bits (bit 12 the bank) |
+| `$1C-$1D` | UBRK | read/write | a microcode breakpoint, 13 bits; bit 15 (`OOAP_UBRK_EN`) turns it on |
+| `$40-$5F` | TEXT | read/write | 32 bytes: FTOA's result, NUL-terminated, and ATOF's input |
+| `$7F` | ID | read | `$51` |
+
+A two-byte register is little-endian.
+
+**STATUS**
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 7 | BUSY | a scalar command runs |
+| 6 | DONE | the last scalar command finished |
+| 5 | ERR | it set an ERRCODE bit |
+| 4 | IRQ | set by a scalar command's DONE or ERR, cleared by IACK; while it and CONTROL's IEN are both set, the card interrupts and DP_ISR's OWN is set |
+| 3 | JOBS | a job runs |
+| 2 | IDLE | no job waits |
+| 1 | HALTED | the sequencer is halted: RUN clear, a step done, or UBRK hit |
+| 0 | UCODE | the resident microcode is up |
+
+**CONTROL**
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 0 | RESET | a strobe, reads 0: resets the scalar unit (the spec, section 4) |
+| 1 | RUN | 1 runs; 0 halts |
+| 2 | STEP | a strobe, reads 0: one microcycle, while halted |
+| 3 | IEN | the scalar unit's DONE and ERR interrupt |
+| 4 | ROUND | 0 MBF, 1 nearest-even |
+| 5 | | reserved, 0 |
+| 6 | IACK | a strobe, reads 0: clears STATUS's IRQ |
+| 7 | SINGLE | round every result to 24 bits |
+
+**CONTROL after a reset is `$02`** (`OOAP_CONTROL_INIT`): running, MBF rounding, SINGLE off, the interrupt off. That
+holds after power-on, /RESET, DP_CTRL's RESET and FWRESTART. **PROPOSED:** a write with RESET set takes its other
+bits from the value written, as every CONTROL write does.
+
+**ERRCODE**
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 0 | OVF | overflow: the result saturated |
+| 1 | UNF | underflow: the result flushed to 0 |
+| 2 | DZ | a divide by 0 |
+| 3 | OPERR | an operand outside the operation's domain, or an IEEE infinity or NaN loaded |
+| 4 | BADOP | a command or format the card doesn't know |
+| 5 | | reserved, 0 |
+| 6 | NOUCODE | the command's routine isn't in the control store |
+| 7 | INEXACT | an MBF64 load lost bits |
+
+## Formats
+
+FMT, VCONV's PARAM, and the vectors' records name a format by its code. Each is described by its meaning; the
+byte layouts below are the whole rule.
+
+| Code | Name | Bytes | Layout |
+| --- | --- | --- | --- |
+| 0 | MBF40 | 5 | byte 0 the exponent; byte 1 the sign (bit 7) and the mantissa's top 7 bits; bytes 2-4 the rest of the mantissa, most significant first |
+| 1 | IEEE32 | 4 | IEEE 754 binary32, little-endian |
+| 2 | INT8 | 1 | two's complement |
+| 3 | INT16 | 2 | two's complement, little-endian |
+| 4 | INT32 | 4 | two's complement, little-endian |
+| 5 | FIXED | 4 | 16.16 fixed point: an INT32 that counts 1/65,536ths |
+| 6 | MBF32 | 4 | bytes 0-1 the mantissa's low bits, least significant first; byte 2 the sign (bit 7) and the mantissa's top 7 bits; byte 3 the exponent |
+| 7 | MBF64 | 8 | bytes 0-5 the mantissa's low bits, least significant first; byte 6 the sign (bit 7) and the mantissa's top 7 bits; byte 7 the exponent |
+
+Codes 8 and up are reserved: a load or store with one sets BADOP.
+
+**The MBF family** (Microsoft's binary format, as BASICs of the 6502 and the 8086 kept their floats): a value is a
+binary fraction between 1/2 and 1, times a power of 2. The exponent byte is the power plus 128, and an exponent of 0
+means the value is 0, whatever the other bytes hold (a store writes them 0). Since the fraction's first bit is always
+1, it isn't stored: the sign takes its place. So MBF40 holds 32 significant bits, MBF32 24 and MBF64 56, and all
+three reach about 10^±38.
+
+**Inside the card** a value is a sign, a 12-bit two's-complement exponent and a 40-bit mantissa (32 significant
+bits, then guard, round and sticky), so every load is exact except an MBF64's.
+
+**Loads**
+
+- **MBF64** rounds to 32 bits by the mode, and sets INEXACT when bits were lost.
+- **IEEE32:** an infinity loads as ±max with OPERR; a NaN as 0 with OPERR; a denormal as 0.
+- **The integers and FIXED** load exactly.
+
+**Stores**
+
+- **A narrower format** (MBF32, IEEE32, or a 32-bit result to MBF32) is rounded by the mode.
+- **MBF64** pads the mantissa's low bits with zeros.
+- **Overflow** saturates to ±max with OVF: for the MBF formats, exponent `$FF` and the mantissa all ones; for
+  IEEE32, ±FLT_MAX. IEEE32 is never written as an infinity or a NaN.
+- **Underflow** flushes to 0 with UNF. IEEE32 is never written as a denormal.
+- **The integers and FIXED** (PROPOSED): truncated toward zero, and saturated with OPERR when out of range. A host
+  that wants floor uses FINT first.
+
+## Rounding
+
+- **MBF** (ROUND 0, the default): GW-BASIC's own rounding, bit for bit, as oodos 1.x's translation of GW-BASIC rounds
+  its singles. The exact rule is written down from those routines by ooap's reference model (`ref.exact`), and held
+  to contract (d)'s data; until then this contract names the rule by that source.
+- **Nearest-even** (ROUND 1): round half to even, on guard, round and sticky.
+- **SINGLE** (CONTROL bit 7): every result is rounded once, to 24 bits. Rounding to 32 bits and then again on an
+  MBF32 store would now and then give a different answer from GW-BASIC's.
+- **Fixed point** (FXMUL, FXDIV, FXRECIP, and the jobs `$18-$1A`) doesn't round: it is the spec's C definitions
+  exactly ([the spec, section 5](../docs/spec.md#5-number-formats)).
+- **IEEE binary32 is a format, not IEEE arithmetic:** no infinities, NaNs or denormals, no exception traps.
+
+## Scalar commands
+
+CMD's bits 0-5 are the operation; bit 6 (`OOAP_C_REG`) takes the source from R[s] instead of OPBUF; bit 7 is 0.
+"src" is OPBUF, loaded by FMT, or R[s] with bit 6. *d* and *s* are REGSEL's nibbles.
+
+| CMD | Name | What |
+| --- | --- | --- |
+| `$00` | NOP | nothing |
+| `$01` | FLD | R[d] = OPBUF, loaded by FMT |
+| `$02` | FST | OPBUF = R[s], stored by FMT |
+| `$03` | FMOV | R[d] = src |
+| `$04` | FNEG | R[d] = −src |
+| `$05` | FABS | R[d] = \|src\| |
+| `$08` | FADD | R[d] = R[d] + src |
+| `$09` | FSUB | R[d] = R[d] − src |
+| `$0A` | FMUL | R[d] = R[d] × src |
+| `$0B` | FDIV | R[d] = R[d] ÷ src; DZ on 0, the result ±max |
+| `$0C` | FCMP | OPBUF[0] = `$FF`, `$00` or `$01` as R[d] is less than, equal to or greater than src |
+| `$0D` | FSQRT | R[d] = √src; OPERR on a negative |
+| `$10` | FINT | R[d] = floor(src) |
+| `$11` | FTRUNC | R[d] = src truncated toward 0 |
+| `$18` | FSIN | R[d] = sin(src) |
+| `$19` | FCOS | R[d] = cos(src) |
+| `$1A` | FTAN | R[d] = tan(src) |
+| `$1B` | FATAN | R[d] = atan(src) |
+| `$1C` | FATAN2 | R[d] = atan2(R[d], src), R[d+1] = the magnitude; *d* 7 sets BADOP |
+| `$1D` | FEXP | R[d] = e^src |
+| `$1E` | FLN | R[d] = ln(src); OPERR on 0 or less |
+| `$20` | FXMUL | OPBUF[0-3] = FixedMul(OPBUF[0-3], OPBUF[4-7]) |
+| `$21` | FXDIV | OPBUF[0-3] = FixedDiv(OPBUF[0-3], OPBUF[4-7]) |
+| `$22` | FXRECIP | OPBUF[0-3] = FixedRecip(OPBUF[0-3]) |
+| `$30` | FTOA | TEXT = R[s]'s digits, as GW-BASIC's STR$ writes a single, NUL-terminated |
+| `$31` | ATOF | R[d] = the number in TEXT, read as GW-BASIC's VAL reads it |
+
+Any other operation sets BADOP. The fixed-point commands ignore REGSEL and FMT. The transcendentals' accuracy is
+[the spec's section 6](../docs/spec.md#6-scalar-commands).
+
+## The class's commands
+
+Commands `$20` and `$30` in the protocol's command ring, with the protocol's 4-byte header. A command the firmware
+doesn't have (its feature bit clear) is answered `E_UNKNOWN`, as the protocol answers any.
+
+### JOB (`$20`), LEN 24
+
+| Bytes | Name | What |
+|---|---|---|
+| +0 | OP | the job operation (below) |
+| +1 | FLAGS | bit 1 ACC, accumulate into the scalar register; bit 2 COMPLEX, (re, im) pairs; bit 4 PACKED, 4-byte elements, two a slot; the rest 0 |
+| +2-3 | COUNT | elements, 1-65,535 |
+| +4-5 | A | A's handle; 0 for none |
+| +6-7 | AOFF | A's first element |
+| +8-9 | B | B's handle |
+| +10-11 | BOFF | its first element |
+| +12-13 | D | the result's handle |
+| +14-15 | DOFF | its first element |
+| +16 | STRA | A's stride, signed, in elements |
+| +17 | STRB | B's stride |
+| +18 | STRD | the result's stride |
+| +19 | SCALAR | the scalar register *s*, 0-7 |
+| +20 | PARAM | the operation's own |
+| +21-23 | | reserved, 0 |
+
+**Elements, offsets and strides** (the plan's question 11):
+
+- **An element** is a slot, 8 bytes; with PACKED, a half slot, 4 bytes: bytes 0-3 are half 0, bytes 4-7 half 1.
+- **An offset's** bits 0-14 are its slot in the handle; bit 15 (`OOAP_OFF_HALF`) is its half with PACKED, and must
+  be 0 without it.
+- **A stride** counts elements, -128 to 127; 0 repeats one element. With PACKED an element's index is
+  slot × 2 + half, and the stride steps the index.
+
+**Before it runs** the card checks, and on a failure replies at once with nothing written: an operation it doesn't
+know, a reserved FLAGS bit set, COUNT 0, *s* out of range for the operation, or an offset's half bit without
+PACKED, is `E_BADJOB`; an operation whose routine isn't loaded is `E_NOUCODE`; a handle that doesn't exist is the
+protocol's `E_HANDLE`; an operand's run past its handle's end is the protocol's `E_RANGE`.
+
+**The mode:** CONTROL's ROUND and SINGLE as they are when the job starts (the plan's question 9).
+
+**Exceptions** don't end a job (the plan's question 8): the element is saturated or flushed as the scalar unit
+would, and the job runs on.
+
+**The REPLY** comes when the job ends:
+
+| Status | Meaning |
+|---|---|
+| 0 | done, no exception |
+| `$40-$43` (`E_OVF`, `E_UNF`, `E_DZ`, `E_OPERR`) | done, every element written; the status is the first exception's |
+| `$44-$45`, or the protocol's | refused before it ran; nothing written |
+
+| Results | What |
+|---|---|
+| +0-1 | the elements done: COUNT when it ran, 0 when it was refused |
+| +2-3 | the first exception's element index (0 is the first element), `$FFFF` (`OOAP_JR_NONE`) with none |
+
+With QUIET, a job whose status is 0 sends no REPLY. **PROPOSED:** the REPLY's results are 4 bytes; a later version
+may add the exceptions seen, ORed, at +4.
+
+### UCLOAD (`$30`), LEN 8
+
+| Bytes | What |
+|---|---|
+| +0 | the bank: 1 (`OOAP_U_OVERLAY`). 0, 2 and 3 are refused with the protocol's `E_PARAM` (the plan's question 5) |
+| +1-3 | reserved, 0 |
+| +4-7 | the image's length in bytes: a bare `.MC` file with bank 1 ([contract (b)](firmware.md#the-mc-file)) |
+
+It opens a transfer to the card, like MEM_WRITE; its REPLY comes when the transfer is open. The transfer's XFERDONE
+carries 0 when the overlay is in, or the protocol's `E_DATA` when the image's magic, bank, lengths or CRC are
+wrong, and then bank 1 is left empty. A new overlay replaces the old one, and the mapping entries for `$80-$BF`
+with it.
+
+## Job operations
+
+JOB's OP. "A", "B" and "D" are the operands' elements in turn; R[s] is SCALAR's register. With ACC, a result that
+would go to D is also added into R[s]; with COMPLEX, an element is a (re, im) pair of the format's size.
+
+| OP | Name | What |
+| --- | --- | --- |
+| `$01` | VCOPY | D = A |
+| `$02` | VFILL | D = R[s] |
+| `$03` | VCONV | D = A, converted: PARAM's low nibble A's format, its high nibble D's (PROPOSED) |
+| `$10` | VADD | D = A + B |
+| `$11` | VSUB | D = A − B |
+| `$12` | VMUL | D = A × B |
+| `$13` | VDIV | D = A ÷ B |
+| `$14` | VSCALE | D = R[s] × A |
+| `$15` | SAXPY | D = R[s] × A + B |
+| `$16` | VLERP | D = A + R[s] × (B − A) |
+| `$17` | VCLAMP | D = A clamped to R[s] and R[s+1] |
+| `$18` | VFXMUL | D = FixedMul(A, B) |
+| `$19` | VFXDIV | D = FixedDiv(A, B) |
+| `$1A` | VFXRECIP | D = FixedRecip(A) |
+| `$20` | VSUM | R[s] = the sum of A, in element order |
+| `$21` | VDOT | R[s] = the sum of A × B, in element order |
+| `$22` | VMAX | R[s] = the largest A, R[s+1] its index (the first, on a tie) |
+| `$23` | VMIN | R[s] = the smallest A, R[s+1] its index (the first, on a tie) |
+| `$24` | VGATHER | D = T[A]: A holds indices, T is the table at B |
+| `$30-$34` | VSQRT, VSIN, VCOS, VEXP, VLN | D = f(A) |
+| `$35` | VATAN2 | D = atan2(A, B) and the magnitude: each D is an (angle, magnitude) pair, laid out as COMPLEX lays out a pair (PROPOSED) |
+| `$40` | VPOLY | D = the polynomial of A whose coefficients are at B, highest first, degree PARAM (Horner's rule) |
+| `$50` | MATMUL | D (m × p) = A (m × n) × B (n × p), row-major: COUNT is m, STRA n, STRB p |
+| `$51` | MAT4 | D = the 4 × 4 matrix at B times each 4-vector of A |
+| `$60` | FFTPASS | one radix-2 butterfly pass over the complex data at A, the twiddles at B, the pass PARAM |
+| `$61` | BITREV | the FFT's bit-reversed reorder of A into D |
+| `$70` | FTOA | R[s]'s digits as text at D, as FTOA writes TEXT |
+| `$71` | ATOF | R[s] = the number in the text at A |
+| `$7F` | SYNC | nothing: a marker in the ring |
+| `$80-$BF` | | an overlay's own operations, defined by the overlay, not by this contract |
+
+Any other number is `E_BADJOB`. The vectors for jobs come with vectors 0.2 (AP7); until then a job operation's
+detail beyond this table is [design.md](../docs/design.md#vector-memory-and-jobs)'s.
+
+## The class's errors
+
+| Code | Name | Meaning |
+|---|---|---|
+| `$40` | `E_OVF` | a job's first exception: overflow |
+| `$41` | `E_UNF` | underflow |
+| `$42` | `E_DZ` | a divide by 0 |
+| `$43` | `E_OPERR` | an operand out of the operation's domain |
+| `$44` | `E_BADJOB` | an operation the card doesn't know, or bad arguments for it |
+| `$45` | `E_NOUCODE` | the operation's routine isn't in the control store |
+
+`$46-$7F` are reserved. The protocol's errors (`$01-$3F`) keep their meanings.
+
+## SELFTEST's class bits
+
+The protocol's SELFTEST (`$05`) takes these in its +0-3. **PROPOSED** (the plan's correction 4):
+
+| Bit | Name | Tests |
+|---|---|---|
+| 0 | `OOAP_T_VMEM` | vector memory, with its contents and handles kept |
+| 1 | `OOAP_T_CSTORE` | the control store's and the mapping RAM's CRC against the image's |
+| 2 | `OOAP_T_SLICES` | the slices: their functions, shifts and carries |
+| 3 | `OOAP_T_CROM` | the constant ROM's CRC against the image's |
+
+The other bits are reserved, 0.
+
+## The headers
+
+`tools/gen_host.py` writes `ooap.inc` and `ooap.h` from [host.toml](host.toml); each starts with this contract's
+version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and `OOAP_HOST_MINOR`.
+
+- **Every name is `OOAP_` and the table's,** the same in both languages, with the same value.
+- **A register's name is an address,** `OOAP` + its offset, as oo-2's `backplane.inc` has named them. The includer
+  defines `OOAP` (oo-2's `backplane.inc` does, as `$F85000`; a C program defines it as the block's address in its own
+  terms) before it uses one.
+- **The machine's names** (`OOAP_ID`, `OOAP_ID_V1` and `OOAP_DEVICE`, with `OOAP` and `NB_IRQ_OOAP`) are oo-2's
+  ([the plan, section 2](../docs/plan.md#what-oo-2-keeps)). `ooap.inc` names the first three in a comment only, so
+  `backplane.inc` and `ooap.inc` never define one twice; `ooap.h` defines them only where they aren't defined.
+- **PROPOSED:** the headers are made, not committed: `make_vendor.py` (AP3) writes them into a consumer's vendored
+  folder with the release's commit, since a committed file can't name the commit it is in.
+
+## Change log
+
+- **0.1 (2026-12-06, AP2):** first draft, from oo-2's "The OO-AP" (batch 5) and the OO-1's design, with the plan's
+  decisions: CONTROL `$02` after a reset; JOB's offsets' bit 15 the packed half and strides in elements; JOB's
+  REPLY +2-3 the first exception's element, the job run to its end; the mode taken at a job's start; UCLOAD bank 1
+  only; DP_FWVER this contract's version. PROPOSED: SELFTEST's class bits, CONTROL's RESET write, integer stores,
+  VCONV's PARAM, the REPLY's length, the headers not committed.

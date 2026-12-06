@@ -1,0 +1,93 @@
+# Contract (c): the test vectors
+
+**Version 0.1, draft (AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
+below; from `ooap-1.0` it only grows ([the plan, section 3](../docs/plan.md#3-the-contracts)). The first vectors
+are made at AP3, by `vecgen.py` from the reference model.
+
+The vectors are what every build of the OO-AP is held to: the model in ooe-6502, the RTL's cocotb and Verilator
+testbenches, a real card's `APTEST`, and oocc's software float. This contract is their file format, what a record
+asks of a build, and where the files live.
+
+## What 0.1 covers
+
+**Scalar operations:** every scalar command, loads and stores in each format, with both rounding modes, with and
+without SINGLE. **PROPOSED:** job vectors (arrays, strides, PACKED, reductions in element order) are vectors 0.2, an
+addition at AP7, with records of their own; 0.1 has none.
+
+## A file
+
+A file is a 128-byte header and then fixed-size records, all little-endian. A file covers one operation in one mode.
+
+**The header**
+
+| Bytes | What |
+|---|---|
+| +0-7 | the magic, `OOAPVEC` and a 0 byte |
+| +8 | this contract's major |
+| +9 | its minor |
+| +10-11 | the header's length, 128 |
+| +12-13 | a record's length, 96 |
+| +14-15 | flags: bit 0, the records carry cycle counts; the rest 0 |
+| +16-17 | the operation (below) |
+| +18 | the mode: CONTROL's ROUND (bit 4) and SINGLE (bit 7), as CONTROL holds them; the other bits 0 |
+| +19 | the operands' format (contract (a)'s codes) |
+| +20-23 | the records |
+| +24-31 | the seed of the random operands, 0 for a file of chosen cases only |
+| +32-71 | the ooap commit that made the file, 40 hex digits in ASCII |
+| +72-103 | the set's name, ASCII, NUL-padded: `basic`, `edge`, `sweep-1`, … |
+| +104 | the source: 1 ooap's reference model; 2 GW-BASIC ([contract (d)](gwbasic.md)) |
+| +105-127 | reserved, 0; contract (d) gives some of them a meaning in its own files |
+
+**The operation** is the mapping RAM's index: a scalar command's CMD (`$00-$3F`, without the `$40` bit), or `$100`
+plus a job operation (vectors 0.2). A load and store pair, a format's round trip, is FLD (`$01`): the operand loaded
+by its format and the result stored by the record's result format.
+
+**A record** (96 bytes)
+
+| Bytes | What |
+|---|---|
+| +0-1 | the operation, as the header's |
+| +2 | the mode, as the header's |
+| +3 | the operands' format |
+| +4-11 | operand A, in its format, padded with zeros to 8 bytes: R[d]'s value before the command, or OPBUF's 8 bytes for the fixed-point commands |
+| +12-19 | operand B, the same: the source (OPBUF, loaded by FMT) |
+| +20-27 | the expected result, in the result's format, padded: R[d] stored, OPBUF after FST, OPBUF[0] after FCMP, OPBUF[0-3] after the fixed-point commands |
+| +28-35 | a second expected result: R[d+1] after FATAN2; 0 otherwise |
+| +36 | the expected ERRCODE |
+| +37 | the exactness: 0, the result must match bit for bit; *n* (1-255), it must be within *n* ulps of +20-27, which is then the true value correctly rounded |
+| +38 | the result's format |
+| +39 | reserved, 0 |
+| +40-43 | the expected microcycles, 0 when not fixed |
+| +44-47 | reserved, 0 |
+| +48-79 | text, 32 bytes, NUL-padded: FTOA's expected TEXT, or ATOF's input |
+| +80-95 | reserved, 0 |
+
+- **What a build does with a record:** load A into R[d] (by FLD with the operands' format), put B in OPBUF with FMT
+  the operands' format, set CONTROL to the mode, write CMD, wait for BUSY to clear, then compare: the result (stored
+  by FST with the result's format), the second result, ERRCODE, and TEXT for FTOA. A unary command reads B only;
+  FLD's round trip reads A only (its load is the step under test); FTOA reads A, and ATOF the text.
+- **Exactness 0** is the rule for everything bit-exact in [the plan's section 5](../docs/plan.md#what-done-means-for-each-operation):
+  the basic operations, the conversions, fixed point, and the transcendentals against `ref.card`. **Exactness *n*** is
+  for a bound against the true value (`ref.exact`), so a transcendental has two files: its bits, and its bound.
+- **Cycle counts** are checked only by the builds the plan holds to them (the microcode engine against the RTL);
+  the HLE checks them against its bound for the operation, never exactly.
+
+## Where they live
+
+- **The small set** is committed in this repository's `vectors/`, 2 MB at most in all: the chosen edge cases (0,
+  ±max, the smallest exponent, overflow, underflow, total cancellation, alignment of 40 bits or more, ties for
+  nearest-even, every integer boundary, the fixed-point clamp on both sides) and a few thousand seeded random cases
+  an operation.
+- **The large seeded sweeps** go to `s3://assets.oneoffendeavors.com/ooap/vectors/<major>.<minor>/`, each with a
+  `.sha256` beside it, and are made only on the owner's word. A suite that wants them and lacks them skips (exit
+  77).
+- **Names:** `<set>/<operation>-<mode>-<format>.vec`, the operation by its contract (a) name in lower case:
+  `edge/fadd-mbf-single-mbf32.vec`. The mode is `mbf` or `ne`, with `-single` under SINGLE.
+- **`vectors/README.md`** lists the files with their sums, and records each transcendental's error distribution
+  at each microcode release: recorded, never asserted beyond the plan's bounds.
+- **Consumers** take the small set in their vendored folder (`make_vendor.py`, AP3) and the sweeps by their sums.
+
+## Change log
+
+- **0.1 (2026-12-06, AP2):** first draft: the header, the 96-byte scalar record, exactness by bits or by ulps of
+  the true value, the small set here and the sweeps on S3. PROPOSED: the whole layout; job vectors at 0.2.

@@ -1,0 +1,102 @@
+# Contract (b): the firmware image
+
+**Version 0.1, draft (AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
+below; from `ooap-1.0` it only grows ([the plan, section 3](../docs/plan.md#3-the-contracts)). The first image is
+made at AP6, with `make_fw.py`; until then this is the format it will have.
+
+The OO-AP's resident microcode is the device protocol's firmware: two images in the card's flash, one booted, the
+other kept, updated by FW_BEGIN and FW_COMMIT, booted on trial with a fallback (oo-2's `hw/design.md`, "The device
+protocol", "Firmware"). This contract is what an image holds, how an overlay for UCLOAD is laid out, and how both
+are versioned and released.
+
+## The image
+
+An image is the protocol's `OOFW` image: its 32-byte header, then a body.
+
+| Header bytes | What, for the OO-AP |
+|---|---|
+| +0-3 | `OOFW` in ASCII |
+| +4-5 | `$4F4F`, DP_VENDOR's |
+| +6-7 | `$0051`, DP_DEVICE's |
+| +8 | the header's version, 1 |
+| +9 | reserved, 0 |
+| +10-11 | the image's version, major then minor: **the host contract's version this microcode implements** (the plan's question 16), which DP_FWVER reads once it runs |
+| +12-13 | its build, which DP_FWBUILD reads |
+| +14-15 | reserved, 0 |
+| +16-19 | the body's length |
+| +20-23 | the body's CRC-32 |
+| +24-27 | reserved, 0 |
+| +28-31 | the CRC-32 of +0-27 |
+
+Multi-byte fields are little-endian. The CRC-32 is the common one, as the protocol's: polynomial `$04C11DB7`,
+reflected, started at `$FFFFFFFF` and inverted at the end.
+
+**The body is a `.MC` file with bank 0** (below): the control store's resident words, the mapping RAM's entries and
+the constant ROM. The card fills its control store, mapping RAM and constant ROM from it at power-on and at
+FWRESTART, and sets STATUS's UCODE.
+
+**What the card checks** at FW_COMMIT, before it writes the image: the header's magic, vendor, device, version and
+both CRCs (the protocol's), and then the body's: the `.MC` magic, its format version, bank 0, the lengths and its
+CRC. Any failure is the protocol's `E_FIRMWARE`, and nothing is written.
+
+**PROPOSED: the image is the microcode only.** A build's own front end (the FPGA's bitstream, a soft core's program,
+the discrete control board's microcontroller's program) is that build's, loaded by its own path, and isn't in the
+`OOFW` image at 0.1. If a later build wants its front end updated by FW_BEGIN too, the body gains a section after
+the `.MC`, as an addition.
+
+## The `.MC` file
+
+One file for the resident bank and for an overlay. Little-endian, except the words.
+
+| Offset | Size | What |
+| --- | --- | --- |
+| 0 | 6 | `OOAPMC` in ASCII |
+| 6 | 1 | the format's version: 1 |
+| 7 | 1 | the bank: 0 resident, 1 overlay |
+| 8 | 1 | the microcode's revision; VER's low nibble reads its low nibble |
+| 9 | 1 | reserved, 0 |
+| 10 | 2 | *n*, the words: 1-4,096 |
+| 12 | 2 | *m*, the mapping entries |
+| 14 | 2 | *c*, the constant ROM's bytes: bank 0 only, 0-40,960; 0 in an overlay |
+| 16 | 9*n* | the words, 9 bytes each, most significant byte first (bit 71 is the first byte's bit 7) |
+| … | 4*m* | the mapping entries: an index (2 bytes, 0-511), then a microaddress (2 bytes, 13 bits) |
+| … | *c* | the constant ROM |
+| … | 4 | the CRC-32 of everything before it |
+
+- **The words** go to the bank's own addresses from its start: bank 0's to `$0000-$0FFF`, bank 1's to
+  `$1000-$1FFF`. The words past *n* are left as they are (bank 1's are left empty).
+- **The mapping entries:** index *n* is scalar command *n*'s routine, `$100` + *n* job operation *n*'s (the spec,
+  section 8). **PROPOSED:** bank 0's file may name any index but `$180-$1BF`; an overlay's names only `$180-$1BF`
+  (job operations `$80-$BF`), and anything else makes it refused. An entry not named is "no routine": a command
+  that reaches it sets NOUCODE, and a job is refused with `E_NOUCODE`.
+- **The constant ROM** is 40,960 bytes at most, the discrete build's five 8K×8 parts; the FPGA build holds what the
+  file gives.
+- **An overlay for UCLOAD** is a bare `.MC` with bank 1: no `OOFW` header. The card checks its magic, version, bank,
+  lengths, entries and CRC, and refuses a bad one whole (`E_DATA` in its XFERDONE).
+
+## Versions
+
+- **The `.MC` format's version** is +6: 1 at this contract's 0.1. A new version of the format is a new version of
+  this contract.
+- **An image's version** is the host contract's (+10-11) and a build (+12-13): `ap-0.1.7` implements host 0.1, build 7.
+  Builds count up within a major.minor and never repeat.
+
+## Release
+
+- **`make_fw.py`** (AP6) builds `ap-<major>.<minor>.<build>.fw` from a tagged commit of this repository. The build
+  number and the commit are in the release's notes.
+- **Where it goes:** `s3://assets.oneoffendeavors.com/ooap/<major>.<minor>/`, with a `.sha256` beside it; never
+  Gitea's release assets.
+- **When:** only on the owner's word.
+
+## How consumers take it
+
+- **ooe-6502** vendors the image, as it vendors a kit's ROM, and builds it into the model as slot A's image (APE5).
+- **A real card** takes it by FW_BEGIN and FW_COMMIT, from the ROM's monitor or OODOS's tool, and boots it on trial.
+- **An overlay** (`WOLF.MC` and later) is a program's own file, sent by UCLOAD.
+
+## Change log
+
+- **0.1 (2026-12-06, AP2):** first draft: the protocol's `OOFW` header for the OO-AP, its version the host
+  contract's, the `.MC` format from the OO-1's emulator spec (section 9) with bank 1 the only overlay bank. PROPOSED:
+  the image the microcode only; the mapping entries each bank may name.

@@ -29,5 +29,7 @@ This repository holds what those three builds share:
 The emulator's model, OODOS's device group and the C compiler's floating point are in their own repositories. Each
 uses this one through versioned contracts, at a pinned release.
 
-**Status:** founding. Nothing is built yet. The plan, with its open questions for the owner, is
-[docs/plan.md](docs/plan.md).
+**Status:** founding. The plan, with the owner's decisions, is [docs/plan.md](docs/plan.md). The card's design and
+spec are [docs/design.md](docs/design.md) and [docs/spec.md](docs/spec.md), moved from oo-2 with their history; the
+four contracts are drafts at 0.1 in [contracts/](contracts/VERSIONS). The first tool, `tools/gen_host.py`, makes the
+headers from the host contract's table; its tests run with `python3 -m unittest discover -s tools`.

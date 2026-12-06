@@ -1,0 +1,596 @@
+# OO-AP Array Processor — Design Document
+
+**Status: draft, AP2 (2026-12-06).** The OO-AP's design: why the card is what it is. It was oo-2's
+`hw/expansion/ooap-design.md`, first written for the OO-1 (2026-11-12), brought here with its history ([the
+plan, section 2](plan.md#2-what-ooap-owns-and-what-stays-elsewhere)) and rewritten for the OO-2: the OO-1's bus,
+its job ring and its host software are gone, and the corrections of [the plan's section
+6](plan.md#the-corrections-ap2-makes) are made.
+
+- **The spec** is [spec.md](spec.md): how the card behaves, for every build. Where this document and the spec
+  disagree, the spec is the more precise, and this document is brought to match it.
+- **The host interface** is contract (a), [contracts/host.md](../contracts/host.md). The other contracts are the
+  firmware image, the test vectors and GW-BASIC's reference data, in [contracts/](../contracts/VERSIONS).
+- **The machine's side** (module 5, the ID byte `$51`, DP_CLASS 4, DP_DEVICE `$0051`, the device protocol, the
+  bus) is oo-2's `hw/design.md`, cited by section as of oo-2 main `b5e8f56`.
+
+## Overview and goals
+
+OO-AP is a microcoded floating-point array processor card for the OO-2 (65816), modelled on 1970s attached array
+processors and bit-slice FPUs. It is built three times from one microcode source: a model in the emulator
+(ooe-6502, native and WASM), then an FPGA card, then a discrete-logic card. On the OO-2's bus it is module 5, a card
+in a slot that takes the device protocol, class 4.
+
+**Goals**
+
+- Load and store GW-BASIC's own formats, 4-byte MBF singles and 8-byte MBF doubles, plus the 5-byte MBF40 of the
+  6502 Microsoft BASICs, so values cross with no conversion. Inside, every value is a 40-bit mantissa.
+- Two modes: low-latency scalar commands (one operation per command, used like an FPU) and vector jobs (SAXPY, dot
+  product, FFT passes, matrix multiply) that run from on-card memory.
+- One host interface for every build, versioned as a contract, so the emulator's model, the FPGA card and the
+  discrete card are the same card to a program.
+- A datapath shaped like period hardware (bit-slice ALU, sequencer, pipeline register, microcode store), so every
+  module in the FPGA has a direct discrete equivalent.
+- One microcode binary and one test-vector suite shared by the emulator, the FPGA and the discrete card.
+- Two programs to use it soon: GW-BASIC's singles, and C's `float` (oocc's stage CF).
+
+**Non-goals**
+
+- Full IEEE 754 compliance. IEEE single is supported as a load/store format only.
+- Double-precision arithmetic in v1. MBF64 values load and store, but are worked at 32 bits (the plan's question 2).
+- Driving the card from a 68k or x86 host, or matching any existing FPU's instruction set.
+- Being a general-purpose CPU. The microsequencer runs math routines, not user programs.
+
+## Historical model
+
+OO-AP borrows its overall structure from attached array processors and its internals from 1970s–80s bit-slice FPU design.
+
+- **Attached array processors** (for example the FPS AP-120B, 1976) hung off a minicomputer. The host loaded data into the processor's own memory, posted a job, and fielded an interrupt when it finished. Wide horizontal microcode drove separate arithmetic units in parallel. OO-AP takes from them the vector memory, the job queue and the host/coprocessor split.
+- **Bit-slice FPUs** built the arithmetic from 4-bit ALU slices (Am2901/Am2903), a microsequencer (Am2910), a pipeline register on the microword, PROM microcode and lookup tables for multiply and seeds. OO-AP takes from them the Am2901-style mantissa and exponent slices, the Am2910-style sequencer and the pipelined microword.
+- **Calculator and FPU algorithms:** shift-and-add CORDIC (HP-35 style) for trig, exp and log; Newton–Raphson for divide and square root; table-driven partial-product multiply.
+
+Reference: Mick & Brick, *Bit-Slice Microprocessor Design* (1980), for microword design, sequencer use and pipeline
+timing. It is cited, never copied: nothing from it, or from AMD's or Lattice's documents, is in this repository, and
+the models and tests are written from our own description.
+
+## System architecture
+
+OO-AP is a control section (sequencer, control store, pipeline register) driving a datapath built around two buses.
+Sources feed the D bus, the slices compute, and results leave on the Y bus. A front end of its own speaks the device
+protocol to the host.
+
+```
+One microword drives every unit; data moves on two buses
+
++----------------+    +-------------------+    +---------------+    +-------------------+
+| Host interface |--->| Sequencer         |--->| Control store |--->| Pipeline register |
+| OO-2 bus       |    | Am2910 + map RAM  |    | 8K x 72 SRAM  |    | 72-bit microword  |
+| own registers  |    +-------------------+    +---------------+    +-------------------+
+| OPBUF, TEXT    |           ^ next address        microword fields to every unit |
+| device protocol|           +-------------------------------------------------------+
+| front end, IRQ |
+|                |--->+---------------+ +--------------+ +------------+ +---------------+
+|                |    | Vector memory | | Constant ROM | | Multiplier | | Aligner + LZC |
+|                |    | 256 KB SRAM   | | CORDIC, seeds| | 8x8 table  | | byte shift    |
+|                |    +-------+-------+ +------+-------+ +-----+------+ +-------+-------+
+|                |            v                v               v                v
+|                |---> ============================ D bus ===============================
+|                |            v                                        v
+|                |    +-----------------+   +----------------------------------------+
+|                |    | Exponent slices |   | Mantissa slices + 16 registers         |
+|                |    | 12-bit, 3x2901  |   | 40-bit, 10x2901, Q register            |
+|                |    +--------+--------+   +-------------------+--------------------+
+|                |             v                                v
+|                |<--- ============================ Y bus ===============================
++----------------+      (Y bus results go back to vector memory, multiplier, aligner, host)
+```
+
+Each microword selects one D-bus source, one operation in each slice group, and where the Y-bus result goes, all in
+the same microcycle. The host reaches the card only through the host interface: the scalar unit's registers
+directly, and everything else through the front end's command ring.
+
+**A vector job, start to finish**
+
+1. The host allocates handles in vector memory (MEM_ALLOC) and fills them by MEM_WRITE, by DMA or the CPU.
+2. It puts a JOB command in the protocol's command ring and rings the doorbell. The front end takes it, checks it,
+   and the sequencer's idle loop sees a job pending and MAPs the operation to its routine.
+3. The routine loads pointers and the element count, then loops: read slots onto the D bus, compute in the slices,
+   write results back over the Y bus. Between elements it serves any scalar command the host has written.
+4. At the end the front end queues the job's REPLY (its tag, its status, the elements done and the first
+   exception's element), and the event raises the interrupt if the host enabled it.
+5. The host reads the results back by MEM_READ, or sends another job that uses them in place.
+
+## Number formats
+
+GW-BASIC on the OO-1 is a 6502 translation of Microsoft's GW-BASIC source (oodos 1.x's `oodos/gwbasic/`), and it
+keeps GW-BASIC's formats: singles are 4-byte MBF (MBF32), doubles 8-byte MBF (MBF64), integers 16-bit. Those are
+the formats that matter most, and the ones a port to the OO-2 keeps. The 5-byte MBF40 of the 6502 Microsoft BASICs
+(Applesoft and its relatives) is kept as a load/store format too. Internally every value is unpacked to a 12-bit
+exponent and a 40-bit mantissa, with conversions on load and store. A 16.16 fixed-point path, done as integer ops
+in the same slices, serves game engines.
+
+The codes and the byte layouts are contract (a)'s ([contracts/host.md, "Formats"](../contracts/host.md#formats)).
+The design's reasons:
+
+- **The MBF family** stores a binary fraction between 1/2 and 1 and an excess-128 exponent, with the fraction's
+  always-1 top bit replaced by the sign. MBF40 has 32 significant bits (about 9.6 decimal digits), MBF32 24 (about
+  7.2), MBF64 56 (about 16.9); all reach about 10^±38. MBF40's byte order is the 6502 BASICs' (exponent first),
+  MBF32's and MBF64's GW-BASIC's (mantissa low byte first, exponent last), so values copy across unchanged.
+- **The internal value** has a 12-bit two's-complement exponent, whose extra range holds intermediate overflow and
+  underflow until the value is packed, and a 40-bit mantissa: bits 39–8 are 32 significant bits (bit 39 the leading
+  1), bits 7–0 guard, round and sticky. The sign is kept beside the slices. The widths fit bit-slices exactly:
+  3 × 4-bit slices for the exponent and 10 × 4-bit slices for the mantissa.
+
+**Rules**
+
+- **Rounding:** two modes, set in CONTROL. *MBF* matches GW-BASIC's own routines (`res/math1.s` and its neighbours
+  in oodos 1.x's `oodos/gwbasic/`). *Nearest-even* is for numeric work. **MBF is the default:** CONTROL is `$02`
+  after a reset (the plan's question 1).
+- **Single-precision mode:** CONTROL bit 7 rounds every result to 24 bits, as GW-BASIC rounds a single after each operation. Rounding to 32 bits and then again on the MBF32 store would give different answers from GW-BASIC's software now and then, so a program working in singles sets this bit.
+- **Doubles (v1):** an MBF64 load rounds to 32 bits and sets INEXACT if bits were lost; a store pads with zeros. GW-BASIC keeps its software double routines until the card does doubles in full.
+- **Overflow and underflow:** the MBF formats have no infinity, NaN or denormals. Overflow saturates to ±max and sets OVF. Underflow flushes to zero and sets UNF.
+- **IEEE input:** infinity and NaN set OPERR and convert to ±max and zero respectively. Denormals flush to zero.
+- **Float → int:** truncation and floor modes. Out-of-range values saturate and set OPERR.
+- **Decimal:** FTOA and ATOF are microcode routines that write or read ASCII digits, in the scalar unit's TEXT buffer or, in a job, in vector memory. They are the slowest part of BASIC on the host and the best candidate for offload.
+
+## Datapath
+
+The datapath is 13 Am2901-style 4-bit slices (3 for the exponent, 10 for the mantissa) on a shared D input bus and Y output bus. Around them sit a byte aligner, a table multiplier, a constant ROM and a leading-zero counter. Every unit is fed directly by microword fields. There is no instruction decode in the datapath.
+
+| Unit | Function | FPGA | Discrete |
+| --- | --- | --- | --- |
+| Mantissa slices | 40-bit ALU (add, subtract, AND, OR, XOR), Q register, 1-bit up/down shift | 2901 behavioural model × 10 | Am2901 / IDT39C01 × 10 + 74F182 carry lookahead |
+| Exponent slices | 12-bit add, subtract, compare; constant input from the microword | 2901 model × 3 | Am2901 / IDT39C01 × 3 |
+| Register file | 16 floats: R0–R7 host-visible, R8–R11 the scalar unit's scratch, R12–R15 the jobs' scratch | Inside the slice models | Inside the slices; 16 sign bits in a 74F189 |
+| Byte aligner | Shift the D bus 0–4 bytes left or right; bytes shifted out set sticky | Mux | 74F244/74F157 byte lanes + 74F32 sticky OR |
+| Leading-zero counter | Count of leading zeros on Y, for normalize | Priority encoder | 74F148 × 6 |
+| Multiplier | 8 × 8 → 16-bit product by table lookup | DSP block (same timing as the table) | 2 × 64K×8 ROM + byte-select muxes |
+| Constant ROM | CORDIC tables, π, ln 2, divide and sqrt seeds, powers of ten | Block RAM | 5 × 8K×8 ROM |
+| Load/store crossbar | Maps memory byte lanes to sign, exponent and mantissa fields by format code | Mux | 22V10 GAL + 74F244 lanes |
+| Flags | Z, N, C, V, normalized (bit 39), exponent sign, sticky, loop zero, host and job requests | Registers | 74F74 / 74F174 |
+
+**The register file's split** (the plan's question 6): a scalar command can run between a job's elements, so the
+two never share scratch registers. R8–R11 are the scalar routines', R12–R15 the job loops'; the microassembler
+checks it.
+
+**Shifting**
+
+- Alignment for an add: the exponent difference is computed in the exponent slices, then split into a byte part (done by the aligner in one cycle) and a bit part (0–7 cycles of 2901 1-bit shifts). Differences of 40 or more skip the shift and set sticky.
+- Normalize: the leading-zero count gives a byte part (aligner, left) and a bit part (2901 shifts, left). The exponent slices subtract the same count.
+- The average is about 4–5 microcycles per shift, which costs about 25 chips instead of the roughly 60 a full 40-bit barrel shifter would need. A CPLD barrel shifter can replace it later without any microcode changes (see Open questions).
+
+**Multiply**
+
+A 32 × 32 mantissa product is 16 byte × byte partial products. Microcode sums them in order of weight, least significant first. After each weight it shifts the accumulator right one byte, and the byte that falls off goes into sticky. That keeps the top 40 bits exact for rounding. Cost is about 16 lookups plus 7 byte shifts, around 30 microcycles with setup. A faster multiplier can replace the table later behind the same microword field.
+
+**Divide, square root, transcendentals**
+
+These have no dedicated hardware. They are microcode routines built on the units above (see Microcode and sequencer).
+
+## Microcode and sequencer
+
+A 72-bit horizontal microword drives the whole card from an 8K-word writable control store: a resident math bank
+plus an overlay bank that a program loads. An Am2910-style sequencer steps it, with a pipeline register on the
+microword output. The resident bank is the card's firmware, in its own flash: the card starts with it, and a fixed
+routine is a new firmware image sent by the protocol's update, with no ROM to reburn.
+
+**Microword (72 bits)**
+
+| Field | Bits | Drives |
+| --- | --- | --- |
+| SEQ | 4 | Sequencer instruction: the Am2910's sixteen (JZ, CJS, JMAP, CJP, PUSH, JSRP, CJV, JRP, RFCT, RPCT, CRTN, CJPP, LDCT, LOOP, CONT, TWB) |
+| COND | 4 | Condition select: Z, N, C, V, normalized, exponent sign, exponent zero, sticky, element count zero, host command, job pending, Q0, packed half, halt request, always, never |
+| NEXT / IMM | 12 | Branch target, or an immediate value for the D bus, the constant ROM address or a counter load |
+| MI | 9 | Mantissa slices: source, function, destination (2901 I0–I8) |
+| EI | 9 | Exponent slices: source, function, destination |
+| A, B | 4 + 4 | Register file addresses (shared by both slice groups) |
+| DSRC | 3 | D bus source: none, vector memory, host operand buffer, constant ROM, multiplier, aligner, immediate, LZC |
+| ALIGN | 3 | Aligner direction and amount source (microword, exponent difference, LZC) |
+| CARRY | 3 | Carry-in (0, 1, C) and shift fill (0, 1, sticky, Q) |
+| MSEL | 4 | Multiplier byte selects (i, j) |
+| VMEM | 4 | Vector memory read/write, pointer select (A, B, D), step by stride |
+| HOST | 4 | Update flags, write result buffer, set DONE, raise IRQ, clear sticky |
+| BANK, BRK, spare | 5 | 1 bit BANK (high microaddress bit: bank 0 resident, bank 1 overlay); 1 bit BRK, a microcode breakpoint; 3 reserved |
+
+The exact bit positions, and each field's codes, are [the spec's section 8](spec.md#8-the-microcode-engine).
+
+**Sequencer**
+
+- Behaves like an Am2910: its sixteen instructions, a 12-bit microaddress (plus BANK for 8K words), a 5-deep return stack and a 12-bit loop counter. In the discrete build it is an Am2910 if one can be found. Otherwise it is 74F163 counters, a 74F157 next-address mux and a small stack built from SRAM.
+- A **mapping R**AM (512 × 13), loaded with the microcode, turns a host scalar opcode or a job opcode into a routine entry address for JMAP.
+- A separate 16-bit **element counter** (74F163 × 4) counts vector jobs, because the 2910 counter is only 12 bits.
+- **Pipelining:** conditions sample the flags from the previous microcycle. The microassembler enforces the one-cycle delay, so the emulator, the RTL and the discrete card all run the same binary.
+- **Clock targets:** emulator — the card's clock modelled exactly; FPGA 25 MHz; discrete 6 MHz.
+
+**Microroutines** (cycle counts are design estimates; the microcode's measured counts replace them)
+
+| Routine | Method | Est. microcycles |
+| --- | --- | --- |
+| FADD, FSUB, FCMP | Align, add, normalize, round | 12–20 |
+| FMUL | 16 table partial products | \~30 |
+| FDIV | Non-restoring division, 1 bit per cycle (2901 Q register) | \~45 |
+| FSQRT | Non-restoring square root | \~80 |
+| FLT, FIX, FINT | Shift + normalize; truncate or floor | 10–20 |
+| FXMUL | 16.16 multiply: 32 × 32 → 64 via the table, arithmetic shift right 16 | \~30 |
+| FXDIV | 16.16 divide with `FixedDiv`'s overflow clamp | \~45 |
+| FXRECIP | `0xffffffff / x` (DOOM's `dc_iscale`, sprite scales) | \~40 |
+| FATAN2 | Circular CORDIC in vectoring mode; gives angle and magnitude together | \~500 |
+| FSIN, FCOS, FATAN | Range reduction + 32-step circular CORDIC | \~500 |
+| FEXP, FLN | Range reduction + hyperbolic CORDIC | \~600 |
+| FTOA, ATOF | Powers-of-ten table + digit loop | 1,000–1,500 |
+| SAXPY (per element) | Load, FMUL, load, FADD, store | \~55 |
+
+**Toolchain**
+
+The microassembler, `uasm.py`, is Python, in this repository's `tools/` (the owner's decision 3). It has symbolic
+field names, macros for common sequences (align, normalize, round) and timing checks. It emits a `.MC` image for
+the firmware, the emulator, the FPGA and the control store, plus a listing that maps each microaddress back to its
+source line. A slow Python microcode simulator, `usim.py`, proves a microcode release against the vectors here,
+before any consumer takes it (the plan's question 15).
+
+**Control store map (8K words)**
+
+The control store is 8K × 72, split into two 4K banks by the BANK bit. Bank 0 holds the resident math microcode: the card's firmware image, filled from its flash at power-on. Bank 1 is an overlay that a program loads for itself by UCLOAD (`WOLF.MC`, `DOOM.MC` and so on), the way a Super FX cartridge carried its own code.
+
+*Bank 0: resident (the firmware image)*
+
+| Microaddress | Block | Example code that lives here |
+| --- | --- | --- |
+| `$0000`–`$00FF` | Kernel | Reset, idle loop, MAP dispatch, the job runner, JOB's arguments and pointer setup, the REPLY, the scalar command check between elements, error trap |
+| `$0100`–`$02FF` | Primitives | Unpack and pack for each format, align, normalize, round (both modes), sticky, overflow and underflow saturation. Every other block calls these |
+| `$0300`–`$05FF` | Scalar float | FLD, FST, FADD, FSUB, FCMP, FMUL, FDIV, FSQRT, FLT, FIX, FINT |
+| `$0600`–`$07FF` | Fixed point and integer | FXMUL, FXDIV, FXRECIP (bit-exact with `m_fixed.c`), 32-bit integer multiply and divide, int ↔ 16.16 |
+| `$0800`–`$0AFF` | Transcendentals | Circular and hyperbolic CORDIC cores, range reduction, FSIN, FCOS, FATAN, FATAN2, FEXP, FLN |
+| `$0B00`–`$0DFF` | Vector jobs | Shared element loop (strides, packed mode, COUNT), VADD…VCLAMP, VFX\*, VSUM, VDOT, VMAX/VMIN, VGATHER, VCONV, VPOLY, MATMUL, MAT4 |
+| `$0E00`–`$0EFF` | Signal and text | FFTPASS, BITREV, FTOA, ATOF |
+| `$0F00`–`$0FFF` | Debug and self-test | Register and flag dump, breakpoint handler, microcode checksum, SELFTEST's slice tests |
+
+*Bank 1: overlays (one loaded at a time; job opcodes `$80`–`$BF`)*
+
+| Overlay | Example code that lives here |
+| --- | --- |
+| `WOLF.MC` (first) | `RAYCAST`: per-column setup from `finetangent`, the DDA loop over x and y intercepts with tile fetch, door half-tile hits from `doorposition[]`, push-wall offsets, `CalcHeight` (FixedByFrac rotate + one divide), texture column and side. `SPRITEPROJ`: the `TransformActor` math for every actor in one job. Later, a builder that writes scaled-column draw commands straight into a list for the video card |
+| `DOOM.MC` (second) | `WALLCOLS`: `R_RenderSegLoop` column math (texture column, `dc_iscale`, top/bottom stepping). `PLANEROWS`: `R_MapPlane` with its height cache. `SPRITEPROJ` for `R_ProjectSprite`. Exact `R_PointToAngle` / `R_PointToDist` through `SlopeDiv` + `tantoangle`. Batched game-logic helpers such as `P_InterceptVector` and `P_AproxDistance` |
+| Others (examples) | `AMP.MC` for OO-Amp: windowed FFT, magnitude, log scaling, peak hold. `DEMO.MC` for video demos: Mandelbrot row iteration, 3D transform + perspective divide, plasma tables |
+
+**Bank rules**
+
+- Overlay code calls bank-0 primitives freely; bank 0 never calls into bank 1. The sequencer's return stack gets a 1-bit bank stack beside it so far calls return to the right bank.
+- The mapping table is SRAM (512 × 13: one entry per scalar opcode, one per job opcode), filled from the firmware image. Each overlay file carries entries for opcodes `$80`–`$BF` only, so an overlay brings its own entry points.
+- **One overlay bank** (the plan's question 5): 8K words, bank 1 the only overlay, so BANK stays one bit. UCLOAD's bank 2 and 3 are refused.
+- Loading a 4K overlay moves about 36 KB through DP_DATA, by DMA a word a cycle: a few milliseconds. Load it when a program starts, not per frame.
+- VER reports the hardware's and the resident microcode's revisions; DP_FWVER the host contract the firmware implements.
+
+## Vector memory and jobs
+
+The card has 256 KB of its own SRAM, organised as 32K 8-byte slots. All of it is the host's, named by the device
+protocol's handles; the host sends jobs as JOB commands in the protocol's command ring, and the card runs them in
+order with no host involvement.
+
+**Vector memory**
+
+- 256 KB is 32,768 slots of 8 bytes, DP_MEMSIZE 4. One element is one slot. MBF40 uses bytes 0–4 and MBF64 all 8. In packed mode (JOB's FLAGS bit 4) a slot holds two 4-byte values, so a GW-BASIC single array sits densely in vector memory.
+- The datapath side is 64 bits wide (8 × 32K×8 SRAM), so a whole element moves in one access.
+- **The host side is handles,** never addresses: MEM_ALLOC names one (its size rounded up to a slot), MEM_WRITE and MEM_READ fill and read it through DP_DATA, MEM_COPY and MEM_FILL work inside vector memory, and CHECKSUM checks what came. The card places handles where it likes. There is no address range, no aperture and no data port of the card's own.
+- Three address generators (A, B, D) each hold a 15-bit slot pointer, a half bit for packed mode, and an 8-bit signed stride in elements. Strides allow columns, every other element (real and imaginary parts) and reversed arrays.
+
+**JOB** (the protocol's class command `$20`) carries what the OO-1's 16-byte descriptor did, with its slot
+indices made handles and offsets: the operation, FLAGS (accumulate, complex, packed), COUNT, three handles and
+their first elements, three strides, the scalar register and the operation's parameter. Its layout, the offsets'
+half bit, the strides counted in elements, its checks and its REPLY are [contracts/host.md,
+"JOB"](../contracts/host.md#job-20-len-24); how it runs is [the spec's section 7](spec.md#7-jobs-and-overlays). The
+design's choices:
+
+- **Jobs are commands, not a ring of the card's own.** The protocol's ring gives the order, the tags and the REPLY
+  that the OO-1's HEAD, TAIL, DONE_TAG and FAIL_TAG gave, and keeps jobs and transfers in one order.
+- **A job runs to its end** (the plan's question 8): an exception saturates or flushes that element and is
+  reported in the REPLY with its element, so a long job is never half done for one overflow.
+- **A job's mode is CONTROL's at its start** (question 9), so a scalar client that changes the mode can't change a
+  job under way.
+- **An error before it runs** (a bad operation, a run past a handle's end) writes nothing.
+
+**Job opcodes:** the table is [contracts/host.md, "Job operations"](../contracts/host.md#job-operations), `$01`
+VCOPY to `$7F` SYNC; the OO-1's numbers are kept, so the mapping RAM's layout is unchanged. `$80`–`$BF` are an
+overlay's: the game overlays' `$80` RAYCAST, `$81` WALLCOLS and `$82` PLANEROWS are `WOLF.MC`'s and `DOOM.MC`'s
+own (see Game workloads). The OO-1's `$F0` and `$F1`, HOSTIN and HOSTOUT, are gone: data moves by the protocol.
+
+## Host interface
+
+The host interface is contract (a), [contracts/host.md](../contracts/host.md), on oo-2's device protocol: module
+5's 4 KB block at `$F85000`, the card's own registers in its first 128 bytes, the protocol's registers at
+`+$080-$0BF`, its command ring at `+$400` and its event ring at `+$800`.
+
+**The scalar unit stays registers** (`$01-$0F`, UPC and UBRK, and the 32-byte TEXT buffer at `$40-$5F`), at the
+OO-1's offsets, because an FPU-style operation is a handful of bus accesses and must never queue behind a job.
+Everything else (jobs, data, overlays) goes through the protocol's rings.
+
+**Scalar command flow (FPU-style use)**
+
+Scalar commands work register-to-register or between a register and OPBUF. One example: `R1 = A + B` in GW-BASIC
+singles, with FMT = 6 (MBF32) and CONTROL's SINGLE set.
+
+1. Write A's 4 bytes to OPBUF, REGSEL = `$10`, CMD = FLD (R1 = OPBUF).
+2. Write B to OPBUF, CMD = FADD (R1 = R1 + OPBUF).
+3. REGSEL = `$01`, CMD = FST (OPBUF = R1). Poll STATUS until BUSY clears, then read 4 bytes.
+
+That is about 20 bus accesses, each with the I/O wait state: about 11 µs at the OO-2's 10.23 MHz, fewer with 16-bit
+stores into OPBUF. Writing CMD sets BUSY in the host's clock domain at once, so a poll right after a command can
+never read a stale "not busy".
+
+**What the OO-2 changed from the OO-1's design**
+
+| | The OO-1's | The OO-2's |
+| --- | --- | --- |
+| Identification | ID byte `$51`, and "OAP" at `$7C-$7E` | ID byte `$51` at `+$7F`; DP_CLASS 4, DP_VENDOR `$4F4F`, DP_DEVICE `$0051`; "OAP" dropped |
+| Scalar unit | registers at `$00-$0F`; FTOA and ATOF in vector memory at VADDR | the same registers at the same offsets (`$00` reads `$FF`); FTOA and ATOF in TEXT |
+| Vector memory | VADDR, VDATA and a memory range at `$E40000` | handles; no range, no port |
+| Jobs | 16-byte descriptors in a ring in vector memory; HEAD, TAIL, DONE_TAG, FAIL_TAG | JOB commands in the protocol's ring; the REPLY |
+| Moving data | HOSTIN and HOSTOUT jobs on VDATA | MEM_WRITE and MEM_READ on DP_DATA, by DMA (channel 4 under OODOS, WIDE) or the CPU |
+| Microcode | UCODE, UADDR, MAPIDX, MAPDATA, loaded from `A:AP.MC` at boot | the protocol's firmware, in the card's flash; overlays by UCLOAD |
+| Interrupt | STATUS bit 4 | IRQL bit 5: DP_ISR's events, and the scalar unit's through DP_ISR's OWN |
+| Versions | VER, reported, never checked | DP_FWVER, the host contract's version, tested `>=`; DP_FEATURES's bits |
+
+**The front end** (the plan's question 12) is the part that speaks the protocol: the registers at `+$080-$0BF`,
+the rings, the handles and their allocator, DP_DATA and its DMA requests, the firmware's two images and their
+update. The microcode doesn't run it: it is too slow a place for a ring parser and would cost control store.
+
+- **The FPGA card:** the FPGA's own logic, or a small soft core in it, designed with the RTL. It must answer the
+  bus within the I/O wait state and keep answering while the firmware restarts, as the protocol asks.
+- **The discrete card:** a microcontroller on the control board, with the rings in memory both it and the bus can
+  reach, and the two firmware images in its flash or a flash beside it.
+- **Either way** the front end hands the datapath its work through the same two paths the OO-1's host had: the
+  scalar registers, and a job's arguments and a "job pending" condition. So the microcode is the same on every
+  build.
+
+## On the bus
+
+- **A card in a slot,** module 5. Its block is chosen by the bus's module select on an I/O cycle, and it decodes
+  A0–A11. It needs no memory range, no aperture and no option ROM: the resident microcode is in the card's own
+  flash, as the protocol's firmware.
+- **DMA by module ID:** the card asks on /DREQ, answers the controller's poll on its own data line, and is named in a
+  grant by its ID; any channel whose CARD names module 5 serves it, which under OODOS is channel 4 (CARD `$15` with
+  WIDE). DP_DATA takes words, so a WIDE grant moves a word a cycle.
+- **Wait states:** none in a slot within the I/O wait state; the card pulls /WAIT only where its front end must.
+- **The interrupt:** IRQL bit 5, its vector IVBASE + 20, first in the bus's fixed priority.
+- **The discrete build** needs more current and board space than a slot gives. Its control board is the slot card;
+  the arithmetic and memory boards ride its private ribbon, with their own supply. It uses none of the backplane's
+  BR0–BR2, which stay reserved for a bridged expansion bus.
+- **The bus is 5 V only.** The FPGA build uses 74LVC245-class level translation on the card, as the video card does;
+  the discrete build is 5 V native.
+
+The bus's own signals and timing are oo-2's (`hw/design.md`, "Module decode", "DMA", and the bus's wait states).
+
+## Host software
+
+All of it is other repositories', each pinned to a release of this one ([the plan, section 4](plan.md#4-version-tracking-and-pins)):
+
+- **OODOS 2.x's device group `$15`** (oodos, APD2, its own plan first): open and close, the scalar calls, JOB,
+  MEM_ transfers on channel 4 and UCLOAD, under D10's rules for device groups. Programs reach the card through it,
+  since OODOS owns the cards and their rings.
+- **C's `float`** (oocc's stage CF): the card's path in the C library, which checks DP_FWVER and the features at
+  start-up and falls back to its software float when the card is absent or too old.
+- **GW-BASIC's floats on the card,** when GW-BASIC is ported to OODOS 2.x.
+- **The ROM:** its card list, its monitor (the plan's section 10 shows a scalar FMUL typed at it), and diagnostics
+  stage 11's class tests (oo-2).
+- **Tools:** `APTEST` (diagnostics and the test vectors), `APBENCH` (benchmarks) and `APMON` (single-step,
+  breakpoints, the microcode and register dump), written with the device group.
+
+**Users**
+
+- **GW-BASIC:** float add, subtract, multiply, divide, SQR, SIN, COS, TAN, ATN, EXP, LOG, STR$ and VAL route to scalar calls for singles, with no format conversion (MBF32, single-precision mode on). Doubles stay in GW-BASIC's software routines for now. STR$ and VAL need FTOA and ATOF to follow GW-BASIC's own number formatting (`p1/fout.s`, `p1/fin.s`). Per-operation offload gains little in an interpreter (about 1.8× on the ASCII Mandelbrot benchmark), so the real wins are whole loops on the card. Optional Dartmouth-style `MAT` statements (`MAT A = B * C`, `MAT A = B + C`, `MAT A = (K) * B`) map onto MATMUL, VADD and VSCALE. The transcendentals are CORDIC's, so their printed digits differ from GW-BASIC's software (the plan's question 10).
+- **C:** `+ - * /`, the conversions and `math.h` for `float`, in IEEE binary32 with nearest-even and SINGLE.
+- **GW-BASIC arrays:** 4 bytes a single, 8 a double, 2 an integer. Single arrays use JOB's packed 4-byte mode (two per slot) and double arrays one slot each, so MEM_WRITE and MEM_READ copy both with no repacking. Integer arrays go through VCONV.
+- **OO-Amp:** a 256-point FFT spectrum display through BITREV + FFTPASS + VMAX.
+- **Video demos:** MAT4 for 3D wireframes; Mandelbrot rows as vector jobs. Games: Wolfenstein 3D and DOOM-style engines (see Game workloads).
+- **OOUI:** nothing required. Scaled layout arithmetic can use scalar calls if it is ever needed.
+
+## Game workloads: Wolfenstein 3D and DOOM
+
+Both engines use integer 16.16 fixed-point math with no floating point at all, so they run on OO-AP's fixed-point ops, not the MBF formats. Wolfenstein 3D comes first, since the card can do its whole ray cast as a single job. DOOM follows as a stretch goal. Video card draw commands are added as each port needs them, starting with Wolfenstein's scaled column. The game overlays wait for the owner (the plan's AP10).
+
+**Sources:** id released the Wolfenstein 3D source on 21 July 1995 under a proprietary license, and later under GPL-2.0-or-later ([id-Software/wolf3d](https://github.com/id-Software/wolf3d)). The DOOM source (linuxdoom, id-Software/DOOM on GitHub) came out in 1997 and has been GPL since 1999. Neither license covers the game data, so use the shareware episodes or copies you own.
+
+**Wolfenstein 3D** (`WL_DRAW.C`, `WL_DR_A.ASM`, `WL_SCALE.C`)
+
+| Engine stage | What it does | On OO-AP |
+| --- | --- | --- |
+| Ray cast (`AsmRefresh`) | One ray per view column. Steps (DDA) through the 64 × 64 `tilemap` using 16.16 x/y intercepts from `finetangent` (3,600 fine angles) | `RAYCAST` job: the whole frame in one job |
+| Wall height (`CalcHeight`) | Rotates the hit point by viewcos/viewsin with `FixedByFrac`, then `heightnumerator / distance` | Inside `RAYCAST` |
+| Doors, push walls | Half-tile intercepts from `doorposition[]`; moving-wall offset | Host copies door positions into vector memory each tic |
+| Wall drawing (`ScalePost`, compiled scalers) | Scales a 64-texel strip to the wall height | Video card scaled-column command, not OO-AP |
+| Sprites (`TransformActor`, `ScaleShape`) | Rotate into view, project, clip against `wallheight[]` | One `VFXMUL` + `VFXRECIP` job over all actors |
+| Game logic | Tile-based movement, `CheckLine` sight checks | Stays on the CPU; very little math |
+
+**RAYCAST job (`$80`)**
+
+- **Inputs:** the tile map (4,096 bytes, packed) and a door table in vector memory, each a handle; player x and y (16.16) and view angle in R0–R2; the column count in COUNT; per-column angle offsets in A's handle.
+- **Output, one slot per column:** wall height, tile hit, texture column (0–63), side (N/S/E/W or door), and distance (used for sprite clipping).
+- **Then the host** sends one scaled-column draw per column to the video card and draws sprites back to front.
+- **Cost:** a few microcycles per grid step plus one divide per column. The emulator will measure it.
+
+**DOOM** (linuxdoom `r_*.c`, `p_*.c`, `m_fixed.c`)
+
+| Hotspot | Math | On OO-AP |
+| --- | --- | --- |
+| `FixedMul`, `FixedDiv` | 32 × 32 → 64-bit product shifted right 16; 64 ÷ 32 with an overflow clamp | Scalar `FXMUL`, `FXDIV`, bit-exact |
+| `R_RenderSegLoop` | Per column: texture column = `rw_offset − FixedMul(finetangent[angle], rw_distance)`; `dc_iscale = 0xffffffff / rw_scale` | `WALLCOLS` job, one per seg |
+| `R_MapPlane` | Per row: distance, xstep, ystep, starting fractions (about 5 `FixedMul`s) | `PLANEROWS` job, one per visplane |
+| `R_PointToAngle`, `R_PointToDist` | Octant + `SlopeDiv` + `tantoangle[]` | Exact table version through `VGATHER`; CORDIC `VATAN2` only where rendering can be approximate |
+| `R_ProjectSprite` | Rotate by viewcos/viewsin; `xscale = FixedDiv(projection, tz)` | `VFXMUL` + `VFXRECIP` over all vissprites |
+| `R_DrawColumn`, `R_DrawSpan` | Per-pixel texel fetch through the colormap | Video card column and span commands, not OO-AP |
+| BSP walk, clipping, visplanes | Branch-heavy | CPU |
+| Game logic (`P_InterceptVector`, `P_CheckSight`, thrust) | Heavy on `FixedMul`/`FixedDiv` | Scalar `FXMUL`/`FXDIV` |
+
+**Who does what in a frame**
+
+| Part | Wolfenstein 3D | DOOM |
+| --- | --- | --- |
+| CPU (65816) | Input, game logic, sprite sort, posting jobs and draw commands | BSP walk, clipping, visplanes, game logic, posting jobs |
+| OO-AP | `RAYCAST`, sprite projection | `WALLCOLS`, `PLANEROWS`, sprite projection, `FXMUL`/`FXDIV` for game logic |
+| Video card FPGA | Scaled wall columns, sprite columns, solid floor and ceiling | Textured columns and spans with colormap lighting |
+
+**Rules for game use**
+
+- **Game logic must be bit-exact** with the original source, or demo playback desyncs. `FXMUL` and `FXDIV` match `m_fixed.c` exactly, including the arithmetic shift and `FixedDiv`'s `(abs(a)>>14) >= abs(b)` clamp. Wherever game logic reads `finesine`, `finetangent` or `tantoangle`, it reads the original tables, never CORDIC results.
+- **Rendering may be approximate.** That is where CORDIC and other faster paths are allowed.
+- **Game microcode is an overlay.** `RAYCAST`, `WALLCOLS` and `PLANEROWS` live in a game microcode file loaded at startup by UCLOAD, the way a Super FX cartridge carried its own program. The resident math microcode keeps bank 0 (see Control store map).
+- **Table space:** DOOM's `finesine` (10,240 entries), `finetangent` (4,096) and `tantoangle` (2,049) take about 65 KB in packed 4-byte mode.
+
+**Precedents**
+
+- Wolfenstein 3D ran on 65816 machines without help: the SNES (1994) and the Apple IIGS (1998). The OO-2 alone is in that class; the OO-AP takes the ray cast off its CPU.
+- SNES DOOM (1995) split the work between the 65816 and a Super FX 2 coprocessor in the cartridge. It used a rewritten engine, a reduced view and no floor or ceiling textures. OO-2 + OO-AP + video card is the same split.
+
+## Implementation path
+
+The card is built three times (emulator, FPGA, discrete) from one microcode binary. Each build has to pass the
+previous build's tests before the next starts. Phases are in order, not to a schedule; the milestones are [the
+plan's section 6](plan.md#6-the-milestones-by-repository).
+
+```
+Each build must match the previous one before the next begins
+
+[0 Spec] --spec reviewed--> [1 Model] --vectors pass--> [2 FPGA RTL] --CYCLE-EXACT--> [3 FPGA card] --benchmarks met--> [4 Discrete] --matches FPGA
+ docs/, contracts/          ooe-6502: HLE, then          rtl/: cocotb,                  LFE5U-25F prototype,             control board
+ ref/, vectors              the microcode engine         Verilator, the trace           then the LFE5U-45F card          arithmetic board
+ uasm.py, usim.py           all microroutines            diffed against the model       on the OO-2's bus                memory board
+```
+
+The cycle-exact gate is the one that matters most: once the RTL matches the model's microcode engine microcycle for
+microcycle, every later hardware bug is a wiring or timing bug, not a design bug.
+
+**Gates**
+
+| Gate | Pass criteria |
+| --- | --- |
+| Spec reviewed | The contracts drafted; the microword frozen when AP8's kernel runs |
+| Vectors pass | Every microroutine matches the reference model on the full vector suite, under `usim.py` and the model's `check` engine |
+| Cycle-exact | RTL simulation matches the model's microword trace and cycle counts |
+| Benchmarks met | The FPGA card runs APTEST and APBENCH on a real OO-2; GW-BASIC's or C's floats run through the card |
+| Matches FPGA | Discrete card gives the same results and cycle counts at its own clock speed |
+
+**Phase notes**
+
+1. **The model** (ooe-6502, APE1-APE5): the HLE first, in integers only so native and WASM agree, then a
+   microcycle-level model of every unit in Datapath, driven by the microassembler's binary, and the `check` engine
+   between them. It is a device on the emulator's device-protocol base, and builds native and WASM like the rest.
+   Which engine the apps use by default is decided on a measurement, brought to the owner once (the plan's
+   question 7).
+2. **FPGA RTL** (AP11): one Verilog module per discrete chip group (sequencer, 2901 slice, aligner, LZC, multiplier table, crossbar, address generators), plus the front end. No FPGA-only shortcuts except the DSP multiplier, which keeps the table's timing. cocotb testbenches drive each module from the reference model and the vectors; Verilator runs the whole card, diffs traces against the model, and is wrapped in ooe-6502 as `engine=rtl` (APE7).
+3. **FPGA card** (AP12-AP13, the plan's question 13): first the prototype, the LFE5U-25F on the iCESugar-Pro module
+   (the video card's, and on hand), with the core on chip and the vector memory in the module's SDRAM, the
+   microclock slowed until a slot's access fits a microcycle. Then the card: the LFE5U-45F in caBGA-256 (the video
+   card's part and footprint), with the vector memory in 64 bits of external 10 ns SRAM, level shifters, and the
+   front end. This is where OODOS's device group, C's float and GW-BASIC's are brought up on hardware.
+4. **Discrete card, one board at a time** (AP14):
+   1. Control board first, with the FPGA standing in for the arithmetic and memory boards over the private bus. Prove microcode loading, stepping and branching.
+   2. Arithmetic board next, replacing the FPGA's datapath. Run the scalar vectors.
+   3. Memory board last. Run the vector jobs and benchmarks.
+
+The FPGA's parts, its memory budget and its simulation and debug tools are [the plan's section
+7](plan.md#7-the-fpga).
+
+## Verification and debug
+
+One reference model and one test-vector suite gate every build. The model in ooe-6502, the FPGA and the discrete
+card must all match it bit for bit, and from the RTL on must report the same microcycle count for each routine.
+
+**Reference model and vectors**
+
+- **The reference model** (`ref/`, Python with mpmath, the owner's decision 3): `ref.exact` gives each operation's
+  true value at high precision, rounded by the card's rules; `ref.card` gives the card's own algorithms (CORDIC on
+  the constant ROM's tables, FTOA and ATOF) in integers, bit for bit. It is independent of the microcode and of every
+  C++ model, so it checks the algorithms, not just the hardware ([the plan, section 5](plan.md#5-the-reference-model-the-microcode-and-the-tools)).
+- **Test vectors** (contract (c), [contracts/vectors.md](../contracts/vectors.md)): random operands plus the edge cases: zero, ±max, smallest exponent, overflow, underflow, total cancellation, alignment of 40 or more bits, round-to-even ties, and every int boundary.
+- **Cross-check against GW-BASIC** (contract (d), [contracts/gwbasic.md](../contracts/gwbasic.md)): GW-BASIC's own results for the vectors' operands, made by oodos 1.x's GW-BASIC test runner. MBF mode with single precision on must match them bit for bit.
+- **Vector jobs:** bit-exact against the reference model in the card's element order. NumPy is a sanity check only.
+
+**Debug features (in every build)**
+
+| Feature | Use |
+| --- | --- |
+| Single-step microclock (CONTROL bit 2) | Step one microinstruction at a time from `APMON` or the model's debugger |
+| UPC readback | See where the card is or where it hung |
+| UBRK breakpoint | Halt when the microaddress matches |
+| Register and flag dump | A microcode debug routine copies R0–R15, Q and the flags to vector memory |
+| Microword trace (model, RTL and FPGA) | Log every microword with bus values, in `docs/trace.md`'s format; the FPGA uses an on-chip logic analyzer of our own, read over JTAG or a UART |
+| Logic analyzer headers (discrete) | Microaddress, D bus, Y bus and flags on 2 × 20 headers |
+| Microaddress LEDs (discrete) | Visible on stream; shows the card thinking |
+
+**Benchmarks** (recorded for each build; numbers to be measured)
+
+- Scalar FADD, FMUL, FDIV and FSIN latency as the host sees it, against the software routines.
+- SAXPY throughput for 1,000 elements, including the transfers.
+- 256-point FFT, start to finish.
+- One Mandelbrot frame at 320 × 240.
+
+## Discrete build parts list (estimate)
+
+The discrete card comes to roughly 165–175 ICs on three boards. All counts are planning estimates from memory of the part families; check each datasheet before layout.
+
+| Board | Function | Parts | ICs |
+| --- | --- | --- | --- |
+| Control | Control store, 8K × 72 | 9 × fast SRAM (8K×8, 15–25 ns) + load counter/latches | 12 |
+| Control | Pipeline register | 74F574 × 9 | 9 |
+| Control | Sequencer | Am2910, or 74F163/74F157 + SRAM stack | 1–10 |
+| Control | Mapping RAM, bank stack, condition mux, element counter | 512 × 13 SRAM, 74F151 × 2, 74F163 × 4 | 8 |
+| Control | Host interface | 74F245 × 2 (D0–D15, for WIDE grants), 74F574 latches, 22V10 decode (the module select, /DMA, A0–A11), /WAIT and /DREQ drivers, synchronisers | 15 |
+| Control | Front end (the device protocol) | A 5 V microcontroller, its flash for the two firmware images, a small dual-ported SRAM (or the micro's own, if the bus can reach it within the I/O wait state) for the rings; the part chosen with the RTL | 3–5 |
+| Control | Clock, reset, debug | Oscillator, 74F74, LED drivers, headers | 8 |
+| Arithmetic | Mantissa and exponent slices | Am2901 / IDT39C01 × 13, 74F182 × 4 | 17 |
+| Arithmetic | Sign bits and flags | 74F189, 74F174, 74F74 | 5 |
+| Arithmetic | Byte aligner and sticky | 74F244/74F157 lanes, 74F32 | 22 |
+| Arithmetic | Leading-zero counter | 74F148 × 6 | 6 |
+| Arithmetic | Multiplier | 2 × 64K×8 ROM + byte-select muxes | 10 |
+| Arithmetic | Constant ROM | 5 × 8K×8 ROM | 5 |
+| Arithmetic | Load/store crossbar | 22V10 + 74F244 lanes | 10 |
+| Memory | Vector SRAM, 256 KB | 8 × 32K×8 SRAM | 8 |
+| Memory | Address generators A/B/D + the front end's pointer | 74F283 adders, 74F574 registers, muxes | 24 |
+
+**Notes**
+
+- **Power:** bipolar Am2901s and 74F parts are hungry. Prefer the CMOS IDT39C01 and 74ACT where the timing allows. Budget several amps at 5 V and measure on the first board.
+- **Sourcing:** Am2901, IDT39C01 and Am2910 are NOS or pulled parts. Buy spares and test them in a socket before committing a board. All other parts are current production or easy to find.
+- **Boards:** three cards on a private ribbon or stacking bus (control, arithmetic, memory). Only the control card touches the OO-2's bus, in a backplane slot (see On the bus).
+- **Allowed modern parts:** fast SRAM, flash in place of PROM, 22V10 GALs, and the front end's microcontroller. A CPLD is allowed only where Open questions says so.
+
+## Open questions and decisions
+
+**Decided** (the owner, 2026-12-06: the plan's questions 1-17, as recommended):
+
+- [x] **Default rounding:** MBF, CONTROL `$02` after a reset (question 1).
+- [x] **Doubles for GW-BASIC:** not in v1; multi-pass microcode on the 40-bit datapath kept possible (question 2). 16 mantissa slices would be a different card.
+- [x] **Timing:** the microcode is the timing reference; the HLE's counts are held to a bound (question 3).
+- [x] **The microword** freezes when AP8's kernel runs (question 4).
+- [x] **Control store size:** 8K words, the resident bank and one overlay bank; UCLOAD's banks 2 and 3 refused (question 5).
+- [x] **A scalar command while a job runs:** served between elements, with the scratch registers split (question 6).
+- [x] **The model's default engine:** decided on a measurement, brought to the owner once (question 7).
+- [x] **Exceptions in a job:** the job runs to its end; the REPLY names the first exception and its element (question 8).
+- [x] **A job's rounding:** CONTROL's at its start (question 9).
+- [x] **Transcendentals:** CORDIC within 1 ulp; GW-BASIC's polynomials possible as an overlay (question 10).
+- [x] **Packed jobs:** an offset's bit 15 is the half; strides count elements (question 11).
+- [x] **The front end:** the FPGA's logic or a soft core; a microcontroller on the discrete control board (question 12).
+- [x] **FPGA part:** the ECP5, the video card's family: the LFE5U-25F on the iCESugar-Pro to prototype, the LFE5U-45F in caBGA-256 with external vector SRAM for the card (question 13).
+- [x] **Licence:** MIT for everything here; the OOE logo all rights reserved (question 14).
+- [x] **`usim.py`:** yes (question 15).
+- [x] **DP_FWVER:** the host contract's version (question 16).
+- [x] **The microassembler's language:** Python, in this repository (the owner's decision 3); the browser build edits nothing.
+- [x] **Attachment, ID, DMA, option ROM, memory map** (the OO-2's, oo-2's batch 5): a card in a slot, module 5, ID `$51` with "OAP" dropped, DMA by module ID on channel 4 under OODOS, no option ROM, no memory range.
+
+**Still open:**
+
+- [ ] **Shifter in the discrete build:** byte aligner + 1-bit slice shifts (period-correct, about 25 chips), or a CPLD barrel shifter (faster, fewer chips, not period)?
+- [ ] **Am2910 vs discrete sequencer:** commit to sourcing the Am2910, or design the 74F version from the start?
+- [ ] **Video card draw commands:** a scaled-column command (Wolfenstein 3D walls and sprites) and textured column/span commands with colormap lighting (DOOM). These belong in the video card's spec; OO-AP only produces their parameters. Approach decided: add them one at a time during the Wolfenstein 3D port, then the DOOM port.
+- [ ] **First game target:** Wolfenstein 3D first, then DOOM; started by the owner (AP10).
+- [ ] **Name:** OO-AP (One Off Array Processor) is a working name.
+
+## Change log
+
+Every change to the microword after AP8's kernel runs is recorded here, with why: the FPGA and discrete builds
+depend on it.
+
+- **2026-12-06, AP2:** moved from oo-2 (`hw/expansion/ooap-design.md`, with its history) and rewritten for the OO-2.
+  Dropped: the OO-1's bus, its register window's job ring, VADDR, VDATA and UCODE, the memory range, the option ROM,
+  the expansion bus chassis, the 6502 library and the BDOS group. Corrected: the SEQ row (the Am2910's sixteen
+  instructions), the register file's split, JOB in place of the descriptor ring, strides in elements, one overlay
+  bank, a front end row in the parts list. The microword itself is unchanged.
