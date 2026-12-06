@@ -117,6 +117,45 @@ class Halfway(unittest.TestCase):
         self.assertEqual(r, 1 - F(1, 2 ** 23))
 
 
+class GwBasicQuirks(unittest.TestCase):
+    """MBF mode is GW-BASIC's own steps (ref.gw; the owner, 2026-12-06). Each case is one where GW-BASIC's answer,
+    confirmed against oodos's mbf.py, isn't the correctly rounded one, so each fails if MBF mode rounds once.
+    Nearest-even mode keeps the correct answer."""
+
+    def both(self, op, a, b, gw, correct):
+        self.assertEqual(run(op, MBF_S, x.MBF32, H(a), H(b)), (H(gw), 0))
+        self.assertEqual(run(op, NE_S, x.MBF32, H(a), H(b)), (H(correct), 0))
+
+    def test_fmul_just_past_a_half_rounds_down(self):
+        # $FMULS keeps the product's top 32 bits and $ROUNS reads three below the mantissa: 100, a "tie", to even.
+        self.both(x.FMUL, "3ebb4f81", "6cb22081", "ce650282", "cf650282")
+
+    def test_fadd_loses_the_sticky_bit_on_a_carry(self):
+        # A carry out of the sum shifts the sticky bit to bit 4, which $ROUNS's $E0 mask drops (math1.s 1065-1071).
+        self.both(x.FADD, "4b3a7d81", "629d2b7d", "10fa0382", "11fa0382")
+
+    def test_fadd_25_bits_apart_returns_the_larger_unrounded(self):
+        # 1 - (2^-25 + 2^-48): correctly 1 - 2^-24; GW-BASIC's 25-bit cut-off gives 1 (math1.s 966-980).
+        self.both(x.FADD, "00000081", "01008068", "00000081", "ffff7f80")
+
+    def test_fsub_takes_the_extension_byte_whole(self):
+        # The subtraction takes AH with its leftover low bits, so $ROUNS reads the wrong three (math1.s 1021-1053).
+        self.both(x.FSUB, "b3ac2781", "0e893d7c", "6ac02181", "6bc02181")
+
+    def test_an_overflow_after_bh_is_cleared_is_positive(self):
+        # DOINF signs the infinity only while BH isn't 0; FADD clears it (965) and $AEXPS too (897).
+        m24 = x.max_value(24)
+        self.assertEqual(x.fadd(-m24, -m24, MBF_S), (m24, x.OVF))
+        self.assertEqual(x.fadd(-m24, -m24, NE_S), (-m24, x.OVF))
+        self.assertEqual(x.fmul(F(-2 ** 126), F(4), MBF_S), (-m24, x.OVF))          # in $AEXPS: signed
+        self.assertEqual(x.fmul(F(-(2 ** 126)) * F(3, 2), F(3, 2), MBF_S), (m24, x.OVF))   # after: +
+
+    def test_underflow_is_gwbasics_zero_with_unf(self):
+        # GW-BASIC flushes silently; the card gives the same 0 and sets UNF (contract (d) allows the difference).
+        self.assertEqual(x.fmul(F(1, 2 ** 100), F(1, 2 ** 40), MBF_S), (0, x.UNF))
+        self.assertEqual(x.fdiv(x.TINY, F(4), MBF), (0, x.UNF))
+
+
 class Range(unittest.TestCase):
     def test_overflow_saturates_with_ovf(self):
         m24 = x.max_value(24)

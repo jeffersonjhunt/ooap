@@ -83,6 +83,14 @@ class TheSet(unittest.TestCase):
                 want = x.execute(r["op"], r["mode"], r["fmt"], r["a"], r["b"], r["result_fmt"])
                 self.assertEqual((r["result"], r["errcode"]), want)
 
+    def test_mbf_mode_records_are_gwbasics_steps(self):
+        # The FMUL GW-BASIC rounds down past a half (docs/ref.md): its answer in MBF mode, the correct one in NE.
+        for mode, want in ((x.SINGLE, "ce650282"), (x.SINGLE | x.ROUND, "cf650282")):
+            _, recs = vecgen.read_vec(self.dir / "edge" / vecgen.file_name(x.FMUL, mode, x.MBF32))
+            got = [r["result"][:4].hex() for r in recs if r["a"][:4].hex() == "3ebb4f81" and
+                   r["b"][:4].hex() == "6cb22081"]
+            self.assertEqual(got, [want])
+
     def test_within_the_contracts_two_megabytes(self):
         total = sum(p.stat().st_size for p in self.dir.rglob("*") if p.is_file())
         self.assertLessEqual(total, 2 * 1024 * 1024)

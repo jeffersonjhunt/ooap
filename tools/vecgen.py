@@ -176,7 +176,7 @@ def edge_pairs(fmt):
         (1 + F(1, 2 ** 12), 1 + F(1, 2 ** 12)), (1 + F(1, 2 ** 16), 1 + F(1, 2 ** 16)),
         # alignment of 24, 32, 40 bits and more; cancellation
         (F(1), F(1, 2 ** 40)), (F(1), -F(1, 2 ** 40)), (F(1, 2 ** 40), F(1)), (F(1), F(1, 2 ** 60)),
-        (F(3, 4), F(3, 4)), (1 + U24, F(-1)), (m, m), (m, -m),
+        (F(3, 4), F(3, 4)), (1 + U24, F(-1)), (m, m), (m, -m), (-m, -m),
         # the range
         (m, F(2)), (-m, F(2)), (m, F(1, 2)), (F(2 ** 126), F(2 ** 126)), (F(2 ** 64), F(2 ** 64)),
         (F(1, 2 ** 64), F(1, 2 ** 64)), (F(1, 2 ** 100), F(1, 2 ** 40)), (t, F(1, 2)), (t, F(2)), (t, -t),
@@ -184,6 +184,10 @@ def edge_pairs(fmt):
         # zero and division by zero
         (F(1), F(0)), (F(0), F(1)), (F(0), F(0)), (F(-5, 2), F(0)),
     ]
+    # GW-BASIC's quirks in MBF mode (docs/ref.md): an FMUL past a half taken for a tie, an FADD's sticky bit lost on a
+    # carry, an FADD 25 bits apart, an FSUB that takes the extension byte whole
+    pairs += [tuple(x.decode(x.MBF32, bytes.fromhex(h)) for h in pair) for pair in
+              (("3ebb4f81", "6cb22081"), ("4b3a7d81", "629d2b7d"), ("00000081", "01008068"), ("b3ac2781", "0e893d7c"))]
     core = [F(0), F(1), F(-3, 2), m, t]
     pairs += [(a, b) for a in core for b in core]
     out = []
@@ -377,7 +381,8 @@ def readme(listing, commit, sums_hash):
         "the range's edges, zero, divide by zero, IEEE32's specials, every integer format's limits, and the "
         "fixed-point clamp on both sides.",
         "- **`basic/`:** seeded random cases; each file's header holds its seed.",
-        "- **Every record is exact (exactness 0):** AP3's operations are all bit for bit against `ref.exact`. "
+        "- **Every record is exact (exactness 0):** AP3's operations are all bit for bit against `ref.exact`, "
+        "whose MBF mode takes FADD, FSUB, FMUL and FDIV from GW-BASIC's own steps (`ref.gw`). "
         "No transcendental is here yet, so there are no error distributions to record.",
         "- **The check:** `tools/vecgen.py --check vectors` makes the set again and compares it byte for byte "
         "(`tools/check.sh` runs it).",

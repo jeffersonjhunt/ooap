@@ -5,14 +5,15 @@ FINT, FTRUNC, and the fixed-point FXMUL, FXDIV and FXRECIP. Every value is a fra
 the true value until the one rounding that the mode asks for; the square root is exact by math.isqrt. Nothing
 here needs mpmath, which the transcendentals (AP5) will.
 
-The rules, written down here as contract (a) says they would be (contracts/host.md, "Formats" and "Rounding"; the
-PROPOSED items are listed in docs/ref.md):
+The rules, written down here as contract (a) says they would be (contracts/host.md, "Formats" and "Rounding";
+docs/ref.md records them and the owner's decisions of 2026-12-06):
 
 - A register holds 0, or a sign and a mantissa of PREC bits (32, or 24 under CONTROL's SINGLE) times a power of
   2, inside MBF's range: 2^-128 <= |x| < 2^127. A result outside it saturates to +-max (OVF) or flushes to 0
   (UNF), judged after rounding.
-- An arithmetic result (FADD, FSUB, FMUL, FDIV, FSQRT) rounds to nearest, a half to even, in both modes: what
-  GW-BASIC's $ROUNS and SDIV do with the bits they keep (docs/ref.md, "GW-BASIC").
+- In nearest-even mode an arithmetic result (FADD, FSUB, FMUL, FDIV, FSQRT) is the true value rounded once, a half
+  to even. In MBF mode FADD, FSUB, FMUL and FDIV are GW-BASIC's own steps, quirks included (ref.gw; the owner,
+  2026-12-06), and FSQRT rounds once, a half to even.
 - A conversion (a load, or a store to a narrower float format) rounds to nearest; a half goes away from zero in
   MBF mode, as GW-BASIC's $CSD (CSNG) rounds, and to even in nearest-even mode.
 - A store to an integer or FIXED truncates toward zero, and saturates with OPERR outside the range.
@@ -23,6 +24,8 @@ The numbers are contract (a)'s (contracts/host.toml); ref/test_exact.py holds th
 
 import math
 from fractions import Fraction
+
+from ref import gw
 
 # Formats (FMT)
 MBF40, IEEE32, INT8, INT16, INT32, FIXED, MBF32, MBF64 = range(8)
@@ -68,7 +71,7 @@ def conversion_rule(mode):
     return "even" if mode & ROUND else "away"
 
 
-ARITHMETIC_RULE = "even"    # both modes: $ROUNS's and SDIV's half to even
+ARITHMETIC_RULE = "even"    # a true value's one rounding: nearest-even mode's arithmetic, and FSQRT in both
 
 
 def max_value(bits):
@@ -269,15 +272,25 @@ def arithmetic(x, mode):
     return fit(x, prec(mode), ARITHMETIC_RULE)
 
 
+def mbf_mode(mode):
+    return not mode & ROUND
+
+
 def fadd(a, b, mode):
+    if mbf_mode(mode):
+        return gw.fadd(a, b, prec(mode))
     return arithmetic(a + b, mode)
 
 
 def fsub(a, b, mode):
+    if mbf_mode(mode):
+        return gw.fsub(a, b, prec(mode))
     return arithmetic(a - b, mode)
 
 
 def fmul(a, b, mode):
+    if mbf_mode(mode):
+        return gw.fmul(a, b, prec(mode))
     return arithmetic(a * b, mode)
 
 
@@ -286,6 +299,8 @@ def fdiv(a, b, mode):
     if b == 0:
         m = max_value(prec(mode))
         return (-m if a < 0 else m), DZ
+    if mbf_mode(mode):
+        return gw.fdiv(a, b, prec(mode))
     return arithmetic(a / b, mode)
 
 
