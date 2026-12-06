@@ -77,7 +77,7 @@ word: `hw/expansion/ooap-*.md` replaced by a pointer here, and "The OO-AP" cut t
 | Repository | Builds |
 |---|---|
 | **ooe-6502** | The model, `ooap`, on the device protocol's base. The base's two additions. The suites, the debugger's commands, and later a Verilated RTL as an engine. |
-| **oodos** | The GW-BASIC reference data, from its 1.x GW-BASIC (contract d). Later, device group `$15`, as an addition after 2.0's freeze. Later still, GW-BASIC's floats on the card, when GW-BASIC is ported to 2.x. |
+| **oodos** | The GW-BASIC reference data, from its 1.x GW-BASIC (contract d). Later, device group `$15`, as an addition after 2.0's freeze. Later still, GW-BASIC's floats on the card, when GW-BASIC is ported to 2.x: on the card when one is present and enabled, on the CPU when not (the owner's answer 9). |
 | **oocc** | Stage CF, by its own agent: the card's path in the C library, and the vectors as tests of its software float. |
 | **oo-2** | The machine's side (above), the kit with the `ooap` line, and the diagnostics' class tests. |
 
@@ -202,7 +202,7 @@ checkout at the pin. It checks:
 |---|---|---|---|
 | **ooe-6502** | `ooap/ooap.pin`; it names the folder in use, `ooap/<release>/` | `ooap/<release>/`, written by `make_vendor.py`: `MANIFEST` (sums, the release, the commit), `ooap.h`, `microword.h`, `crom.bin`, `ap.mc` (once it exists), `vectors/` (the small set), `gwbasic/` | `tools/check_kit.py` (or a sibling) holds the folder to its MANIFEST and runs `check_pin.py`. `test_ooap_regs` asserts that the model's DP_FWVER is the vendored host contract's version. |
 | **oodos** (group `$15`) | `oodos2/ooap.pin` | `oodos2/include/ooap.inc` and `ooap.h` | The build runs `check_pin.py` on a checkout at the pin (as its Makefile takes oofs at `OOFS_PIN`). At run time the group needs DP_DEVICE `$0051` and DP_FWVER at least the pinned host version, and tests DP_FEATURES' bits for JOBS and OVERLAYS, never the ID's revision. |
-| **oocc** (CF) | `util/run816/ooap.pin`, beside `oodos.pin` and `ooe-6502.pin` | `ooap.h` into its library's build; the vectors for its float tests | `ci/fetch-pin.sh ooap` fetches the checkout, then `check_pin.py`. The library's card path checks DP_FWVER and the features at startup, and falls back to software if they're absent or too old. |
+| **oocc** (CF) | `util/run816/ooap.pin`, beside `oodos.pin` and `ooe-6502.pin` | `ooap.h` into its library's build; the vectors for its float tests | `ci/fetch-pin.sh ooap` fetches the checkout, then `check_pin.py`. A program is built either for the card or for software float. One built for the card checks DP_FWVER and the features at startup and, if the card is absent, disabled or too old, reports that it requires the OO-AP and exits; it doesn't fall back (the owner's answer 9). |
 | **oo-2** (ROM diagnostics) | `backplane/bios/ooap.pin` | `backplane/bios/ooap.inc`, included by `backplane.inc` | `make_kit.py` refuses a kit if the vendored `ooap.inc`'s header disagrees with the pin, and records the pin in the kit's MANIFEST. Stage 11's class tests check DP_FWVER and the features, not the ID's revision. |
 
 ## 5. The reference model, the microcode and the tools
@@ -293,7 +293,7 @@ oodos's S*:
 | **APE3** | AP7 | JOB with every operation `$01-$7F`: run checks (`E_RANGE`), strides, packed mode, ACC, COMPLEX, the REPLY at the job's end. MEM_WRITE and MEM_READ (the base's) on channel 4, WIDE. | `test_ooap_jobs`, and `test_ooap_dma` against the real DMA controller revision 4. |
 | **APE4** | AP6 | **The microcode engine:** the slices, the 2910, the units, the `microcode` and `check` engines. **The base's second addition:** the booted slot's image given to the class, so FW_COMMIT changes the microcode. UCLOAD by `open_transfer_into()`; the trace as `docs/trace.md` says; the debugger's `ap`, `apr`, `apm`, `apu` and `aps`. | `test_ooap_2901`, `test_ooap_2910` and `test_ooap_ucode`. They are written from our own description and hand-worked cases, not datasheet tables. |
 | **APE5** | each AP8 release | `ap.mc` vendored. Each routine runs under `check` against the HLE. | The vector suites under `check`. |
-| **APE6** | APO2 | Kit `oo2/0.12` vendored as built. The Mac app and the website stay on their kits until their own re-vendor units. | `tools/check_kit.py`; the kit's ROM and OODOS suites; `test_ooap_monitor` (section 10). |
+| **APE6** | APO2 | Kit `oo2/0.12` vendored as built. **The OO-AP switch** (the owner's answer 9): the card is fitted only when enabled, **off by default**: a command-line flag (`--ooap`), a C API and test API option, and, in their own re-vendor units, a setting in the WebUI and the Mac app. With it off, module 5 is empty and every suite runs as before. The Mac app and the website stay on their kits until their own re-vendor units. | `tools/check_kit.py`; the kit's ROM and OODOS suites; `test_ooap_monitor` (section 10). |
 | **APE7** | AP11 | The Verilated RTL as `engine=rtl`: an optional build, off by default. | The same suites as `check`, with the RTL in place of the microcode engine. |
 
 ### In oo-2
@@ -301,7 +301,7 @@ oodos's S*:
 | Milestone | After | What lands | Tested by |
 |---|---|---|---|
 | **APO1** | AP2 | `hw/expansion/ooap-*.md` replaced by a pointer here. "The OO-AP" cut to the machine's side. `backplane/bios/ooap.pin` and the vendored `ooap.inc`, replacing the hand-written register equates. | The ROM builds unchanged: the same binary, since the names and values are the same. |
-| **APO2** | APE1 | The `ooap` line uncommented in `machine/oo-2.machine`, as `ooap 5000-5FFF space=io name=ooap irq drq engine=hle hz=25000000`, and `make_kit.py` run for kit 0.12. | `make_kit.py`'s pin check. |
+| **APO2** | APE1 | The `ooap` line in `machine/oo-2.machine`, as `ooap 5000-5FFF space=io name=ooap irq drq engine=hle hz=25000000`, fitted only when the emulator's OO-AP switch is on (the owner's answer 9; APE6), and `make_kit.py` run for kit 0.12. | `make_kit.py`'s pin check. |
 | **APO3** | APE2 | Diagnostics stage 11's "class's own tests": SELFTEST's class bits, a scalar FADD and FDIV against known results, and DP_FWVER and the features checked. | ooe-6502's diagnostics suite on the next kit. |
 
 ### In oodos
@@ -313,7 +313,9 @@ oodos's S*:
 
 ### In oocc
 
-**CF** is its own agent's stage. It pins ooap for `ooap.h` and the vectors. Its card path can start after APE1 for
+**CF** is its own agent's stage. It pins ooap for `ooap.h` and the vectors. A program chooses the card or software
+float when it is built; built for the card, it reports "OO-AP required" and exits when no card is present and
+enabled (the owner's answer 9). Its card path can start after APE1 for
 `+ - * /` and after APE2 for `math.h`. Its software float is tested against the same vectors, in IEEE format 1 with
 nearest-even and SINGLE.
 
@@ -545,7 +547,7 @@ Questions 1-12 are the first draft's; 13-17 are new with this repository. **All 
 
 ## 10. What the owner sees first
 
-**Scalar add, multiply and divide, from the ROM's monitor, after APE1 and APO2/APE6 (kit `oo2/0.12`).**
+**Scalar add, multiply and divide, from the ROM's monitor, after APE1 and APO2/APE6 (kit `oo2/0.12`), with the OO-AP switch on.**
 
 Open the kit, break into the monitor's `*`, and drive the card at `F85000`. Only the address and the bytes are typed;
 the words after them are notes:
@@ -624,3 +626,9 @@ These are additions after this plan, not built by it:
    - AP3's eleven PROPOSED items are decided as recommended, the vectors' cap rising to 4 MB at AP5. Where an
      arithmetic tie rule meets GW-BASIC's steps in MBF mode, GW-BASIC's steps win.
    - [docs/ref.md](ref.md) records it.
+9. **The card is optional, and who falls back** (the owner, 2026-12-06):
+   - **The emulator** fits the OO-AP only when a flag or switch enables it, off by default (APO2, APE6).
+   - **GW-BASIC** (its 2.x port) uses the card when one is present and enabled, and does its arithmetic on the CPU
+     when not. Its results are the same either way in MBF mode, since the card's MBF mode is GW-BASIC's own steps.
+   - **A C program** is built either for the card or for software float. One built for the card reports that it
+     requires the OO-AP and exits when the card is absent, disabled or too old; it doesn't fall back.
