@@ -1,0 +1,6 @@
+# The tools' one dependency outside the standard library: mpmath (BSD), for the reference model's tests and, from
+# AP5, its transcendentals. Never vendored. Install into an uncommitted virtualenv (README):
+#   python3 -m venv .venv && .venv/bin/pip install --require-hashes -r tools/requirements.txt
+mpmath==1.4.1 \
+    --hash=sha256:dc4f0ea2304480d4a9a48a94c1020571558ade522b44a6912efac63a586e140f \
+    --hash=sha256:efd6d1b75f09d69524a67609949812668b28e81ecbfe0ab449ced8c13e92642e

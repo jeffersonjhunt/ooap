@@ -128,13 +128,21 @@ means the value is 0, whatever the other bytes hold (a store writes them 0). Sin
 three reach about 10^±38.
 
 **Inside the card** a value is a sign, a 12-bit two's-complement exponent and a 40-bit mantissa (32 significant
-bits, then guard, round and sticky), so every load is exact except an MBF64's.
+bits, then guard, round and sticky), so every load is exact except an MBF64's, or any load under SINGLE.
+
+**A register's range is MBF's** (decided, 2026-12-06): 2^-128 ≤ |x| < 2^127. An operation's result past it saturates
+to ±max with OVF, and one below it flushes to 0 with UNF, so the operation that overflows is the one that says so,
+as GW-BASIC's does: after rounding, or, for MBF mode's FADD, FSUB, FMUL and FDIV, where GW-BASIC's steps decide.
+The 12-bit exponent is room inside an operation. So an IEEE32 store never overflows, and an IEEE32 load of 2^127 or
+more saturates with OVF.
 
 **Loads**
 
 - **MBF64** rounds to 32 bits by the mode, and sets INEXACT when bits were lost.
 - **IEEE32:** an infinity loads as ±max with OPERR; a NaN as 0 with OPERR; a denormal as 0.
 - **The integers and FIXED** load exactly.
+- **Under SINGLE** every load rounds to 24 bits, as every result does (decided, 2026-12-06): so FLD from MBF64 gives
+  CSNG's answer in one rounding. INEXACT stays an MBF64 load's alone.
 
 **Stores**
 
@@ -148,10 +156,21 @@ bits, then guard, round and sticky), so every load is exact except an MBF64's.
 
 ## Rounding
 
-- **MBF** (ROUND 0, the default): GW-BASIC's own rounding, bit for bit, as oodos 1.x's translation of GW-BASIC rounds
-  its singles. The exact rule is written down from those routines by ooap's reference model (`ref.exact`), and held
-  to contract (d)'s data; until then this contract names the rule by that source.
-- **Nearest-even** (ROUND 1): round half to even, on guard, round and sticky.
+- **MBF** (ROUND 0, the default) **is GW-BASIC's arithmetic, not correctly rounded** (the owner, 2026-12-06). FADD,
+  FSUB, FMUL and FDIV take GW-BASIC's own steps, bit for bit, quirks included, as oodos 1.x's translation does them
+  ([docs/ref.md, "GW-BASIC's steps"](../docs/ref.md#gw-basics-steps-refgw); `ref.gw`):
+  - FMUL keeps only the product's top 32 bits;
+  - FADD and FSUB lose the sticky bit on a carry out and take the extension byte whole when they subtract;
+  - FADD returns the larger operand unrounded when the exponents are 25 or more apart;
+  - FADD's and FSUB's overflows are +max whatever the sign, as GW-BASIC's DOINF gives them.
+
+  About 5% of random results differ from the correctly rounded ones. Everything else in MBF mode is rounded once
+  from the true value: FSQRT a half to even, and a conversion (a load, or a store to MBF32 or IEEE32) a half away
+  from zero, as GW-BASIC's CSNG (`$CSD`). An underflow gives GW-BASIC's 0, and the card sets UNF, where GW-BASIC
+  says nothing. Without SINGLE the same steps run with a 32-bit mantissa. Where real GW-BASIC 3.22 differs from the
+  routines, measured 3.22 wins ([docs/ref.md](../docs/ref.md#checked-against-real-gw-basic-322-2026-12-06)).
+- **Nearest-even** (ROUND 1) **is the correctly rounded mode:** every result is the true value rounded once, a half
+  to even, on guard, round and sticky.
 - **SINGLE** (CONTROL bit 7): every result is rounded once, to 24 bits. Rounding to 32 bits and then again on an
   MBF32 store would now and then give a different answer from GW-BASIC's.
 - **Fixed point** (FXMUL, FXDIV, FXRECIP, and the jobs `$18-$1A`) doesn't round: it is the spec's C definitions
@@ -176,7 +195,7 @@ CMD's bits 0-5 are the operation; bit 6 (`OOAP_C_REG`) takes the source from R[s
 | `$0A` | FMUL | R[d] = R[d] × src |
 | `$0B` | FDIV | R[d] = R[d] ÷ src; DZ on 0, the result ±max |
 | `$0C` | FCMP | OPBUF[0] = `$FF`, `$00` or `$01` as R[d] is less than, equal to or greater than src |
-| `$0D` | FSQRT | R[d] = √src; OPERR on a negative |
+| `$0D` | FSQRT | R[d] = √src; OPERR, and 0, on a negative |
 | `$10` | FINT | R[d] = floor(src) |
 | `$11` | FTRUNC | R[d] = src truncated toward 0 |
 | `$18` | FSIN | R[d] = sin(src) |
@@ -356,3 +375,8 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
   REPLY +2-3 the first exception's element, the job run to its end; the mode taken at a job's start; UCLOAD bank 1
   only; DP_FWVER this contract's version. PROPOSED: SELFTEST's class bits, CONTROL's RESET write, integer stores,
   VCONV's PARAM, the REPLY's length, the headers not committed.
+- **0.1, AP3 (2026-12-06):** the rounding written down by `ref.exact` and `ref.gw` ([docs/ref.md](../docs/ref.md)),
+  decided by the owner: MBF mode is GW-BASIC's arithmetic, quirks included, and nearest-even the correctly rounded
+  mode; MBF mode's underflow is GW-BASIC's 0 with UNF; a register held to MBF's range; SINGLE rounding loads too;
+  conversions in MBF mode a half away from zero; FSQRT of a negative 0. No register, number or layout changed, so
+  the version stays 0.1.

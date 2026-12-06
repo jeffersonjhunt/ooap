@@ -31,5 +31,12 @@ uses this one through versioned contracts, at a pinned release.
 
 **Status:** founding. The plan, with the owner's decisions, is [docs/plan.md](docs/plan.md). The card's design and
 spec are [docs/design.md](docs/design.md) and [docs/spec.md](docs/spec.md), moved from oo-2 with their history; the
-four contracts are drafts at 0.1 in [contracts/](contracts/VERSIONS). The first tool, `tools/gen_host.py`, makes the
-headers from the host contract's table; its tests run with `python3 -m unittest discover -s tools`.
+four contracts are drafts at 0.1 in [contracts/](contracts/VERSIONS). AP3 added the reference model's basic
+operations (`ref/`, its rules in [docs/ref.md](docs/ref.md)), the first test vectors (`vectors/`), and the tools a
+consumer pins and vendors by (`tools/check_pin.py`, `tools/make_vendor.py`); release `ooap-0.1` is prepared in
+[docs/releases/0.1.md](docs/releases/0.1.md).
+
+**Setting up and checking** (mpmath, the tools' one dependency, goes in an uncommitted virtualenv):
+
+    python3 -m venv .venv && .venv/bin/pip install --require-hashes -r tools/requirements.txt
+    tools/check.sh

@@ -33,7 +33,7 @@ A file is a 128-byte header and then fixed-size records, all little-endian. A fi
 | +19 | the operands' format (contract (a)'s codes) |
 | +20-23 | the records |
 | +24-31 | the seed of the random operands, 0 for a file of chosen cases only |
-| +32-71 | the ooap commit that made the file, 40 hex digits in ASCII |
+| +32-71 | the ooap commit that made the file, 40 hex digits in ASCII: the commit `vecgen.py` ran at, so the commit that adds the files comes after it |
 | +72-103 | the set's name, ASCII, NUL-padded: `basic`, `edge`, `sweep-1`, … |
 | +104 | the source: 1 ooap's reference model; 2 GW-BASIC ([contract (d)](gwbasic.md)) |
 | +105-127 | reserved, 0; contract (d) gives some of them a meaning in its own files |
@@ -53,9 +53,9 @@ by its format and the result stored by the record's result format.
 | +12-19 | operand B, the same: the source (OPBUF, loaded by FMT) |
 | +20-27 | the expected result, in the result's format, padded: R[d] stored, OPBUF after FST, OPBUF[0] after FCMP, OPBUF[0-3] after the fixed-point commands |
 | +28-35 | a second expected result: R[d+1] after FATAN2; 0 otherwise |
-| +36 | the expected ERRCODE |
+| +36 | the expected ERRCODE: the command's, ORed with that of the FST that stores its result (AP3); for FLD's round trip, the load's and the store's |
 | +37 | the exactness: 0, the result must match bit for bit; *n* (1-255), it must be within *n* ulps of +20-27, which is then the true value correctly rounded |
-| +38 | the result's format |
+| +38 | the result's format; FCMP's is INT8 (2), its `$FF`, `$00` or `$01` |
 | +39 | reserved, 0 |
 | +40-43 | the expected microcycles, 0 when not fixed |
 | +44-47 | reserved, 0 |
@@ -64,7 +64,8 @@ by its format and the result stored by the record's result format.
 
 - **What a build does with a record:** load A into R[d] (by FLD with the operands' format), put B in OPBUF with FMT
   the operands' format, set CONTROL to the mode, write CMD, wait for BUSY to clear, then compare: the result (stored
-  by FST with the result's format), the second result, ERRCODE, and TEXT for FTOA. A unary command reads B only;
+  by FST with the result's format), the second result, ERRCODE (read after the command and after the FST, ORed),
+  and TEXT for FTOA. A unary command reads B only;
   FLD's round trip reads A only (its load is the step under test); FTOA reads A, and ATOF the text.
 - **Exactness 0** is the rule for everything bit-exact in [the plan's section 5](../docs/plan.md#what-done-means-for-each-operation):
   the basic operations, the conversions, fixed point, and the transcendentals against `ref.card`. **Exactness *n*** is
@@ -83,11 +84,24 @@ by its format and the result stored by the record's result format.
   77).
 - **Names:** `<set>/<operation>-<mode>-<format>.vec`, the operation by its contract (a) name in lower case:
   `edge/fadd-mbf-single-mbf32.vec`. The mode is `mbf` or `ne`, with `-single` under SINGLE.
-- **`vectors/README.md`** lists the files with their sums, and records each transcendental's error distribution
-  at each microcode release: recorded, never asserted beyond the plan's bounds.
+- **AP3's small set:** two sets, `edge` (chosen cases, seed 0) and `basic` (seeded random). FADD,
+  FSUB, FMUL, FDIV, FCMP, FSQRT, FINT and FTRUNC each have a file per mode for MBF32, IEEE32 and MBF40. FLD has a
+  file per mode for each of the eight formats, each operand stored in all eight. FXMUL, FXDIV and FXRECIP have one
+  file each, in mode `mbf`, which they ignore. That is 262 files and 1.78 MB, so the cap rises to 4 MB at AP5, for
+  the transcendentals (the owner, 2026-12-06). MBF mode's FADD, FSUB, FMUL and FDIV records are GW-BASIC's steps
+  (`ref.gw`), exact like the rest.
+- **The self-check:** `tools/vecgen.py --check vectors` makes the set again with the commit its files name, and
+  compares every file byte for byte; `tools/check.sh` runs it.
+- **`vectors/README.md`** lists the files with their sums (`vectors/SHA256SUMS` holds them for `sha256sum -c`),
+  and records each transcendental's error distribution at each microcode release: recorded, never asserted beyond
+  the plan's bounds.
 - **Consumers** take the small set in their vendored folder (`make_vendor.py`, AP3) and the sweeps by their sums.
 
 ## Change log
 
+- **0.1, AP3 (2026-12-06):** the first files, from `ref.exact` and, for MBF mode's arithmetic, `ref.gw`. Decided by
+  the owner: a record's ERRCODE the command's ORed with its FST's; the header's commit the one `vecgen.py` ran
+  at; FCMP's result INT8; the fixed-point files in mode `mbf`; the sets `edge` and `basic`, with `SHA256SUMS`; the
+  cap raised to 4 MB at AP5. The layout is unchanged, so the version stays 0.1.
 - **0.1 (2026-12-06, AP2):** first draft: the header, the 96-byte scalar record, exactness by bits or by ulps of
   the true value, the small set here and the sweeps on S3. PROPOSED: the whole layout; job vectors at 0.2.

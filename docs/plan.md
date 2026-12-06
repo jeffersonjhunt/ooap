@@ -243,7 +243,7 @@ never from this code. It has two layers:
 | Operation | Done when |
 |---|---|
 | FLD, FST, FMOV, FNEG, FABS, FINT, FTRUNC, VCONV | Bit-exact against `ref.exact` for every format pair, with the right flags. |
-| FADD, FSUB, FMUL, FDIV, FCMP, FSQRT | Bit-exact against `ref.exact` in both modes, with and without SINGLE: correctly rounded. In MBF mode with SINGLE, bit-exact against contract (d) too. |
+| FADD, FSUB, FMUL, FDIV, FCMP, FSQRT | Bit-exact against `ref` in both modes, with and without SINGLE: correctly rounded in nearest-even mode; in MBF mode FADD, FSUB, FMUL and FDIV are GW-BASIC's own steps (`ref.gw`, the owner's answer 8). In MBF mode with SINGLE, bit-exact against contract (d) too, UNF allowed where GW-BASIC is silent. |
 | FXMUL, FXDIV, FXRECIP | Bit-exact against the spec's C definitions (Chocolate Doom's `m_fixed.c` behaviour), the clamp's boundary on both sides. |
 | FSIN, FCOS, FTAN | Bit-exact against `ref.card`. Against the true value: within 1 ulp at 32 bits for \|x\| ≤ 2^20, and within 1 ulp at 24 bits under SINGLE. Beyond 2^20, the result is defined and its error recorded. FTAN near a pole: within 2 ulps, and OVF where the result can't be held. |
 | FATAN, FATAN2, FEXP, FLN | Bit-exact against `ref.card`, within 1 ulp everywhere. FEXP saturates with OVF and flushes with UNF. FLN of 0 or less gives OPERR. FATAN2(0, 0) gives 0 with OPERR. |
@@ -617,3 +617,10 @@ These are additions after this plan, not built by it:
    that way); the firmware image the microcode only; GW-BASIC's errors mapped to ERRCODE's bits. Each PROPOSED in
    `docs/spec.md`, `docs/design.md` and `contracts/` from AP2 is the decision.
 7. **The licence files** (2026-12-06): `LICENSE` (MIT) and `LOGO-NOTICE.md`, added with AP2, as question 14 decided.
+8. **AP3's MBF rounding: option 1, as recommended** (the owner, 2026-12-06).
+   - MBF mode follows GW-BASIC's own steps, quirks included, bit for bit (`ref.gw`).
+   - Nearest-even mode rounds once, correctly.
+   - An underflow in MBF mode is GW-BASIC's 0, with UNF set, which contract (d) allows as a difference in flags only.
+   - AP3's eleven PROPOSED items are decided as recommended, the vectors' cap rising to 4 MB at AP5. Where an
+     arithmetic tie rule meets GW-BASIC's steps in MBF mode, GW-BASIC's steps win.
+   - [docs/ref.md](ref.md) records it.
