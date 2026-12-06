@@ -55,7 +55,8 @@ differs:
   GW-BASIC's answer in the expected result (or the text, for STR$), with exactness 0.
 - **ERRCODE** in a record is GW-BASIC's error mapped to the card's bits: "Overflow" is OVF, "Division by zero" DZ,
   and an "Illegal function call" OPERR; with none, 0. Where GW-BASIC goes on after an overflow with ±max, as it
-  does, the record has that result.
+  does, the record has that result. GW-BASIC flushes an underflow to 0 with no error, so its records carry 0 where
+  the vectors carry UNF: a difference AP3 found, for the owner ([docs/ref.md](../docs/ref.md#for-the-owner-contract-a-against-gw-basic)).
 - **Names:** `gwbasic/<operation>-<format>.gwb`, as the vectors' names; `gwbasic/README.md` lists them with their
   sums and the oodos commit.
 
