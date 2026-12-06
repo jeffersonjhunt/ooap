@@ -1,0 +1,743 @@
+# The OO-AP's host interface, contract (a): the table the headers are made from.
+#
+# contracts/host.md is the contract's text; this is its names and numbers. tools/gen_host.py writes
+# ooap.inc (ca65) and ooap.h (C) from it, into the folder it is given. Every name gets the prefix below.
+#
+# A group's items are constants. With `base`, an item is a register: its value is an offset, and the name means
+# base + offset (OOAP is the module's block, $F85000, which the machine's include defines: oo-2's backplane.inc).
+# An item with `machine = true` is the machine's name, kept in oo-2's backplane.inc (the plan, section 2): ooap.inc
+# names it in a comment only, so the two never define it twice; ooap.h defines it unless it is already defined.
+# `radix` is "hex" (the default) or "dec"; `digits` pads a hex value.
+
+[contract]
+name = "host"
+major = 0
+minor = 1
+prefix = "OOAP_"
+
+[[group]]
+id = "identity"
+title = "The card's identity and sizes"
+[[group.item]]
+name = "ID_V1"
+value = 0x51
+digits = 2
+machine = true
+doc = "the ID byte: module 5, revision 1"
+[[group.item]]
+name = "DEVICE"
+value = 0x0051
+digits = 4
+machine = true
+doc = "its DP_DEVICE, DP_VENDOR $4F4F's"
+[[group.item]]
+name = "MEMSIZE"
+value = 4
+radix = "dec"
+doc = "its DP_MEMSIZE: 256 KB of vector memory, in 64 KB units"
+[[group.item]]
+name = "SLOT"
+value = 8
+radix = "dec"
+doc = "a vector memory slot, in bytes: the handles' allocation unit"
+[[group.item]]
+name = "TEXT_SIZE"
+value = 32
+radix = "dec"
+doc = "TEXT's bytes"
+[[group.item]]
+name = "CONTROL_INIT"
+value = 0x02
+digits = 2
+doc = "CONTROL after any reset: RUN, MBF rounding, SINGLE and IEN off"
+
+[[group]]
+id = "registers"
+title = "The card's own registers, at OOAP + $00-$7F (the rest of it reads $FF)"
+base = "OOAP"
+digits = 2
+[[group.item]]
+name = "VER"
+value = 0x01
+doc = "the hardware's revision (high nibble), the resident microcode's (low)"
+[[group.item]]
+name = "STATUS"
+value = 0x02
+doc = "BUSY DONE ERR IRQ JOBS IDLE HALTED UCODE (bit 7 first)"
+[[group.item]]
+name = "CONTROL"
+value = 0x03
+doc = "SINGLE IACK . ROUND IEN STEP RUN RESET (bit 7 first)"
+[[group.item]]
+name = "CMD"
+value = 0x04
+doc = "a scalar command; writing it starts it and sets BUSY"
+[[group.item]]
+name = "REGSEL"
+value = 0x05
+doc = "the destination (high nibble) and the source (low), R0-R7"
+[[group.item]]
+name = "FMT"
+value = 0x06
+doc = "OPBUF's format"
+[[group.item]]
+name = "ERRCODE"
+value = 0x07
+doc = "INEXACT NOUCODE . BADOP OPERR DZ UNF OVF (bit 7 first)"
+[[group.item]]
+name = "OPBUF"
+value = 0x08
+doc = "8 bytes: the operand and the result"
+[[group.item]]
+name = "UPC"
+value = 0x1A
+doc = "2 bytes: the microaddress now, 13 bits"
+[[group.item]]
+name = "UBRK"
+value = 0x1C
+doc = "2 bytes: a microcode breakpoint, 13 bits, bit 15 enabling it"
+[[group.item]]
+name = "TEXT"
+value = 0x40
+doc = "32 bytes: FTOA's result, NUL-terminated, and ATOF's input"
+[[group.item]]
+name = "ID"
+value = 0x7F
+machine = true
+doc = "the ID byte"
+
+[[group]]
+id = "status"
+title = "STATUS's bits"
+digits = 2
+[[group.item]]
+name = "ST_BUSY"
+value = 0x80
+doc = "a scalar command runs"
+[[group.item]]
+name = "ST_DONE"
+value = 0x40
+doc = "the last scalar command finished"
+[[group.item]]
+name = "ST_ERR"
+value = 0x20
+doc = "it set an ERRCODE bit"
+[[group.item]]
+name = "ST_IRQ"
+value = 0x10
+doc = "a scalar command's DONE or ERR; with IEN, DP_ISR's OWN"
+[[group.item]]
+name = "ST_JOBS"
+value = 0x08
+doc = "a job runs"
+[[group.item]]
+name = "ST_IDLE"
+value = 0x04
+doc = "no job waits"
+[[group.item]]
+name = "ST_HALTED"
+value = 0x02
+doc = "halted: RUN clear, a step done, or UBRK hit"
+[[group.item]]
+name = "ST_UCODE"
+value = 0x01
+doc = "the resident microcode is up"
+
+[[group]]
+id = "control"
+title = "CONTROL's bits"
+digits = 2
+[[group.item]]
+name = "CT_RESET"
+value = 0x01
+doc = "a strobe: the scalar unit, and the sequencer when no job runs"
+[[group.item]]
+name = "CT_RUN"
+value = 0x02
+doc = "0 halts"
+[[group.item]]
+name = "CT_STEP"
+value = 0x04
+doc = "a strobe: one microcycle"
+[[group.item]]
+name = "CT_IEN"
+value = 0x08
+doc = "the scalar unit's DONE and ERR interrupt"
+[[group.item]]
+name = "CT_ROUND"
+value = 0x10
+doc = "0 MBF, 1 nearest-even"
+[[group.item]]
+name = "CT_IACK"
+value = 0x40
+doc = "a strobe: clears STATUS's IRQ"
+[[group.item]]
+name = "CT_SINGLE"
+value = 0x80
+doc = "round every result to 24 bits"
+
+[[group]]
+id = "errcode"
+title = "ERRCODE's bits"
+digits = 2
+[[group.item]]
+name = "EC_OVF"
+value = 0x01
+doc = "overflow: the result saturated"
+[[group.item]]
+name = "EC_UNF"
+value = 0x02
+doc = "underflow: the result flushed to 0"
+[[group.item]]
+name = "EC_DZ"
+value = 0x04
+doc = "a divide by 0"
+[[group.item]]
+name = "EC_OPERR"
+value = 0x08
+doc = "an operand out of the operation's domain"
+[[group.item]]
+name = "EC_BADOP"
+value = 0x10
+doc = "a command or format the card doesn't know"
+[[group.item]]
+name = "EC_NOUCODE"
+value = 0x40
+doc = "the command's routine isn't in the control store"
+[[group.item]]
+name = "EC_INEXACT"
+value = 0x80
+doc = "an MBF64 load lost bits"
+
+[[group]]
+id = "ubrk"
+title = "UBRK's enable"
+digits = 4
+[[group.item]]
+name = "UBRK_EN"
+value = 0x8000
+doc = "UBRK's bit 15: the breakpoint is on"
+
+[[group]]
+id = "formats"
+title = "Formats (FMT, VCONV's PARAM)"
+radix = "dec"
+[[group.item]]
+name = "FMT_MBF40"
+value = 0
+doc = "5 bytes: the 6502 Microsoft BASICs' float"
+[[group.item]]
+name = "FMT_IEEE32"
+value = 1
+doc = "4 bytes: IEEE 754 binary32, little-endian"
+[[group.item]]
+name = "FMT_INT8"
+value = 2
+doc = "1 byte, signed"
+[[group.item]]
+name = "FMT_INT16"
+value = 3
+doc = "2 bytes, signed, little-endian"
+[[group.item]]
+name = "FMT_INT32"
+value = 4
+doc = "4 bytes, signed, little-endian"
+[[group.item]]
+name = "FMT_FIXED"
+value = 5
+doc = "4 bytes: 16.16 fixed point, little-endian"
+[[group.item]]
+name = "FMT_MBF32"
+value = 6
+doc = "4 bytes: GW-BASIC's single"
+[[group.item]]
+name = "FMT_MBF64"
+value = 7
+doc = "8 bytes: GW-BASIC's double"
+
+[[group]]
+id = "scalar"
+title = "Scalar commands (CMD)"
+digits = 2
+[[group.item]]
+name = "C_NOP"
+value = 0x00
+doc = "nothing"
+[[group.item]]
+name = "C_FLD"
+value = 0x01
+doc = "R[d] = OPBUF, from FMT"
+[[group.item]]
+name = "C_FST"
+value = 0x02
+doc = "OPBUF = R[s], to FMT"
+[[group.item]]
+name = "C_FMOV"
+value = 0x03
+doc = "R[d] = src"
+[[group.item]]
+name = "C_FNEG"
+value = 0x04
+doc = "R[d] = -src"
+[[group.item]]
+name = "C_FABS"
+value = 0x05
+doc = "R[d] = |src|"
+[[group.item]]
+name = "C_FADD"
+value = 0x08
+doc = "R[d] = R[d] + src"
+[[group.item]]
+name = "C_FSUB"
+value = 0x09
+doc = "R[d] = R[d] - src"
+[[group.item]]
+name = "C_FMUL"
+value = 0x0A
+doc = "R[d] = R[d] * src"
+[[group.item]]
+name = "C_FDIV"
+value = 0x0B
+doc = "R[d] = R[d] / src"
+[[group.item]]
+name = "C_FCMP"
+value = 0x0C
+doc = "OPBUF[0] = OOAP_CMP_*: R[d] against src"
+[[group.item]]
+name = "C_FSQRT"
+value = 0x0D
+doc = "R[d] = sqrt(src)"
+[[group.item]]
+name = "C_FINT"
+value = 0x10
+doc = "R[d] = floor(src)"
+[[group.item]]
+name = "C_FTRUNC"
+value = 0x11
+doc = "R[d] = trunc(src)"
+[[group.item]]
+name = "C_FSIN"
+value = 0x18
+doc = "R[d] = sin(src)"
+[[group.item]]
+name = "C_FCOS"
+value = 0x19
+doc = "R[d] = cos(src)"
+[[group.item]]
+name = "C_FTAN"
+value = 0x1A
+doc = "R[d] = tan(src)"
+[[group.item]]
+name = "C_FATAN"
+value = 0x1B
+doc = "R[d] = atan(src)"
+[[group.item]]
+name = "C_FATAN2"
+value = 0x1C
+doc = "R[d] = atan2(R[d], src), R[d+1] = the magnitude"
+[[group.item]]
+name = "C_FEXP"
+value = 0x1D
+doc = "R[d] = e^src"
+[[group.item]]
+name = "C_FLN"
+value = 0x1E
+doc = "R[d] = ln(src)"
+[[group.item]]
+name = "C_FXMUL"
+value = 0x20
+doc = "OPBUF[0-3] = FixedMul(OPBUF[0-3], OPBUF[4-7])"
+[[group.item]]
+name = "C_FXDIV"
+value = 0x21
+doc = "OPBUF[0-3] = FixedDiv(OPBUF[0-3], OPBUF[4-7])"
+[[group.item]]
+name = "C_FXRECIP"
+value = 0x22
+doc = "OPBUF[0-3] = FixedRecip(OPBUF[0-3])"
+[[group.item]]
+name = "C_FTOA"
+value = 0x30
+doc = "TEXT = R[s] as GW-BASIC's STR$ writes it"
+[[group.item]]
+name = "C_ATOF"
+value = 0x31
+doc = "R[d] = TEXT as GW-BASIC's VAL reads it"
+[[group.item]]
+name = "C_REG"
+value = 0x40
+doc = "CMD's bit 6: the source is R[s], not OPBUF"
+[[group.item]]
+name = "CMP_LT"
+value = 0xFF
+doc = "FCMP: R[d] < src"
+[[group.item]]
+name = "CMP_EQ"
+value = 0x00
+doc = "FCMP: equal"
+[[group.item]]
+name = "CMP_GT"
+value = 0x01
+doc = "FCMP: R[d] > src"
+
+[[group]]
+id = "commands"
+title = "The class's commands (the device protocol's $20-$EF)"
+digits = 2
+[[group.item]]
+name = "JOB"
+value = 0x20
+doc = "a vector job: OOAP_J_*"
+[[group.item]]
+name = "UCLOAD"
+value = 0x30
+doc = "a microcode overlay: OOAP_U_*; a transfer opens"
+
+[[group]]
+id = "job"
+title = "JOB's arguments, its flags and its reply"
+radix = "dec"
+[[group.item]]
+name = "J_OP"
+value = 0
+doc = "the job operation, OOAP_OP_*"
+[[group.item]]
+name = "J_FLAGS"
+value = 1
+doc = "OOAP_JF_*"
+[[group.item]]
+name = "J_COUNT"
+value = 2
+doc = "2 bytes: elements, 1-65,535"
+[[group.item]]
+name = "J_A"
+value = 4
+doc = "2 bytes: A's handle, 0 for none"
+[[group.item]]
+name = "J_AOFF"
+value = 6
+doc = "2 bytes: A's first element (OOAP_OFF_HALF the packed half)"
+[[group.item]]
+name = "J_B"
+value = 8
+doc = "2 bytes: B's handle"
+[[group.item]]
+name = "J_BOFF"
+value = 10
+doc = "2 bytes: B's first element"
+[[group.item]]
+name = "J_D"
+value = 12
+doc = "2 bytes: the result's handle"
+[[group.item]]
+name = "J_DOFF"
+value = 14
+doc = "2 bytes: its first element"
+[[group.item]]
+name = "J_STRA"
+value = 16
+doc = "A's stride, signed, in elements"
+[[group.item]]
+name = "J_STRB"
+value = 17
+doc = "B's stride"
+[[group.item]]
+name = "J_STRD"
+value = 18
+doc = "the result's stride"
+[[group.item]]
+name = "J_SCALAR"
+value = 19
+doc = "the scalar register used, R0-R7"
+[[group.item]]
+name = "J_PARAM"
+value = 20
+doc = "the operation's own"
+[[group.item]]
+name = "J_LEN"
+value = 24
+doc = "JOB's LEN; +21-23 reserved, 0"
+[[group.item]]
+name = "JF_ACC"
+value = 0x02
+radix = "hex"
+digits = 2
+doc = "FLAGS: accumulate into the scalar register"
+[[group.item]]
+name = "JF_COMPLEX"
+value = 0x04
+radix = "hex"
+digits = 2
+doc = "FLAGS: re, im pairs"
+[[group.item]]
+name = "JF_PACKED"
+value = 0x10
+radix = "hex"
+digits = 2
+doc = "FLAGS: 4-byte elements, two a slot"
+[[group.item]]
+name = "OFF_HALF"
+value = 0x8000
+radix = "hex"
+digits = 4
+doc = "an offset's bit 15: the slot's upper half, when packed"
+[[group.item]]
+name = "JR_DONE"
+value = 0
+doc = "the REPLY's results: 2 bytes, the elements done"
+[[group.item]]
+name = "JR_FIRST"
+value = 2
+doc = "2 bytes: the first exception's element, OOAP_JR_NONE if none"
+[[group.item]]
+name = "JR_LEN"
+value = 4
+doc = "the REPLY's results' length"
+[[group.item]]
+name = "JR_NONE"
+value = 0xFFFF
+radix = "hex"
+digits = 4
+doc = "JR_FIRST with no exception"
+
+[[group]]
+id = "ucload"
+title = "UCLOAD's arguments"
+radix = "dec"
+[[group.item]]
+name = "U_BANK"
+value = 0
+doc = "the overlay's bank: 1 (0, 2 and 3 are refused); +1-3 reserved, 0"
+[[group.item]]
+name = "U_LENGTH"
+value = 4
+doc = "4 bytes: the .MC image's length"
+[[group.item]]
+name = "U_LEN"
+value = 8
+doc = "UCLOAD's LEN"
+[[group.item]]
+name = "U_OVERLAY"
+value = 1
+doc = "the one overlay bank"
+
+[[group]]
+id = "operations"
+title = "Job operations (JOB's OP); $80-$BF are an overlay's"
+digits = 2
+[[group.item]]
+name = "OP_VCOPY"
+value = 0x01
+doc = "D = A"
+[[group.item]]
+name = "OP_VFILL"
+value = 0x02
+doc = "D = R[s]"
+[[group.item]]
+name = "OP_VCONV"
+value = 0x03
+doc = "D = convert(A); PARAM the formats"
+[[group.item]]
+name = "OP_VADD"
+value = 0x10
+doc = "D = A + B"
+[[group.item]]
+name = "OP_VSUB"
+value = 0x11
+doc = "D = A - B"
+[[group.item]]
+name = "OP_VMUL"
+value = 0x12
+doc = "D = A * B"
+[[group.item]]
+name = "OP_VDIV"
+value = 0x13
+doc = "D = A / B"
+[[group.item]]
+name = "OP_VSCALE"
+value = 0x14
+doc = "D = R[s] * A"
+[[group.item]]
+name = "OP_SAXPY"
+value = 0x15
+doc = "D = R[s] * A + B"
+[[group.item]]
+name = "OP_VLERP"
+value = 0x16
+doc = "D = A + R[s] * (B - A)"
+[[group.item]]
+name = "OP_VCLAMP"
+value = 0x17
+doc = "D = clamp(A, R[s], R[s+1])"
+[[group.item]]
+name = "OP_VFXMUL"
+value = 0x18
+doc = "D = FixedMul(A, B)"
+[[group.item]]
+name = "OP_VFXDIV"
+value = 0x19
+doc = "D = FixedDiv(A, B)"
+[[group.item]]
+name = "OP_VFXRECIP"
+value = 0x1A
+doc = "D = FixedRecip(A)"
+[[group.item]]
+name = "OP_VSUM"
+value = 0x20
+doc = "R[s] = the sum of A"
+[[group.item]]
+name = "OP_VDOT"
+value = 0x21
+doc = "R[s] = the sum of A * B"
+[[group.item]]
+name = "OP_VMAX"
+value = 0x22
+doc = "R[s] = max of A, R[s+1] its index"
+[[group.item]]
+name = "OP_VMIN"
+value = 0x23
+doc = "R[s] = min of A, R[s+1] its index"
+[[group.item]]
+name = "OP_VGATHER"
+value = 0x24
+doc = "D = T[A], T at B"
+[[group.item]]
+name = "OP_VSQRT"
+value = 0x30
+doc = "D = sqrt(A)"
+[[group.item]]
+name = "OP_VSIN"
+value = 0x31
+doc = "D = sin(A)"
+[[group.item]]
+name = "OP_VCOS"
+value = 0x32
+doc = "D = cos(A)"
+[[group.item]]
+name = "OP_VEXP"
+value = 0x33
+doc = "D = e^A"
+[[group.item]]
+name = "OP_VLN"
+value = 0x34
+doc = "D = ln(A)"
+[[group.item]]
+name = "OP_VATAN2"
+value = 0x35
+doc = "D = atan2(A, B) and the magnitude"
+[[group.item]]
+name = "OP_VPOLY"
+value = 0x40
+doc = "D = a polynomial of A, coefficients at B, degree PARAM"
+[[group.item]]
+name = "OP_MATMUL"
+value = 0x50
+doc = "D = A * B, row-major matrices"
+[[group.item]]
+name = "OP_MAT4"
+value = 0x51
+doc = "D = the 4x4 matrix at B times each 4-vector of A"
+[[group.item]]
+name = "OP_FFTPASS"
+value = 0x60
+doc = "one radix-2 pass, twiddles at B, the pass PARAM"
+[[group.item]]
+name = "OP_BITREV"
+value = 0x61
+doc = "the FFT's bit-reversed reorder"
+[[group.item]]
+name = "OP_FTOA"
+value = 0x70
+doc = "R[s] to text at D"
+[[group.item]]
+name = "OP_ATOF"
+value = 0x71
+doc = "text at A to R[s]"
+[[group.item]]
+name = "OP_SYNC"
+value = 0x7F
+doc = "nothing: a marker in the ring"
+[[group.item]]
+name = "OP_OVERLAY"
+value = 0x80
+doc = "the first overlay operation"
+[[group.item]]
+name = "OP_OVERLAY_END"
+value = 0xBF
+doc = "the last"
+
+[[group]]
+id = "errors"
+title = "The class's errors (a REPLY's status, $40-$7F)"
+digits = 2
+[[group.item]]
+name = "E_OVF"
+value = 0x40
+doc = "a job's first exception: overflow"
+[[group.item]]
+name = "E_UNF"
+value = 0x41
+doc = "underflow"
+[[group.item]]
+name = "E_DZ"
+value = 0x42
+doc = "a divide by 0"
+[[group.item]]
+name = "E_OPERR"
+value = 0x43
+doc = "an operand out of the operation's domain"
+[[group.item]]
+name = "E_BADJOB"
+value = 0x44
+doc = "an operation the card doesn't know, or bad arguments for it"
+[[group.item]]
+name = "E_NOUCODE"
+value = 0x45
+doc = "the operation's routine isn't in the control store"
+
+[[group]]
+id = "features"
+title = "DP_FEATURES's byte 2, the class's"
+digits = 2
+[[group.item]]
+name = "F_JOBS"
+value = 0x01
+doc = "JOB works"
+[[group.item]]
+name = "F_OVERLAYS"
+value = 0x02
+doc = "UCLOAD works"
+[[group.item]]
+name = "F_DOUBLE"
+value = 0x04
+doc = "reserved: doubles in full; 0 in v1"
+
+[[group]]
+id = "selftest"
+title = "SELFTEST's class bits (PROPOSED)"
+digits = 2
+[[group.item]]
+name = "T_VMEM"
+value = 0x01
+doc = "vector memory, its contents kept"
+[[group.item]]
+name = "T_CSTORE"
+value = 0x02
+doc = "the control store's and the mapping RAM's CRC"
+[[group.item]]
+name = "T_SLICES"
+value = 0x04
+doc = "the slices"
+[[group.item]]
+name = "T_CROM"
+value = 0x08
+doc = "the constant ROM's CRC"
+
+[[group]]
+id = "map"
+title = "The mapping RAM's index"
+digits = 3
+[[group.item]]
+name = "MAP_JOB"
+value = 0x100
+doc = "job operation n's entry is MAP_JOB + n; scalar command n's is n"

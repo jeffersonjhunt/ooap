@@ -1,0 +1,5 @@
+host      0.1
+firmware  0.1
+vectors   0.1
+gwbasic   0.1
+# the contracts' versions, major.minor (docs/plan.md, section 3); each contract's change log is in its document
