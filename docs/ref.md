@@ -1,10 +1,28 @@
 # The reference model's rules
 
-**Status: AP3 (2026-12-06), for the owner.** `ref.exact` ([ref/exact.py](../ref/exact.py)) computes each basic
-operation's true value and rounds it once. This page writes down the rules it rounds by, as contract (a) says the
-model would ([contracts/host.md, "Rounding"](../contracts/host.md#rounding)). It also records what GW-BASIC's own
-routines do, read line by line, and where they and a round-once rule part. Items marked **PROPOSED** are choices
-the contracts left open; each has a recommendation.
+**Status: AP3, decided (the owner, 2026-12-06).** These are the rules the reference model rounds by, written down
+as contract (a) says the model would ([contracts/host.md, "Rounding"](../contracts/host.md#rounding)). There are two
+paths:
+
+- **`ref.exact`** ([ref/exact.py](../ref/exact.py)) computes a true value and rounds it once.
+- **`ref.gw`** ([ref/gw.py](../ref/gw.py)) is MBF mode's arithmetic: GW-BASIC's own steps, each cited to its
+  routine's lines.
+
+This page also records what GW-BASIC's routines do, read line by line, and the owner's decisions.
+
+## The owner's decisions (2026-12-06)
+
+"As recommended, option 1":
+
+1. **MBF mode follows GW-BASIC's own steps, quirks included,** bit for bit. That covers FADD, FSUB, FMUL and FDIV
+   (below, "GW-BASIC's steps"), and CSNG as found. This is `ref.gw`. MBF mode isn't correctly rounded.
+2. **Nearest-even mode rounds once, correctly.** It is the card's correctly rounded mode.
+3. **Underflow in MBF mode** gives GW-BASIC's 0, and the card still sets UNF. Contract (d) allows the difference in
+   flags only: the value must match, and UNF may be set where GW-BASIC reports nothing.
+4. **AP3's eleven proposals are decided as recommended**: the rules below, the vectors' layout
+   ([contracts/vectors.md](../contracts/vectors.md)), `-` in `contracts/VERSIONS`, `check_pin.py`'s and
+   `make_vendor.py`'s choices, and the vectors' cap raised to 4 MB at AP5. One adjustment: where the arithmetic
+   ties of rule 1 below meet GW-BASIC's steps in MBF mode, GW-BASIC's steps win.
 
 ## What AP3 covers
 
@@ -16,155 +34,113 @@ the contracts left open; each has a recommendation.
 | Flags | OVF, UNF, DZ, OPERR, BADOP (a format code of 8 or more), INEXACT |
 
 The rest of the scalar set (FST alone, FMOV, FNEG, FABS, the transcendentals, FTOA and ATOF) and the jobs are later
-milestones' (the plan, section 6). Every value is a Python `Fraction`, so it is exact until its one rounding. The
-square root is exact by `math.isqrt`. AP3 needs nothing from mpmath; its tests use mpmath as an independent check
-of the square root. The transcendentals (AP5) will need it.
+milestones' (the plan, section 6). Every value is a Python `Fraction`, and `ref.gw` works in Python's integers. The
+square root is exact by `math.isqrt`. AP3 needs nothing from mpmath; its tests use mpmath as an independent check of
+the square root.
 
 ## The rules
 
 **A register** holds 0, or a sign and a mantissa of 32 bits (24 under SINGLE) times a power of 2.
 
-- **Its range is MBF's** (PROPOSED): 2^-128 ≤ |x| < 2^127, an exponent byte of 1 to 255.
-  - A result past it saturates to ±max with OVF: the mantissa all ones, at the register's width.
-  - A result below it flushes to 0 with UNF.
-  - Both are judged after rounding.
-  - The datapath's 12-bit exponent is room inside an operation. A result never leaves it out of MBF's range.
-  - Why: GW-BASIC reports Overflow on the operation that overflows, and contract (d) records that. A register
-    that held 2^200 would put the OVF on a later FST instead.
-  - What follows: an IEEE32 store can't overflow, because 2^127 is below FLT_MAX. An IEEE32 load of 2^127 or more
+- **Its range is MBF's:** 2^-128 ≤ |x| < 2^127, an exponent byte of 1 to 255.
+  - Outside MBF mode's four operations, a result past the range saturates to ±max with OVF, and one below it
+    flushes to 0 with UNF. Both are judged after rounding.
+  - MBF mode's four operations overflow and underflow where GW-BASIC's steps do (below).
+  - The datapath's 12-bit exponent is room inside an operation.
+  - So an IEEE32 store can't overflow, because 2^127 is below FLT_MAX, and an IEEE32 load of 2^127 or more
     saturates with OVF.
-- **SINGLE rounds every result to 24 bits,** loads included (PROPOSED). An MBF40, INT32 or FIXED load under SINGLE
-  is rounded. That is how FLD from MBF64 under SINGLE gives CSNG's answer, rounding once.
+- **SINGLE rounds every result to 24 bits,** loads included. FLD from MBF64 under SINGLE therefore gives CSNG's
+  answer in one rounding.
 
-**Rounding to nearest has two tie rules** (PROPOSED: the recommendation):
+**How each result is rounded**
 
 | | MBF mode (ROUND 0) | Nearest-even (ROUND 1) |
 |---|---|---|
-| An arithmetic result: FADD, FSUB, FMUL, FDIV, FSQRT (FINT and FTRUNC are exact) | half to even | half to even |
-| A conversion: any load, and a store to MBF32 or IEEE32 | half away from zero | half to even |
+| FADD, FSUB, FMUL, FDIV | GW-BASIC's steps (`ref.gw`) | the true value, once, a half to even |
+| FSQRT (FINT and FTRUNC are exact) | the true value, once, a half to even | the same |
+| A conversion: any load, and a store to MBF32 or IEEE32 | the true value, once, a half away from zero (CSNG's) | the true value, once, a half to even |
 | A store to INT8, INT16, INT32 or FIXED | truncated toward zero; saturated with OPERR out of range | the same |
-
-- The MBF column is what GW-BASIC's routines do with the bits they keep (below). `$ROUNS` and SDIV break a tie to
-  even, and `$CSD` (CSNG) breaks it away from zero.
-- **So, rounded once, MBF and nearest-even differ only in conversions.** Their arithmetic is the same. The
-  difference GW-BASIC shows in arithmetic comes from the bits it drops before it rounds, not from its tie rule.
-  This is the finding the owner has to settle (below).
 
 **Loads**
 
 - **MBF64:** rounded to the register's width by the conversion rule. INEXACT when bits are lost; OVF as well when
   the rounding passes the range.
-- **IEEE32:**
-  - an infinity loads as ±max with OPERR;
-  - a NaN as 0 with OPERR;
-  - a denormal or -0 as 0, with no flag, as host.md's list says.
-- **INEXACT belongs to MBF64 alone** (PROPOSED). Under SINGLE an MBF40 or INT32 load also rounds, but host.md names
-  only MBF64's.
-- **An MBF zero** is its exponent byte alone: an exponent of 0 is 0, whatever the mantissa bytes hold. A store of 0
-  writes every byte 0.
+- **IEEE32:** an infinity loads as ±max with OPERR, a NaN as 0 with OPERR, and a denormal or -0 as 0 with no flag.
+- **INEXACT belongs to MBF64 alone.** Under SINGLE an MBF40 or INT32 load also rounds, without it.
+- **An MBF zero** is its exponent byte alone. A store of 0 writes every byte 0.
 
 **Operations**
 
-- **FDIV by 0:** DZ, and ±max with the dividend's sign; 0 / 0 is +max. GW-BASIC's `$DIV0S` gives the same:
-  oodos's `mbf.py` models it as +max when the dividend is 0.
-- **FSQRT of a negative:** 0 with OPERR (PROPOSED). host.md gives the flag but not the value. 0 is what an IEEE NaN
-  loads as.
-- **FCMP:** `$FF`, `$00` or `$01` in OPBUF[0]. The vectors give it the INT8 result format.
+- **FDIV by 0:** DZ, and ±max with the dividend's sign; 0 / 0 is +max. That is GW-BASIC's `$DIV0S`.
+- **FSQRT of a negative:** 0 with OPERR.
+- **FCMP:** `$FF`, `$00` or `$01` in OPBUF[0], with the INT8 result format in the vectors.
 
 **Fixed point** is the spec's C definitions, in 32-bit two's complement:
 
 - the shift right is arithmetic;
 - the casts keep the low 32 bits;
-- `abs()` is 32-bit, so `abs(INT32_MIN)` is `INT32_MIN`. FixedDiv(INT32_MIN, b) is therefore never clamped for
-  b > 0, and FixedDiv(INT32_MIN, INT32_MIN) is.
-- **PROPOSED:** FixedDiv(INT32_MIN, 0), a divide by 0 in C, gives the clamp's `INT32_MIN`. The fixed-point commands
-  set no flags.
+- `abs()` is 32-bit, so `abs(INT32_MIN)` is `INT32_MIN`;
+- FixedDiv(INT32_MIN, 0) gives `INT32_MIN`;
+- the commands set no flags.
 
-## GW-BASIC: what its routines do
+## GW-BASIC's steps (`ref.gw`)
 
-Read from oodos's 1.x GW-BASIC (oodos `f0cb684`, `oodos/gwbasic/res/math1.s` and `math2.s`; the 6502 repository's
-copies are the same). The routines translate the 8086's MATH1 and MATH2 bit for bit. `oodos/gwbasic/test/mbf.py`
-models them, and oodos's `check.py` holds the 6502 to that model.
+Read from oodos's 1.x GW-BASIC: oodos `f0cb684`, `oodos/gwbasic/res/math1.s` and `math2.s`. The 6502 repository's
+copies are identical. They translate the 8086's MATH1 and MATH2 bit for bit. Each step in `ref/gw.py` names its
+lines.
 
-**Confirmed:** these routines round the true value once, as `ref.exact` does.
+- **The extension byte.** A single is a 24-bit mantissa with an 8-bit extension byte below it, AH. `$ROUNS`
+  (math2.s 373-396) masks AH to its top three bits (`AND #$E0`). It rounds up from `$80`, and rounds exactly `$80`
+  to even (`TSTEVN`, 392-396).
+- **FMUL** (`$FMULS`, math2.s 200-248):
+  - the exponents go through `$AEXPS` (math1.s 838-901);
+  - all 48 bits of the product are formed (205-240), but only the top 32 are kept (241-248);
+  - one bit left when the product isn't yet normalised (231-237);
+  - then `$ROUNS`. A product just past a half is taken for a tie.
+- **FADD and FSUB** (`$FADDS`, math1.s 910-1073):
+  - **Too far apart:** exponents 25 or more apart give the larger operand, unrounded (966-980).
+  - **The aligner:** it shifts the smaller operand whole bytes first, keeping a sticky bit at AH's bit 5 (981-1004),
+    then single bits (1005-1020).
+  - **A carry out of the sum** shifts AH right once (1065-1070). That puts the sticky bit at bit 4, which `$ROUNS`'s
+    mask drops.
+  - **A subtraction** takes AH whole, its leftover low bits too (1021-1053). `$NORMS` (math2.s 337-372) and
+    `$ROUNS` then read those bits.
+- **FDIV** (`SDIV`, math1.s 1088-1198):
+  - a 32-bit quotient, with the remainder ORed in as a sticky bit (1149-1155);
+  - the whole extension byte rounds it, a half to even (`SROUND`, 1167-1181).
+  - This is the correct rounding, except where its exponent tests decide a zero before rounding.
+- **CSNG** (`$CSD`, math2.s 41-58) sets `$40` in the extension byte, so a half rounds away from zero. That is the
+  conversion rule above, which gives the same bits.
+- **Overflow's sign** (newly found while writing `ref.gw`):
+  - `DOINF` (math1.s 81-88) signs the infinity by the FAC only while BH, the other operand's exponent, isn't 0.
+  - FADD clears BH (965), and so does `$AEXPS` (897).
+  - So these overflows give **+max whatever the sign**: FADD's and FSUB's, FMUL's after `$AEXPS`, and SDIV's
+    rounding carry (1174-1182, which runs through BH and leaves it 0).
+  - FMUL's overflow inside `$AEXPS`, and FDIV's exponent overflows, are signed.
+- **Underflow:** GW-BASIC goes to `ZERO` with no message: `$AEXPS` 878-887, `$NORMS` 346-366, SDIV 1087 and 1164.
+  `ref.gw` gives the same 0 and sets UNF.
+- **Without SINGLE** the register has 32 bits, and `ref.gw` runs the same steps with a 32-bit mantissa:
+  - the same 8-bit extension byte;
+  - a cut-off at 33 bits apart;
+  - a 40-bit quotient and a 40-bit kept product.
 
-- **FDIV (`SDIV`, math1.s 1088-1198).**
-  - It forms a 32-bit quotient a bit at a time.
-  - The remainder is ORed into the quotient's last bit as a sticky bit (1149-1155).
-  - It normalises (1156-1164) and rounds on the whole byte below the mantissa (`SROUND`, 1167-1181): above `$80`
-    up, below down, exactly `$80` to even.
-  - That is correct rounding with a half to even.
-- **CSNG (`$CSD`, math2.s 41-58).**
-  - It takes the byte below the single's mantissa and sets `$40` in it (`ORA #$40`).
-  - It goes to `$ROUNM` (377-396) without `$ROUNS`'s mask, so an exact half can never reach the "to even" path
-    (`TSTEVN`, 392-396).
-  - Any byte of `$80` or more rounds up, so a half goes away from zero.
-  - The bits below that byte can't change the answer.
-- **Overflow:**
-  - `OVFLS` (math1.s 41) puts the signed infinity in the FAC through `DOINF` (83-110).
-  - The single's infinity is `INFPD`'s last four bytes (1203), `$FF $FF $7F $FF`: MBF32's max. That is
-    `ref.exact`'s saturated value under SINGLE.
-  - A rounding that carries out of the exponent overflows too (math2.s 389-391; math1.s 1178-1182). That is
-    overflow judged after rounding.
-- **Divide by 0:** `$FDIVS` gives the dividend's sign to the infinity (math1.s 1080-1086).
+  GW-BASIC has no 32-bit single, so no data checks this path.
 
-**Contradicted:** these routines drop bits before they round, so they aren't a round-once rule.
+**The cross-check.** oodos's `oodos/gwbasic/test/mbf.py` models the same routines in Python. It was written for
+oodos's check of its 6502 translation, from the 8086 source, and it carries Microsoft's copyright line under the MIT
+licence. Its provenance isn't plainly ooap's, so the cross-check is kept out of this repository.
 
-- **FMUL (`$FMULS`, math2.s 200-248).**
-  - The product's 48 bits are formed (205-240), but only the top 32 are kept (241-248).
-  - `$ROUNS` (373-375) then masks the byte below the mantissa to its top three bits (`AND #$E0`) and rounds a
-    pattern of `100` to even.
-  - With nothing kept below those three bits, a product just above a half is taken for a tie. When the mantissa
-    is even it rounds down, where the true value rounds up.
-- **FADD and FSUB (`$FADDS`, math1.s 910-1073).**
-  - The aligner keeps a sticky bit in bit 5 of the extension byte (981-1020), and `$ROUNS` reads three bits.
-  - Two paths lose it:
-    - **A carry out of the sum** (1065-1071) shifts the extension right once. The sticky bit goes to bit 4, which
-      the `$E0` mask drops.
-    - **A subtraction** (1021-1053) subtracts the whole extension byte, sticky and leftover low bits and all. The
-      three bits `$NORMS` and `$ROUNS` then read (math2.s 337-375) aren't the true difference's guard, round and
-      sticky.
-  - **A sum whose exponents differ by 25 or more** returns the larger operand unrounded (math1.s 966-980). When the
-    larger is a power of 2 and the other is subtracted, a correct rounding would step down a bit.
-- **Underflow is silent.**
-  - `$AEXPS` (math1.s 878-887), `$NORMS` (math2.s 366) and SDIV (math1.s 1087, 1164) go to `ZERO` with no
-    message.
-  - Contract (d) maps "no error" to ERRCODE 0, while the card sets UNF. GW-BASIC's data will show 0 where the
-    vectors show UNF.
+It ran on 2026-12-06 against `ref.exact` in MBF mode with SINGLE, over MBF32 operands, two seeds of 100,000 random
+pairs for each operation. Half the pairs spanned the whole range, and half lay within 2^±30. For FADD and FSUB, b's
+exponent was within 26 of a's in three quarters of them.
 
-**Measured** (a scratch run, not committed). `ref.exact` in MBF mode with SINGLE was run against oodos's `mbf.py`
-on 100,000 seeded random MBF32 pairs each, with exponents within 2^±30, and for FADD and FSUB within 26 of each
-other:
+| Operation | Values that differ | Flags that differ | UNF where GW-BASIC is silent |
+|---|---|---|---|
+| FADD | 0 / 0 | 0 / 0 | 33 / 36 |
+| FSUB | 0 / 0 | 0 / 0 | 46 / 30 |
+| FMUL | 0 / 0 | 0 / 0 | 6,262 / 6,204 |
+| FDIV | 0 / 0 | 0 / 0 | 6,147 / 6,200 |
+| CSNG (MBF64 to MBF32) | 0 / 0 | | |
 
-| Operation | Results that differ |
-|---|---|
-| FADD | 4,565 (4.6%) |
-| FSUB | 4,493 (4.5%) |
-| FMUL | 6,450 (6.5%) |
-| FDIV | 0 |
-| CSNG (MBF64 to MBF32) | 0, with 20% exact ties |
-
-FMUL's rate is what its rule predicts. A product's three kept bits are `100` one time in eight, and its mantissa
-is even half the time, so about 1 in 16 products differ. In each of those the bits below are non-zero, so the true
-value is past the half.
-
-## For the owner: contract (a) against GW-BASIC
-
-Contract (a) says MBF mode is "GW-BASIC's own rounding, bit for bit". The plan's section 5 says FADD to FDIV are
-"correctly rounded" in both modes, and also bit-exact against contract (d) in MBF mode with SINGLE. Those can't
-both hold for FADD, FSUB and FMUL. About 5% of random cases differ.
-
-`ref.exact` follows this brief: it rounds once. AP4's comparison with contract (d) will show the differences above.
-It doesn't decide between the two. The choices:
-
-1. **MBF mode is GW-BASIC's algorithm.** `ref` gains GW-BASIC's own steps for FADD, FSUB and FMUL in MBF mode (the
-   kept bits, the `$E0` mask, the subtraction of the whole extension byte), and so does the microcode. GW-BASIC's
-   answers then hold bit for bit, but MBF mode is no longer "correctly rounded". The datapath has guard, round and
-   sticky, so the microcode can mask as GW-BASIC does.
-2. **MBF mode rounds once**, as now. Contract (d) becomes the record of where GW-BASIC differs, not a bit-for-bit
-   target for `+ - *`. GW-BASIC on the card would then print a different last digit now and then.
-3. **Both:** a third rounding mode, CONTROL's bit 5 (reserved now), for GW-BASIC's algorithm, with MBF mode
-   rounding once.
-
-Whichever is chosen, the underflow flag needs its own answer. Either contract (d) records UNF where GW-BASIC flushes
-silently, or the card's MBF mode doesn't set it.
+Values are compared as values. GW-BASIC leaves junk mantissa bytes behind an exponent of 0, and the card writes
+zeros. Before `ref.gw`, a model that rounded once differed in 4.6% of FADDs, 4.5% of FSUBs and 6.5% of FMULs.

@@ -55,8 +55,11 @@ differs:
   GW-BASIC's answer in the expected result (or the text, for STR$), with exactness 0.
 - **ERRCODE** in a record is GW-BASIC's error mapped to the card's bits: "Overflow" is OVF, "Division by zero" DZ,
   and an "Illegal function call" OPERR; with none, 0. Where GW-BASIC goes on after an overflow with ±max, as it
-  does, the record has that result. GW-BASIC flushes an underflow to 0 with no error, so its records carry 0 where
-  the vectors carry UNF: a difference AP3 found, for the owner ([docs/ref.md](../docs/ref.md#for-the-owner-contract-a-against-gw-basic)).
+  does, the record has that result.
+- **Underflow is an allowed difference, in flags only** (the owner, 2026-12-06). GW-BASIC flushes an underflow to 0
+  with no error, so its record's ERRCODE is 0, while the card, and the vectors, set UNF. A build or `ref` compared
+  with these data must give the same value, and may set UNF where the record has none. Every other bit of ERRCODE
+  must match.
 - **Names:** `gwbasic/<operation>-<format>.gwb`, as the vectors' names; `gwbasic/README.md` lists them with their
   sums and the oodos commit.
 
@@ -74,5 +77,7 @@ of their own, and the error mapping.
 
 ## Change log
 
+- **0.1, AP3 (2026-12-06):** underflow an allowed difference in flags only: the value matches, and UNF may be set
+  where GW-BASIC reports nothing (the owner). The version stays 0.1.
 - **0.1 (2026-12-06, AP2):** first draft: the operations, how oodos makes the data, contract (c)'s format with its
   own header fields. PROPOSED: the layout and the error mapping.
