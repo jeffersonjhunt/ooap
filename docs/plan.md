@@ -300,9 +300,9 @@ oodos's S*:
 
 | Milestone | After | What lands | Tested by |
 |---|---|---|---|
-| **APO1** | AP2 | `hw/expansion/ooap-*.md` replaced by a pointer here. "The OO-AP" cut to the machine's side. `backplane/bios/ooap.pin` and the vendored `ooap.inc`, replacing the hand-written register equates. | The ROM builds unchanged: the same binary, since the names and values are the same. |
+| **APO1** | AP2 | `hw/expansion/ooap-*.md` replaced by a pointer here. "The OO-AP" cut to the machine's side. **Done 2026-12-06** (oo-2 main 4541507). The pin and the vendored header were deferred to APO3 (the owner, 2026-12-06): the ROM uses only `OOAP_ID_V1` until then. | Every link resolves; the ROM unchanged. |
 | **APO2** | APE1 | The `ooap` line in `machine/oo-2.machine`, as `ooap 5000-5FFF space=io name=ooap irq drq engine=hle hz=25000000`, fitted only when the emulator's OO-AP switch is on (the owner's answer 9; APE6), and `make_kit.py` run for kit 0.12. | `make_kit.py`'s pin check. |
-| **APO3** | APE2 | Diagnostics stage 11's "class's own tests": SELFTEST's class bits, a scalar FADD and FDIV against known results, and DP_FWVER and the features checked. | ooe-6502's diagnostics suite on the next kit. |
+| **APO3** | APE2 | Diagnostics stage 11's "class's own tests": SELFTEST's class bits, a scalar FADD and FDIV against known results, and DP_FWVER and the features checked. **With them, from APO1:** `backplane/bios/ooap.pin` and the vendored headers in `backplane/bios/ooap/` with their MANIFEST (`make_vendor.py --parts headers`), backplane.inc including `ooap/ooap.inc` in place of its hand-written register equates (the five module-level names stay); and oodos's `tools/oo2_refresh.py` taught to copy `ooap/ooap.inc` with backplane.inc, in the same step, or OODOS 2.x's kernel won't assemble. | ooe-6502's diagnostics suite on the next kit. |
 
 ### In oodos
 
