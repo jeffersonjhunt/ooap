@@ -132,8 +132,8 @@ lines.
 
 ## Checked against real GW-BASIC 3.22 (2026-12-06)
 
-- **Method:** 21 programs were run under DOSBox, on the owner's MS-DOS 3.30 / GW-BASIC 3.22 disk image ("GW-BASIC
-  3.22 Release 1.1"). They covered 10,000 random MBF32 pairs, the four quirk pairs, and 22 special cases of
+- **Method:** 21 programs were run under DOSBox, on the owner's MS-DOS 3.30 / GW-BASIC 3.22 disk image. They
+  covered 10,000 random MBF32 pairs, the four quirk pairs, and 22 special cases of
   overflow, underflow and divide by zero. Each result was read back as `MKS$`'s bytes, and the screen's messages
   were kept. Values were compared as values: an exponent of 0 is 0.
 - **The ruling** (the owner, 2026-12-06): where they differ, measured 3.22 behaviour wins. The difference is
