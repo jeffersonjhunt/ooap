@@ -1,209 +1,198 @@
-# OO-AP emulator implementation spec
+# The OO-AP: the card's spec
 
-> **Ported from oo-1 v1.0.1 on 2026-12-02** as the OO-2's starting point. It describes the OO-1 until the
-> OO-2's spec rewrites it; where it differs from [the kickoff](../kickoff.md), the kickoff stands.
->
-> **The OO-2's spec, batch 5 (2026-12-02; the owner's dispositions the same day,
-> [the plan](../plans/spec.md#batch-5s-dispositions-2026-12-02)):** the host interface is the
-> OO-2's: sections 2 and 4 are rewritten for the device protocol ([design.md, "The OO-AP"](../design.md#the-oo-ap)),
-> and section 7's queue and HOSTIN/HOSTOUT become the JOB command and MEM_WRITE/MEM_READ. The number formats, the
-> scalar commands, the job operations, the microcode engine, the toolchain and the timing counts are unchanged. Which
-> emulator builds the card (ooe-6502, on the device protocol's base) and its machine file's line (`ooap`) are batch
-> 6's, decided 2026-12-02 in [design.md's Emulator](../design.md#the-device-models); where the rest of this file names the
-> OO-1 emulator's files, it is the OO-1's record.
+**Status: draft, AP2 (2026-12-06).** This is the OO-AP's spec for every build: the model in ooe-6502, the FPGA card
+and the discrete card. It was oo-2's `hw/expansion/ooap-emulator-spec.md`, brought here with its history
+([the plan, section 2](plan.md#2-what-ooap-owns-and-what-stays-elsewhere)) and rewritten for the OO-2: the OO-1's
+bus, its emulator's files and its OODOS 1.0 rules are gone, and the corrections of
+[the plan's section 6](plan.md#the-corrections-ap2-makes) are made.
 
-Status: draft for the agent extending the OO-1 emulator, 2026-11-14; revised 2026-11-27 for GW-BASIC's MBF32 and
-MBF64 formats (the OO-1 GW-BASIC is a translation of Microsoft's, not a 6502 Microsoft BASIC).
-Revised 2026-11-27 for the new bus: module ID 5 as a normal card (a slot or the expansion bus), DMA by module ID on
-a channel OODOS assigns with WIDE words on VDATA, /WAIT for wait states, the 8.18 MHz design clock, vector memory's
-proposed range at `$E40000`, and the machine wiring corrected to today's emulator (the owner's decisions,
-[hw/roadmap.md](https://github.com/jeffersonjhunt/oo-1/blob/v1.0.1/hw/roadmap.md#decided-and-still-open)).
-Revised 2026-11-27 for the owner's answers to the design's open questions ("recommendations as listed"): vector
-memory at `$E40000`–`$E7FFFF`, so the `ooapmem` line is built; /WAIT for wait states; no option ROM; channel 4
-under OODOS ([hw/oodos.md, the DMA campaign's decisions](https://github.com/jeffersonjhunt/oodos/blob/v1.0/hw/oodos.md#the-dma-campaigns-decisions), open question 6).
-Design source of truth: [ooap-design.md](ooap-design.md), in this folder. Where this spec and the design document
-disagree, stop and ask the owner. Where this spec is more precise (bit layouts, file formats, emulator wiring), it
-is the proposal to implement, and the design document gets updated to match.
+- **The design** (why the card is what it is) is [design.md](design.md). Where this spec and the design disagree,
+  this spec is the more precise and the design is brought to match it; where it isn't clear which is right, ask the
+  owner.
+- **The host interface** is contract (a), [contracts/host.md](../contracts/host.md), with its table
+  [host.toml](../contracts/host.toml). It holds every register, bit, command, format code, operation and error
+  number. This spec says how the card behaves; it doesn't repeat those tables. Where the two differ, host.md says what
+  the interface is.
+- **The other contracts:** the firmware image ([contracts/firmware.md](../contracts/firmware.md)), the test vectors
+  ([contracts/vectors.md](../contracts/vectors.md)) and GW-BASIC's reference data
+  ([contracts/gwbasic.md](../contracts/gwbasic.md)). Their versions are in
+  [contracts/VERSIONS](../contracts/VERSIONS).
+- **What each repository builds, and when,** is [the plan's section 6](plan.md#6-the-milestones-by-repository).
+- **The machine's side** stays in oo-2: module 5, the ID byte `$51`, DP_CLASS 4 and DP_DEVICE `$0051` in its
+  `hw/design.md` ("The OO-AP", "The device protocol"), the machine file's `ooap` line, the ROM's card list and its
+  diagnostics stage 11. This spec cites oo-2 by file and section, as of oo-2 main `b5e8f56`.
+- **The emulator's own notes** (its files, the machine-file options, the debugger, its suites' names and labels) are
+  ooe-6502's. Sections 2, 3, 10 and 11 say what any build must do, and leave how to each build.
 
 ## 0. Read this first
 
-OO-AP is a microcoded array processor (bit-slice style, 1970s attached-processor model): a normal card on the OO-1's
-new bus, module ID 5, in a backplane slot or on the expansion bus (the board design's choice; the emulator models
-the bus, not where the card sits). This pass builds it as an emulator device: phase 1 of the design document's
-implementation path, run in parallel with the work before OODOS 1.0 (the owner, 2026-11-27). The emulator device becomes the reference that the later FPGA and
-discrete builds must match, cycle for cycle.
+The OO-AP is a microcoded floating-point array processor, in the style of a 1970s attached array processor and a
+bit-slice FPU: module 5 on the OO-2's bus, a card in a slot that takes the device protocol, class 4 (a
+coprocessor). Every build of it runs the same microcode and must match the same test vectors, bit for bit and, from
+the RTL on, cycle for cycle ([design.md, "Implementation path"](design.md#implementation-path)).
 
-Before writing code, read:
+Read, before building any part of it:
 
-- [AGENTS.md](https://github.com/jeffersonjhunt/oodos/blob/v1.0/AGENTS.md): the owner's rules. Especially: OODOS owns interrupts, DMA channels and the north
-  bridge's windows; interfaces programs use change freely before OODOS 1.0, each change named, and only grow after
-  it; no superseded hardware and no version gates before 1.0.
-- [emulator/README.md](https://github.com/jeffersonjhunt/ooe-6502/blob/v1.0/README.md) and [emulator/docs/EMULATOR_PLAN.md](https://github.com/jeffersonjhunt/ooe-6502/blob/v1.0/docs/EMULATOR_PLAN.md).
-- [hw/design.md](../design.md): "North bridge registers" (I/O blocks at `$C000 + ID × $80`, the ID byte at `+$7F`,
-  the window format, WINnH), "The new bus" and "The physical map on the new bus" (memory by address, the region
-  kept for cards' memory), "The DMA controller, revision 2" (the poll, the grant, CARD's MODULE and WIDE),
-  "16-bit transfers", "One backplane", "Wait states and the read budget" (/WAIT), "Interrupts", "Emulator".
-- [hw/modules.md](../modules.md): the new bus's 98-pin draft pin-out and the module ID list.
-- [hw/clock-8mhz.md](../clock-8mhz.md): the 8.18 MHz design clock, and [hw/oodos.md, "The transfer framework"](https://github.com/jeffersonjhunt/oodos/blob/v1.0/hw/oodos.md#the-transfer-framework) with [hw/design.md, "The DMA
-  controller, revision 3"](../design.md#the-dma-controller-revision-3) (the DMA campaign's spec, built and removed):
-  the DMA campaign, WIDE on the cards and the transfer framework.
-- `emulator/components/bus/include/device.h` and `decoder.h`: the `Device` interface, spaces, mappings, /WAIT
-  (a mapping's `wait`), /DREQ (`drq()`, a mapping's `Dreq::Wired`) and the grant's hooks (`dack_read`,
-  `dack_write` and their `_word` forms).
-- `emulator/components/machine/machine.cpp`: how a machine-file line becomes a device (the `video` and `aperture`
-  pair is the closest model).
-- `emulator/components/devices/include/video_card.h` (`VideoAperture` forwarding to its card, and the port's word
-  grant as two PDATA accesses) and `sound_card3.h` (a timed card with its own processor, /DREQ by its module, an
-  ID byte).
-- `emulator/test/host/harness.h`, `test_sound.cpp`, `test_dma.cpp`, `test_video_rev2.cpp`: how suites are
-  written.
+- [the plan](plan.md): the owner's decisions, the contracts, the pins and the milestones;
+- [design.md](design.md): the datapath, the microcode, the job operations and the game work;
+- [contracts/host.md](../contracts/host.md): the host interface;
+- oo-2's `hw/design.md`, "The device protocol": the registers at `+$080-$0BF`, the command and event rings, the
+  records, handles, transfers, firmware images, the protocol's errors and DP_FEATURES's bytes 0-1. The OO-AP's own
+  registers sit below them and its class's commands beside them.
 
-House rules that apply here: namespace `ooe::emu`; the file header block every source file carries; the full
-warning set with `-Werror`; ASan/UBSan in the `dev` preset; everything builds for the `web` (WASM) preset too.
+## 1. Scope
 
-## 1. Scope of this pass
+**What the card is, in every build**
 
-**In scope**
+1. **The host interface** (contract (a)): the card's own registers at `+$00-$7F`, the device protocol above them,
+   the class's commands JOB and UCLOAD, its errors, features and SELFTEST bits.
+2. **The scalar unit:** one operation a command, register to register or with OPBUF, used like an FPU (section 6).
+3. **Vector jobs:** JOB commands in the protocol's command ring, run over vector memory named by handles
+   (section 7).
+4. **The microcode engine:** control store, mapping RAM, an Am2910-style sequencer, 13 Am2901-style slices, the
+   aligner, the leading-zero counter, the multiplier, the constant ROM, the crossbar and the address generators
+   (section 8).
+5. **Its firmware:** bank 0's microcode, the mapping RAM's entries and the constant ROM, as the protocol's firmware
+   image (contract (b)); overlays by UCLOAD.
 
-1. The card's host interface: the register block, vector memory through the VDATA port (and through its memory
-   range, once that is decided: section 2), the job ring, IRQ, DMA by module ID 5 in bytes and WIDE words.
-2. A high-level execution engine (HLE) that carries out scalar commands and jobs exactly (bit-exact results) with
-   modelled timing. Software (the `ooap` library, test programs, the Wolfenstein 3D work) can start against it.
-3. The microcode engine: control store, mapping RAM, Am2910-style sequencer, the 13 Am2901-style slices, the
-   aligner, LZC, multiplier table, constant ROM, crossbar, address generators. It runs `AP.MC` microcode.
-4. The microcode toolchain in Python (`tools/ooap/`): microassembler, golden model, test-vector generator,
-   constant-ROM generator.
-5. Microcode for bank 0 (resident), routine by routine, each one checked bit-exact against the HLE and the golden
-   vectors, then switched from HLE to microcode.
-6. Host test suites and debugger commands.
+**What each build adds**
 
-**Out of scope (later passes, or the owner's call)**
+- **The model** (ooe-6502): a high-level engine (HLE) that gives the microcode's results exactly with modelled
+  timing, so software can start before the microcode exists; then the microcode engine, and a `check` engine that
+  runs both and fails on any difference.
+- **The FPGA card:** the RTL, one module a discrete chip group, and the protocol's front end
+  ([design.md, "Host interface"](design.md#host-interface)).
+- **The discrete card:** the same, in chips, on three boards.
 
-- The `ooap` 6502 library, the BDOS function group, GW-BASIC's floats on the card and OO-Amp's FFT. They come after
-  OODOS 1.0, as additions (the owner, 2026-11-27). Tests in this pass drive the registers and the DMA controller
-  directly from C++ and from small test programs.
-- Game overlays (`WOLF.MC`, `DOOM.MC`) beyond what section 12 lists.
-- WebUI panels. Exposing state through the web bindings is welcome but not required.
-- The OO-2 linear map.
+**Not here**
 
-## 2. Machine wiring
+- OODOS's device group (`$15`, the plan's APD2), oocc's card path (stage CF) and GW-BASIC's floats on the card: each
+  is its own repository's, after its own plan.
+- Game overlays (`WOLF.MC`, `DOOM.MC`): AP10 and later, started by the owner.
+- Doubles in full (the plan's question 2: not in v1).
+- The Apple IIe mode: the card is idle and out of sight there (section 2).
 
-**OO-2 (batch 5).** The card is module 5:
+## 2. The card on the bus
 
-- **Its block:** `$F85000-$F85FFF` (`OOAP` in `backplane.inc`), chosen by PS0-PS3 = 5 on an I/O cycle. The first
-  128 bytes are section 4's registers; `$080-$FFF` is the device protocol's front end, the one the video and sound
-  cards' models share (DP_MAGIC, DP_CLASS 4, DP_DEVICE `$0051`, the rings, DP_DATA).
-- **No memory line:** the OO-1's range at `$E40000-$E7FFFF` is dropped; vector memory is reached only by the
-  protocol's MEM_ commands, by handle.
-- **The interrupt:** module 5, IRQL bit 5 (`NB_IRQ_OOAP`), its vector at IVBASE + 20; the card's line is DP_ISR AND
-  DP_IEN not 0, where DP_ISR's OWN is the scalar unit's `STATUS.4 && CONTROL.3`.
-- **DMA:** a request on /DREQ, answered on D5 in the controller's poll, and a grant by module 5, as every card's. A
-  channel serves the card when software writes its CARD with module 5 (`$05`, or `$15` with WIDE); no channel's
-  reset value names it. Under OODOS it is channel 4. DP_DATA is the card's data register in a grant: a byte, or a
-  word with WIDE.
-- **Options,** as before: the resident microcode's image (empty: the card starts with no microcode and runs HLE
-  only), the engine (`hle`, `microcode`, or `check`: run both and fail on any difference), and the card's clock
-  (25,000,000 for the FPGA build; 6,000,000 models the discrete build).
-- **Wait states:** none in a slot within the I/O wait state; the card pulls /WAIT only where its front end must
-  (a ring's memory shared with the card's processor), which the model leaves out until the card's RTL exists, and
-  says so.
+**Its block:** `$F85000-$F85FFF`, module 5's 4 KB, chosen when the bus's module select names 5 on an I/O cycle; the
+card decodes A0-A11. `+$00-$7F` are its own registers (section 4), `+$080-$0BF` the protocol's, `+$400-$7FF` the
+command ring and `+$800-$FFF` the event ring, as every protocol card's.
 
-## 3. Timing model
+**Its identity**, as the device protocol reports it:
 
-- The decoder ticks timed devices in CPU cycles: native mode is `BackplaneBridge::NATIVE_HZ`, 7,159,090 today and
-  8,181,818 once the emulator moves to the 8.18 MHz design clock (phase 2, [hw/clock-8mhz.md](../clock-8mhz.md)),
-  and Apple II mode about 1.02 MHz (`APPLE_HZ`). Take the rate from those names, never a literal. The card
-  runs on its own clock: convert with an exact fixed-point accumulator (microcycles += cycles × card_hz; carry by
-  cpu_hz), never floating point, so runs are deterministic and identical native and in WASM.
-- Use the north bridge's current CPU clock (`clock_hz()`, which is `APPLE_HZ` in Apple II mode and 0 for native,
-  meaning `NATIVE_HZ`), so Apple II mode's slower CPU sees the card run faster per CPU cycle, as the real hardware
-  would. **OO-2 (batch 5):** native mode is 10,227,272 Hz (`HZ`); in Apple IIe mode the card is idle and out of
-  sight, as every protocol card.
-- **HLE timing:** each scalar command and each job element takes the microcycle count in the table in section 7.
-  BUSY stays set until that many microcycles have passed. When a routine moves to microcode, its HLE count is
-  replaced by the measured count, so both engines agree (the `check` engine compares them).
-- **Microcode timing:** one microword per microcycle, exactly.
-- Host-visible rule: writing CMD sets BUSY in the same CPU cycle (on the OO-1, so did HEAD with a job pending; on
-  the OO-2 a job sets STATUS's JOBS when the card takes it from the ring). A poll right after a command never reads
-  "not busy".
+| Register | Value |
+|---|---|
+| ID byte (`+$7F`) | `$51`: module 5, revision 1 |
+| DP_CLASS | 4, a coprocessor |
+| DP_VENDOR | `$4F4F` |
+| DP_DEVICE | `$0051` |
+| DP_MEMSIZE | 4: 256 KB of vector memory, in 64 KB units |
+| DP_FEATURES byte 0 | FWUPDATE, READ, WIDE and SELFTEST; APERTURE clear |
+| DP_FEATURES byte 2 | the class's: JOBS, OVERLAYS, and DOUBLE (reserved, clear) |
+| DP_FWVER | the host contract's version the firmware implements, major then minor (the plan's question 16) |
+| DP_FWBUILD | the firmware's build |
 
-## 4. Register block (`$F85000`–`$F8507F`)
+The ID byte names the hardware alone: a firmware change never changes it. A host finds what the card can do by
+DP_FWVER (`>=`, never `=`) and by DP_FEATURES's bits ([contracts/host.md](../contracts/host.md#finding-the-card)).
 
-**OO-2 (batch 5).** Offsets are from `OOAP` (`$F85000`); the card decodes A0-A11, and the protocol's registers are
-at `$080` up. The scalar unit's registers keep the OO-1's offsets; the job ring's, the port's and the control
-store's are gone and read `$FF`.
+**No memory range.** The OO-1's range at `$E40000-$E7FFFF` is gone: vector memory is reached only through the
+protocol, by handle. There is no aperture and no option ROM.
 
-| Offset | Name | R/W | Contents |
-| --- | --- | --- | --- |
-| `$00` | — | — | Reserved, reads `$FF` (the OO-1's `$41`) |
-| `$01` | VER | R | Hardware revision (high nibble), resident microcode revision (low nibble; 0 = none) |
-| `$02` | STATUS | R | 7 BUSY · 6 DONE · 5 ERR · 4 IRQ pending · 3 JOBS, a job runs · 2 IDLE, no job waits · 1 halted · 0 the resident microcode is up |
-| `$03` | CONTROL | R/W | 0 reset (strobe) · 1 run (0 = halt) · 2 single-step (strobe) · 3 IRQ enable · 4 rounding mode (0 MBF, 1 nearest-even) · 5 reserved · 6 IRQ acknowledge (strobe) · 7 single precision (round every result to 24 bits, as GW-BASIC singles) |
-| `$04` | CMD | W | Scalar opcode (section 6); writing starts it |
-| `$05` | REGSEL | W | Destination register (high nibble), source register (low nibble), R0–R7 |
-| `$06` | FMT | W | Format code for OPBUF transfers (section 5) |
-| `$07` | ERRCODE | R | 0 OVF · 1 UNF · 2 DZ · 3 OPERR · 4 bad opcode · 5 reserved · 6 no microcode · 7 INEXACT (an MBF64 load lost bits). Cleared by the next CMD or by CONTROL reset |
-| `$08`–`$0F` | OPBUF | R/W | 8-byte operand and result buffer |
-| `$10`–`$19` | — | — | Reserved, read `$FF` (the OO-1's HEAD, TAIL, DONE_TAG, FAIL_TAG, VADDR, VDATA) |
-| `$1A`–`$1B` | UPC | R | Current microaddress, 13 bits (BANK in bit 12) |
-| `$1C`–`$1D` | UBRK | R/W | Microcode breakpoint address, 13 bits; bit 15 enables it. A hit halts the card and sets STATUS halted |
-| `$1E`–`$3F` | — | — | Reserved, read `$FF` (the OO-1's UCODE, UADDR, MAPIDX, MAPDATA) |
-| `$40`–`$5F` | TEXT | R/W | 32 bytes: the scalar FTOA's ASCII result, NUL-terminated, and ATOF's input |
-| `$60`–`$7E` | — | — | Reserved, read `$FF` ("OAP" dropped) |
-| `$7F` | ID | R | `$51`: module 5, revision 1 |
+**The interrupt:** the card pulls /IRQ while DP_ISR AND DP_IEN isn't 0, or while its scalar unit interrupts
+(STATUS's IRQ with CONTROL's IEN), which shows as DP_ISR's OWN. The north bridge reports it as IRQL bit 5; its
+vector is IVBASE + 20. Under the bus's fixed priority, lowest ID first, it comes before every other card.
+
+**DMA:** the card asks on /DREQ while a transfer is open and DP_DATA can move a byte, answers the controller's poll
+on its own data line, and is named in a grant by module 5. A channel serves it when software writes the channel's
+CARD with module 5 (`$05`, or `$15` with WIDE). No channel's reset value names it; under OODOS it is channel 4. In a
+grant DP_DATA moves a byte, or a word with WIDE.
+
+**Wait states:** the registers, DP_DATA and the rings answer within the bus's I/O wait state. A build pulls /WAIT
+only where its front end must (a ring's memory shared with the front end's processor), and says so in its own
+notes.
+
+**Apple IIe mode:** idle and out of sight, as every protocol card: entering the mode pulses /RESET, and the card's
+block can't be reached until the machine leaves it.
+
+**What the model's machine file says** (the `ooap` line, its engine and its clock) is ooe-6502's.
+
+## 3. Timing
+
+- **The card's clock is its own:** 25 MHz for the FPGA build, 6 MHz for the discrete. Everything the card does is
+  counted in its microcycles, one microword each.
+- **The microcode is the timing reference** (the plan's question 3, (c)). The HLE's counts are section 7's table
+  until a routine is measured; then they are held to a bound for each operation, and the `check` engine compares
+  results and flags bit for bit and the counts to that bound. Normalize and align vary with the operands, so the
+  microcode's counts do too. Between the microcode engine and the RTL the counts must match exactly.
+- **BUSY:** a CMD write sets STATUS's BUSY at once, in the same bus cycle, so a poll right after a command never
+  reads "not busy". BUSY clears when the command's count of microcycles has passed. DONE, and the interrupt with
+  IEN, come at that same moment.
+- **A job** holds the command ring from when the card takes it until its last element is done; then its REPLY is
+  queued. The commands after it wait, as the protocol's order says.
+- **The protocol's transfers** take bus time only; how fast the card's front end fills vector memory from DP_DATA is
+  a build's, and none may slow a grant beyond /WAIT.
+- **In ooe-6502** the card is a rational clock domain on the machine's master tick, so 25 MHz and 6 MHz stay exact,
+  native and in WASM alike ([the plan, section 8](plan.md#8-timing)). The model's own timing notes are ooe-6502's.
+
+## 4. The card's own registers
+
+The registers, their offsets and their bits are [contracts/host.md, "The card's own
+registers"](../contracts/host.md#the-cards-own-registers). The scalar unit keeps the OO-1's offsets; what the
+OO-1's job ring, port and control store had (`$00`, `$10-$19`, `$1E-$3F`, `$60-$7E`) reads `$FF` and ignores
+writes.
 
 **Behaviour**
 
-- CONTROL reset clears STATUS, ERRCODE, the pipeline and the sequencer; it keeps vector memory, the control store and
-  the mapping RAM. Backplane /RESET does the same, and the protocol's CTRL RESET resets the card's front end too
-  (handles freed, the rings empty).
-- IRQ: STATUS bit 4 is set by a scalar command's DONE or ERR; its line is `STATUS.4 && CONTROL.3`, reported as DP_ISR's
-  OWN. A job's end is its REPLY, an event, not STATUS bit 4. CONTROL bit 6 clears STATUS bit 4.
-- `peek()` has no side effects.
-- In Apple IIe mode (AMODE) the block is out of sight and the card is idle.
-- The control store is filled from the card's firmware images at reset (the protocol's firmware, booted on trial
-  with fallback); an overlay comes by UCLOAD (section 7).
+- **CONTROL after a reset is `$02`:** RUN set, and the rest 0, so the rounding is MBF, SINGLE is off and the scalar
+  unit's interrupt is off (the plan's question 1). That holds after power-on, /RESET, DP_CTRL's RESET and
+  FWRESTART. Every client sets its own mode when it starts. **PROPOSED:** a CONTROL write that sets RESET (bit 0)
+  takes its other bits from the value written, as any CONTROL write does, and bit 0 reads 0; so a host that strobes
+  RESET writes its mode in the same store.
+- **CONTROL's RESET** clears STATUS, ERRCODE, any scalar command under way, the pipeline and the sequencer; it
+  keeps vector memory, its handles, the control store and the mapping RAM. **PROPOSED:** it is the scalar unit's
+  reset, not the jobs': written while a job runs, it clears the scalar unit's state between two of the job's
+  elements, as a scalar command is served (section 6), and leaves the sequencer to the job, which goes on. A running
+  job can't be stopped by a command, since the protocol's STOP waits behind it in the ring: a host that wants it gone
+  resets the card (DP_CTRL's RESET).
+- **/RESET and DP_CTRL's RESET** reset the scalar unit as CONTROL's RESET does, and the front end as the protocol
+  says (the open transfer abandoned, the rings empty, handles and vector memory kept). A job running stops where it
+  is, with no REPLY: the ring that held it is emptied. The overlay in bank 1 is kept.
+- **FWRESTART and power-on** empty vector memory and free every handle, and load the control store again from the
+  image marked to boot; bank 1 is empty until the next UCLOAD.
+- **The interrupt:** STATUS's IRQ is set by a scalar command's DONE or ERR. The scalar unit interrupts while IRQ and
+  CONTROL's IEN are both set, shown as DP_ISR's OWN. CONTROL's IACK clears IRQ. A job's end is its REPLY, an event,
+  never STATUS's IRQ.
+- **Reading has no side effects** on the card's own registers: a debugger or a bus spy may read them at any time.
+- **UBRK:** with its bit 15 set, the card halts when the microaddress about to run matches its 13 bits; STATUS's
+  HALTED is set, and CONTROL's STEP or RUN go on.
+- **STATUS's UCODE** is set once the control store holds bank 0 from a good image. Without it (a card whose
+  images are both bad), every scalar command ends at once with ERRCODE's "no microcode", and JOB replies
+  `E_NOUCODE`.
+- **VER:** its high nibble is the hardware's revision (the ID byte's low nibble); its low nibble is the resident
+  microcode's revision, the low nibble of the running image's `.MC` revision byte (section 9).
 
 ## 5. Number formats
 
-| Code | Format | Bytes | Byte order |
-| --- | --- | --- | --- |
-| 0 | MBF40 | 5 | Exponent, then mantissa with the sign in bit 7 of the first mantissa byte (6502 Microsoft BASIC order) |
-| 1 | IEEE 754 binary32 | 4 | Little-endian |
-| 2 | int8 | 1 | — |
-| 3 | int16 | 2 | Little-endian |
-| 4 | int32 | 4 | Little-endian |
-| 5 | 16.16 fixed (`fixed_t`) | 4 | Little-endian |
-| 6 | MBF32 (GW-BASIC single) | 4 | Mantissa least significant byte first, bit 7 of byte 2 the sign; exponent last |
-| 7 | MBF64 (GW-BASIC double) | 8 | Mantissa least significant byte first, bit 7 of byte 6 the sign; exponent last |
-| 8+ | Reserved | | Bad-opcode error |
+The format codes, their layouts and the rounding rules are contract (a)'s ([contracts/host.md,
+"Formats"](../contracts/host.md#formats) and ["Rounding"](../contracts/host.md#rounding)). In short:
 
-**MBF40:** value = 0.1m…m (binary) × 2^(exponent − 128); exponent 0 means zero (the other bytes are don't-care on
-input and written 0 on output). 32 significant bits. Used by the 6502 Microsoft BASICs; the OO-1's GW-BASIC doesn't use it.
+- **0 MBF40,** the 6502 Microsoft BASICs' 5-byte float; **6 MBF32** and **7 MBF64,** GW-BASIC's single and double;
+  **1** IEEE binary32; **2-4** int8, int16 and int32; **5** 16.16 fixed point. 8 and up are reserved and refused as
+  a bad opcode.
+- **Inside,** every value is a sign, a 12-bit two's-complement exponent, and a 40-bit mantissa: 32 significant bits
+  and 8 of guard, round and sticky.
+- **MBF rounding** is GW-BASIC's own, bit for bit, as oodos 1.x's translation of GW-BASIC rounds
+  (`oodos/gwbasic/res/math1.s` and its neighbours, in the oodos repository). ooap's reference model writes the rule
+  down from those routines, and contract (d)'s data hold the card to them.
+- **SINGLE** (CONTROL bit 7) rounds every result once, to 24 bits, as GW-BASIC rounds a single.
+- **Nearest-even** rounds half to even on guard, round and sticky.
+- **Not IEEE arithmetic:** IEEE binary32 is a load and store format only.
+- **MBF64** loads round to the 32-bit mantissa and set INEXACT when bits are lost; stores pad with zeros. Doubles in
+  full are not in v1.
 
-**MBF32 and MBF64:** the same value rule with 24 and 56 significant bits, stored little-endian with the exponent
-last, as the OO-1 GW-BASIC's FAC (`oodos/gwbasic/gwbasic.inc`). These are GW-BASIC's single and double. An MBF64
-load rounds to the 32-bit internal mantissa (sets a new ERRCODE bit 7, INEXACT, when bits were lost); a store pads
-the low bits with zeros. Full double arithmetic is out of scope for this pass.
-
-**Internal:** sign (1), exponent (12-bit two's complement, unbiased), mantissa (40 bits: bits 39–8 significant, bit
-39 the leading 1 when normalized; bits 7–0 guard, round, sticky). Zero is mantissa 0.
-
-**Rounding** (to 32 bits, or to 24 with CONTROL bit 7, single precision):
-
-- MBF mode (default for now; the owner hasn't decided): GW-BASIC's own rounding, bit for bit, as the port's
-  routines do it (`oodos/gwbasic/res/math1.s` and its neighbours). The golden model writes the rule down from that
-  code, and `test_ooap_gwbasic` checks the card against the routines themselves.
-- Single precision (CONTROL bit 7) rounds every result to 24 bits, once. Rounding to 32 and again on the MBF32
-  store would differ from GW-BASIC now and then.
-- Nearest-even mode: IEEE-style round half to even, using guard, round and sticky.
-- Overflow saturates to ±max (exponent `$FF`, mantissa all ones) and sets OVF. Underflow flushes to zero and sets UNF.
-
-**Conversions:** IEEE binary32 in: infinity → ±max with OPERR; NaN → 0 with OPERR; denormals → 0. Float → int:
-truncate toward zero (FTRUNC) or floor (FINT); out of range saturates with OPERR.
-
-**Fixed point (exact, the game rule):** these must match Chocolate Doom's `m_fixed.c`, which is the original DOS
-`idiv`/`imul` behaviour. linuxdoom's `FixedDiv2` goes through `double` and can differ in rare cases; don't copy it.
+**Fixed point is exact,** the games' rule: the card's FXMUL, FXDIV and FXRECIP give what these C definitions give,
+which is the original DOS games' integer behaviour (Chocolate Doom's `m_fixed.c` behaves this way; linuxdoom's
+`FixedDiv2` goes through `double` and can differ in rare cases, so it isn't the reference):
 
 ```c
 fixed_t FixedMul(fixed_t a, fixed_t b) { return (fixed_t)(((int64_t)a * b) >> 16); }   /* arithmetic shift */
@@ -215,99 +204,87 @@ fixed_t FixedDiv(fixed_t a, fixed_t b)
 uint32_t FixedRecip(uint32_t x) { return x ? 0xFFFFFFFFu / x : 0xFFFFFFFFu; }          /* DOOM's dc_iscale */
 ```
 
-Write a C++ test that checks the card against these C definitions on random and edge operands (0, ±1, INT32_MIN,
-INT32_MAX, the clamp boundary on both sides).
+Every build is checked against these on random and edge operands: 0, ±1, INT32_MIN, INT32_MAX and the clamp's
+boundary on both sides.
 
-## 6. Scalar commands (CMD)
+## 6. Scalar commands
 
-Low 6 bits: the operation. Bit 6 (`$40`): the source is R[src] instead of OPBUF. "d" and "s" are REGSEL's
-nibbles. Results are rounded per CONTROL bit 4. Version 1 of the set. Before OODOS 1.0 it may change, each change
-named; once software built on it ships after 1.0, it only grows (AGENTS.md).
+The commands and their numbers are [contracts/host.md, "Scalar commands"](../contracts/host.md#scalar-commands). How
+they run:
 
-| CMD | Name | Operation |
-| --- | --- | --- |
-| `$00` | NOP | |
-| `$01` | FLD | R[d] = OPBUF, converted from FMT |
-| `$02` | FST | OPBUF = R[s], converted to FMT |
-| `$03` | FMOV | R[d] = src |
-| `$04` | FNEG | R[d] = −src |
-| `$05` | FABS | R[d] = abs(src) |
-| `$08` | FADD | R[d] = R[d] + src |
-| `$09` | FSUB | R[d] = R[d] − src |
-| `$0A` | FMUL | R[d] = R[d] × src |
-| `$0B` | FDIV | R[d] = R[d] ÷ src (DZ on zero; result ±max) |
-| `$0C` | FCMP | OPBUF[0] = `$FF`, `$00` or `$01` for R[d] <, =, > src |
-| `$0D` | FSQRT | R[d] = sqrt(src) (OPERR on negative) |
-| `$10` | FINT | R[d] = floor(src) |
-| `$11` | FTRUNC | R[d] = trunc(src) |
-| `$18` | FSIN | R[d] = sin(src) |
-| `$19` | FCOS | R[d] = cos(src) |
-| `$1A` | FTAN | R[d] = tan(src) |
-| `$1B` | FATAN | R[d] = atan(src) |
-| `$1C` | FATAN2 | R[d] = atan2(R[d], src); R[d+1] = the magnitude |
-| `$1D` | FEXP | R[d] = e^src |
-| `$1E` | FLN | R[d] = ln(src) (OPERR on ≤ 0) |
-| `$20` | FXMUL | OPBUF[0–3] = FixedMul(OPBUF[0–3], OPBUF[4–7]) |
-| `$21` | FXDIV | OPBUF[0–3] = FixedDiv(OPBUF[0–3], OPBUF[4–7]) |
-| `$22` | FXRECIP | OPBUF[0–3] = FixedRecip(OPBUF[0–3]) |
-| `$30` | FTOA | ASCII digits of R[s] at VADDR, zero-terminated, following GW-BASIC's number formatting (`p1/fout.s`) |
-| `$31` | ATOF | R[d] = the number in ASCII at VADDR, parsed as GW-BASIC does (`p1/fin.s`) |
+- **A command** is OPBUF, FMT and REGSEL written, then CMD. CMD's low 6 bits are the operation; bit 6 (`$40`) takes
+  the source from R[s] instead of OPBUF. "d" and "s" are REGSEL's nibbles, R0-R7.
+- **Results are rounded** by CONTROL's ROUND and SINGLE as they are when CMD is written.
+- **Errors** set ERRCODE's bits and STATUS's ERR; ERRCODE is cleared by the next CMD or by a reset. A result that
+  overflows is saturated and still written; one that underflows is flushed and still written.
+- **FTOA and ATOF** use TEXT (`+$40-$5F`): FTOA writes R[s]'s digits there, NUL-terminated, as GW-BASIC's STR$
+  formats a number (oodos 1.x's `oodos/gwbasic/p1/fout.s`); ATOF reads a number from it, as GW-BASIC's VAL does
+  (`p1/fin.s`). A job's FTOA and ATOF (`$70`, `$71`) still work in vector memory.
+- **The fixed-point commands** (`$20-$22`) ignore REGSEL and FMT and work in OPBUF: they are what game logic calls
+  most, so they take the fewest bus accesses.
+- **A scalar command never waits for a job,** and a job never waits for a scalar command (the plan's question 6,
+  (a)): the job's element loop tests "host command pending" between elements, runs the command, and goes on. They
+  share only R0-R7; a job that uses a scalar register and a scalar command that uses the same are the host's to
+  order.
+- **The set is contract (a)'s.** Before `ooap-1.0` it changes freely, each change in host.md's change log; from 1.0
+  it only grows ([the plan, section 3](plan.md#3-the-contracts)).
 
-The fixed-point commands ignore REGSEL and FMT; they are what game logic calls most, so they cost the fewest bus
-accesses.
+**Transcendentals** (the plan's question 10): CORDIC on the constant ROM's tables, with range reduction, in integer
+arithmetic only, so every build gives the same bits. Against the true value: within 1 ulp at 32 bits for
+|x| ≤ 2^20, within 1 ulp at 24 bits under SINGLE; beyond 2^20 the result is defined and its error recorded. FTAN
+near a pole is within 2 ulps, with OVF where the result can't be held. FEXP saturates with OVF and flushes with UNF;
+FLN of 0 or less gives OPERR; FATAN2(0, 0) gives 0 with OPERR. Each routine's error distribution is recorded in the
+vectors' README at each microcode release, never asserted beyond these bounds. GW-BASIC's printed digits for SIN,
+EXP and the rest therefore differ from its software's; `+ - * /`, the conversions, STR$ and VAL stay bit for bit.
 
-**Accuracy of transcendentals:** the golden model's correctly rounded result, within 1 ulp (32-bit mantissa).
-Record the actual error distribution in the vector suite; HLE and microcode must agree bit for bit, so the HLE uses
-the same algorithm (range reduction + CORDIC with the constant-ROM tables), in integer arithmetic. No host `libm`.
+## 7. Jobs and overlays
 
-## 7. Jobs
+Vector memory is 256 KB, 32,768 slots of 8 bytes, and all of it is the host's, named by handles (MEM_ALLOC); the
+card's allocation unit is one slot. Data goes in and out by the protocol's MEM_WRITE and MEM_READ, through DP_DATA,
+by DMA or the CPU. JOB's and UCLOAD's arguments and replies are [contracts/host.md, "The class's
+commands"](../contracts/host.md#the-classs-commands); the operations are its ["Job
+operations"](../contracts/host.md#job-operations).
 
-Vector memory is 256 KB: 32,768 slots of 8 bytes. **OO-2 (batch 5):** all of it is the host's, named by handles
-(MEM_ALLOC; DP_MEMSIZE 4), and a job is the protocol's **JOB command** (`$20`, LEN 24): the descriptor below with
-SRC_A, SRC_B and DST as a handle and a slot offset each (+4 A, +6 AOFF, +8 B, +10 BOFF, +12 D, +14 DOFF), the
-strides at +16-18, SCALAR +19, PARAM +20; FLAGS's bits 0 and 3 and TAG gone, the command's tag and its REPLY
-standing for them ([design.md](../design.md#jobs-the-job-command)). The OO-1's layout below is the record.
+**Elements and offsets** (the plan's question 11):
 
-**Descriptor (16 bytes):**
+- **An element** is one slot (8 bytes), or with FLAGS's PACKED one 4-byte half of a slot: the slot's bytes 0-3 are
+  half 0, bytes 4-7 half 1.
+- **An offset** (AOFF, BOFF, DOFF) names the first element: bits 0-14 its slot in the handle, and bit 15 its half
+  when PACKED is set. Without PACKED, bit 15 must be 0 (`E_PARAM`).
+- **Strides count elements,** signed, -128 to 127; 0 repeats one element. With PACKED an element's index is
+  slot × 2 + half, and a stride steps that index: a stride of 1 walks a packed GW-BASIC single array densely.
 
-| Byte | Field | Meaning |
-| --- | --- | --- |
-| 0 | OP | Job opcode |
-| 1 | FLAGS | 0 IRQ when done · 1 accumulate into the scalar register · 2 complex (interleaved re/im) · 3 stop the queue after this job · 4 packed 4-byte elements (two per slot: byte address = slot × 8 + half × 4) · 5–7 reserved (0) |
-| 2–3 | COUNT | Elements, 1–65,535 (0 is a bad descriptor) |
-| 4–5 | SRC_A | First A slot (bit 15 is the half when packed) |
-| 6–7 | SRC_B | First B slot |
-| 8–9 | DST | First result slot |
-| 10–12 | STRIDE_A/B/D | Signed strides in elements |
-| 13 | SCALAR | Scalar register for input or output |
-| 14 | PARAM | Op-specific |
-| 15 | TAG | Copied to DONE_TAG when the job finishes |
+**Running a job**
 
-**Queue** (the OO-1's; **OO-2:** the jobs run in the command ring's order, each REPLY at its end, with status 0 or
-a class error, `$40-$45`; an error ends that job only, and an operand run past its handle's end is `E_RANGE` with
-nothing written): the card runs jobs while TAIL ≠ HEAD (indices mod 64), advancing TAIL after each and writing DONE_TAG.
-On an error it stops with ERR set, TAIL on the failing job, FAIL_TAG set, and IRQ if enabled. A HEAD write while
-stopped on an error restarts nothing until CONTROL reset.
+1. **The checks,** before anything is written: the operation is known (`E_BADJOB`), its routine is in the control
+   store (`E_NOUCODE`: an overlay's operation with no overlay loaded), each handle it uses exists (`E_HANDLE`), and
+   each operand's run, its first element, COUNT and its stride, lies inside its handle (`E_RANGE`). A failed check
+   replies at once, with the elements done 0, and nothing is written.
+2. **The mode:** CONTROL's ROUND and SINGLE as they are when the job starts are the job's to its end (the plan's
+   question 9). A CONTROL write while it runs changes the scalar unit and the jobs after it.
+3. **The loop:** element by element, in index order, each result written as it is made. Reductions (VSUM, VDOT,
+   VMAX and VMIN) and FFT passes are exact in that order; the order is part of the result.
+4. **An exception** (OVF, UNF, DZ or OPERR) doesn't end the job (the plan's question 8, (b)): the element gets the
+   saturated or flushed result the scalar unit would give, and the job runs on. The card keeps the first exception
+   and its element.
+5. **The REPLY** comes when the job ends: status 0, or the first exception's class error (`$40-$43`); its results
+   name the elements done and the first exception's element (host.md). With QUIET, only a non-zero status replies.
 
-**Opcodes:** as the design document's job table: `$01` VCOPY … `$7F` SYNC, `$18`–`$1A` the fixed-point vector ops,
-`$24` VGATHER, `$35` VATAN2, `$80`–`$BF` overlay ops, `$F0`/`$F1` HOSTIN/HOSTOUT. Unknown opcode: bad descriptor.
+**Order:** jobs run one after another in the ring's order; a job sees every effect of the commands before it, MEM_
+transfers included. FENCE needs nothing more.
 
-**HOSTIN / HOSTOUT, DMA by module ID** (the OO-1's; **OO-2 (batch 5):** gone. MEM_WRITE and MEM_READ move a
-host buffer to or from a handle through DP_DATA, the protocol's transfer, on a channel whose CARD names module 5;
-the grant's byte and word moves below carry over to DP_DATA. An overlay comes by UCLOAD, `$30`, +0 its bank 1-3,
-+4-7 its length, a transfer like MEM_WRITE): the host arms a channel (any of 0–6; under OODOS, channel 4, which its
-transfer framework gives the OO-AP, [hw/oodos.md](https://github.com/jeffersonjhunt/oodos/blob/v1.0/hw/oodos.md#the-dma-campaigns-decisions); channel 7 is the
-north bridge's millisecond mirror) with CARD's MODULE 5, WIDE set or clear, and
-ADDR, COUNT and MODE (card to memory or memory to card), then posts the job; DST or SRC_A and COUNT give the
-vector-memory side. The card raises `drq()` while the job has room for a word (HOSTIN) or holds one (HOSTOUT), so
-a grant never waits on it. In a byte grant `dack_read()` and `dack_write()` move one byte; in a WIDE grant
-`dack_read_word()` and `dack_write_word()` move two, the even byte (D0–D7) at VADDR and the odd (D8–D15) at
-VADDR + 1 (override both: the defaults are a byte-only card). VADDR steps by each byte; the controller sends a lone
-odd head or tail byte as a byte grant. TC ends the job. Test it against the real `DmaController` in single, demand
-and block modes, byte and WIDE, and with the card's `wait=` set (the expansion bus's bridge) to see the grant
-stretched.
+**Overlays (UCLOAD):** bank 1 only (the plan's question 5): bank 2 or 3 is refused with `E_PARAM`, and so is
+bank 0, which is the firmware's. UCLOAD opens a transfer of the image's length, like MEM_WRITE; the image is a bare
+`.MC` file with bank 1 (section 9, contract (b)). Its XFERDONE carries 0 once the words and the mapping entries are
+in, or `E_DATA` if its magic, bank, lengths or CRC are wrong; a refused image leaves bank 1 empty, never part
+written. One overlay at a time: a new one replaces the old, and the mapping RAM's `$180-$1BF` (job operations
+`$80-$BF`) are cleared before the new entries go in.
 
-**Estimated microcycle counts** (HLE until measured):
+**SELFTEST** (the protocol's `$05`): the class's bits are host.md's. **PROPOSED:** each test keeps what it tests:
+vector memory's contents and handles survive its test, and the control store and mapping RAM are checked by their
+CRC, not rewritten.
+
+**Estimated microcycle counts** (the HLE's, until the microcode measures them):
 
 | Work | Microcycles |
 | --- | --- |
@@ -322,17 +299,16 @@ stretched.
 | FSIN, FCOS, FTAN, FATAN, FATAN2 | 500 |
 | FEXP, FLN | 600 |
 | FTOA, ATOF | 1,200 |
-| Job start (descriptor decode, pointer setup) | 20 |
-| Per element: one vector-memory read or write | 2 |
-| Per element: the operation | as its scalar row |
+| A job's start (its checks, its pointers) | 20 |
+| Each element: a vector memory read or write | 2 |
+| Each element: the operation | its scalar row's |
 
 ## 8. The microcode engine
 
-**Control store:** 8K × 72 (two 4K banks). **Mapping RAM:** 512 × 13: entry n is scalar CMD n, entry `$100 + n` is
-job OP n. (The design document says 256 entries; 512 lets every scalar and job opcode have its own entry. Update the
-design document's bank rules to match.)
+**Control store:** 8K × 72, two 4K banks: bank 0 the resident microcode, bank 1 an overlay. **Mapping RAM:**
+512 × 13: entry *n* is scalar CMD *n*'s routine, entry `$100 + n` job operation *n*'s.
 
-**Microword, bit 71 down to 0:**
+**The microword, bit 71 down to 0:**
 
 | Bits | Field | Width |
 | --- | --- | --- |
@@ -353,128 +329,133 @@ design document's bank rules to match.)
 | 3 | BRK | 1 |
 | 2–0 | reserved, 0 | 3 |
 
-**SEQ: the Am2910's sixteen instructions**, with the condition from COND (pass = true): `0` JZ, `1` CJS, `2` JMAP,
+**SEQ: the Am2910's sixteen instructions**, the condition from COND (pass = true): `0` JZ, `1` CJS, `2` JMAP,
 `3` CJP, `4` PUSH, `5` JSRP, `6` CJV, `7` JRP, `8` RFCT, `9` RPCT, `A` CRTN, `B` CJPP, `C` LDCT, `D` LOOP, `E` CONT,
-`F` TWB. Model the 2910 exactly: the microprogram counter, the 5-deep stack with its full/empty behaviour, the
-register/counter, and which source (µPC, register, stack, D) each instruction selects on pass and fail. JMAP takes D
-from the mapping RAM; CJV's vector input is the host command latch. BANK is the 13th address bit of the next address;
-the stack keeps a bank bit per entry (the 1-bit bank stack beside a real 2910). NEXT/IMM is the 2910's D input.
+`F` TWB. Every build has the 2910's behaviour exactly: the microprogram counter, the 5-deep stack with its full and
+empty behaviour, the register/counter, and which source (µPC, register, stack, D) each instruction takes on pass and
+on fail. JMAP takes D from the mapping RAM; CJV's vector input is the host command latch. NEXT/IMM is the 2910's D
+input. BANK is the 13th bit of the next address, and the stack keeps a bank bit for each entry (a 1-bit bank stack
+beside the 2910), so a call from bank 1 into bank 0 returns to bank 1. One bit is enough: bank 1 is the only overlay
+bank (the plan's question 5).
 
 **COND (pass when the source is true):** `0` always · `1` Z (mantissa F = 0) · `2` N (F39) · `3` C (mantissa
 carry) · `4` V · `5` normalized (F39 = 1 after normalize) · `6` exponent negative · `7` exponent zero · `8` sticky ·
-`9` element count zero · `A` host command pending · `B` job pending · `C` Q0 (multiply/divide step) · `D` packed half
-· `E` host halt request · `F` never.
+`9` element count zero · `A` host command pending · `B` job pending · `C` Q0 (multiply and divide steps) · `D`
+packed half · `E` host halt request · `F` never.
 
-**Slices:** model the Am2901 exactly for each group: a 16-word two-port register file (shared A/B addresses across
-groups), Q register, source select I2–I0 (AQ, AB, ZQ, ZB, ZA, DA, DQ, DZ), function I5–I3 (R+S, S−R, R−S, R OR S, R
-AND S, NOT R AND S, R XOR S, R XNOR S), destination I8–I6 (QREG, NOP, RAMA, RAMF, RAMQD, RAMD, RAMQU, RAMU) with the
-RAM and Q shifters. The mantissa group is 40 bits (10 slices); the exponent group is 12 bits (3 slices). Carry,
-overflow and the shift fills come from CARRY. Flags latch at the end of the microcycle; COND reads last cycle's
-flags (the pipeline register's one-cycle delay).
+**Slices:** each group has the Am2901's behaviour exactly: a 16-word two-port register file (the A and B addresses
+shared across the groups), the Q register, the source select I2–I0 (AQ, AB, ZQ, ZB, ZA, DA, DQ, DZ), the function
+I5–I3 (R+S, S−R, R−S, R OR S, R AND S, NOT R AND S, R XOR S, R XNOR S), the destination I8–I6 (QREG, NOP, RAMA,
+RAMF, RAMQD, RAMD, RAMQU, RAMU) with the RAM and Q shifters. The mantissa group is 40 bits (10 slices), the exponent
+group 12 (3 slices). The carry-in and the shift fills come from CARRY. Flags latch at the end of the microcycle, and
+COND reads the last cycle's (the pipeline register's one-cycle delay). The models and their tests are written from
+this description and hand-worked cases, never from a datasheet's tables.
 
-**Other units:** DSRC selects D: `0` zero · `1` vector-memory latch · `2` OPBUF · `3` constant ROM at IMM · `4`
-multiplier product (positioned by MSEL) · `5` aligner output · `6` IMM · `7` LZC count (to the exponent group).
-ALIGN: byte shifts of 0–4 left or right, amount from IMM, the exponent difference or the LZC, with bytes shifted
-out ORed into sticky. MSEL: byte i of the mantissa operand latch × byte j of the multiplier latch → 16-bit product
-(computed, not a 128 KB table). VMEM: read or write the 8-byte slot at pointer A, B or D, step by stride, packed
-half. HOST: update flags, write the result buffer, set DONE, raise IRQ, clear sticky, signal job done.
+**The register file's split** (the plan's question 6): R0-R7 are the host's; R8-R11 the scalar unit's scratch;
+R12-R15 the jobs' scratch. A routine run by a scalar command never writes R12-R15, and a job's never writes R8-R11,
+so a scalar command can run between a job's elements. `uasm.py` checks the split.
 
-The agent defines the exact bit encodings of DSRC, ALIGN, CARRY, MSEL, VMEM and HOST in `tools/ooap/microword.py`
-as the single source the microassembler and the C++ engine both read (generate a C++ header from it at build time,
-or check one in and have a test compare them). Every change to the microword after the first routine works goes in
-the design document's change log: the FPGA and discrete builds depend on it.
+**The other units:** DSRC selects D: `0` zero · `1` the vector memory latch · `2` OPBUF · `3` the constant ROM at
+IMM · `4` the multiplier's product (placed by MSEL) · `5` the aligner's output · `6` IMM · `7` the LZC count (to the
+exponent group). ALIGN: byte shifts of 0–4, left or right, the amount from IMM, the exponent difference or the LZC,
+the bytes shifted out ORed into sticky. MSEL: byte *i* of the mantissa operand latch × byte *j* of the multiplier
+latch, a 16-bit product. VMEM: read or write the 8-byte slot at pointer A, B or D, step by the stride, the packed
+half. HOST: update the flags, write OPBUF or TEXT, set DONE, raise IRQ, clear sticky, end a job's element.
 
-## 9. Toolchain (`tools/ooap/`, Python 3, no third-party packages beyond the repo's existing ones)
+**The encodings** of DSRC, ALIGN, CARRY, MSEL, VMEM and HOST are `tools/microword.py`'s, the one source that the
+microassembler, ooe-6502's engine (by the `microword.h` it writes) and the RTL's package all read. They are written
+at AP6.
 
-- `microword.py`: the field layout and encodings (section 8); emits `ooap_microword.h`.
-- `uasm.py`: the microassembler. Symbolic fields, labels, macros (align, normalize, round), BANK handling, a check
-  that a COND test of a flag never reads the flag written in the same microword (the pipeline delay), and a listing
-  that maps each microaddress back to its source line. Output: `AP.MC` (bank 0) or an overlay (bank 1).
-- `golden.py`: exact reference arithmetic with `fractions.Fraction`; the rounding modes; fixed point; CORDIC tables'
-  ideal values.
-- `vecgen.py`: test vectors (random plus edge cases) as a binary file the C++ suites read.
-- `crom.py`: the constant ROM image (CORDIC atan and atanh tables, the CORDIC gains, π, ln 2, the divide and sqrt
-  seeds, powers of ten).
+**The microword freezes when AP8's kernel runs** (the plan's question 4). After that, a change goes to the owner,
+with why, and into [design.md's change log](design.md#change-log): the FPGA and discrete builds depend on it.
 
-**`.MC` file format (little-endian):**
+## 9. The toolchain and the `.MC` file
 
-| Offset | Size | Field |
-| --- | --- | --- |
-| 0 | 6 | Magic "OOAPMC" |
-| 6 | 1 | Format version (1) |
-| 7 | 1 | Bank (0 resident, 1 overlay) |
-| 8 | 1 | Microcode revision (VER's low nibble) |
-| 9 | 1 | Reserved, 0 |
-| 10 | 2 | Word count n (≤ 4096) |
-| 12 | 2 | Mapping entry count m |
-| 14 | 2 | Constant ROM byte count c (bank 0 only; 0 in an overlay) |
-| 16 | 9n | Words, 9 bytes each, most significant byte first |
-| … | 4m | Mapping entries: index (2 bytes), microaddress (2 bytes) |
-| … | c | Constant ROM image |
-| … | 4 | CRC-32 of everything before it |
+The tools are Python, in this repository's `tools/`, with the standard library and mpmath only (the plan, section
+5): `microword.py`, `uasm.py`, `crom.py`, `vecgen.py`, `gen_host.py`, `make_fw.py`, `make_vendor.py`,
+`check_pin.py`, and later `usim.py`, the slow Python microcode simulator (the plan's question 15). The reference
+model is `ref/`. What each does, and when it lands, is the plan's sections 5 and 6.
 
-The emulator loads it through the same UCODE/MAPIDX/MAPDATA path software uses (a test checks that a file loaded
-by `--ooap-ucode` and one loaded through the registers give identical state).
+- **`uasm.py`** has symbolic fields, labels and macros (align, normalize, round); BANK handling; a check that a COND
+  test of a flag never reads a flag written in the same microword (the pipeline delay); the scratch-register split
+  check; and a listing that maps each microaddress back to its source line. It writes a `.MC` file: bank 0 for the
+  firmware image, or bank 1 for an overlay.
+- **`crom.py`** makes the constant ROM: the CORDIC atan and atanh tables and gains, π, ln 2, the divide and
+  square-root seeds, and the powers of ten.
 
-## 10. Debugger and tracing
+**The `.MC` file** is contract (b)'s, [contracts/firmware.md](../contracts/firmware.md#the-mc-file): a header, the
+control store words, the mapping RAM's entries, the constant ROM (bank 0 only) and a CRC-32. Bank 0's goes inside
+the protocol's `OOFW` firmware image; bank 1's goes by UCLOAD as it is.
 
-- Debugger commands at `debug>`: `ap` (STATUS, ERRCODE, UPC, HEAD/TAIL, the engine in use), `apr` (R0–R15
-  unpacked and as decimal, Q, flags), `apm ADDR [N]` / `apm ADDR BYTE...` (peek and poke vector memory), `apu ADDR
-  [N]` (disassemble microwords with the listing's labels if loaded), `aps [N]` (step N microcycles with the CPU held).
-- `--ooap-trace FILE`: one line per microcycle (microaddress, microword hex, D, F for each slice group, flags). This
-  is the format the FPGA RTL's Verilator testbench will diff against, so keep it stable and documented in
-  `emulator/docs/`.
+**Loading:** a card fills its control store, mapping RAM and constant ROM from the firmware image marked to boot,
+at power-on and FWRESTART, and takes an overlay by UCLOAD. There is no other way in: the OO-1's UCODE, UADDR,
+MAPIDX and MAPDATA registers are gone. A model may take an image from a file too, but the state it gives must be
+what the same image gives through the protocol.
 
-## 11. Tests (`emulator/test/host/`)
+## 10. Debug and the trace
 
-| Suite | Checks |
+Every build gives the host the same debug view through the card's own registers: UPC, UBRK, CONTROL's STEP and RUN,
+STATUS's HALTED, and a debug routine in bank 0 that copies R0-R15, Q and the flags into a handle the host names.
+
+**The microword trace** is one line a microcycle: the microaddress, the microword, the D bus, each slice group's F,
+and the flags. The model, the RTL's testbenches and a hardware build's on-chip logic analyzer all write it, so any
+two traces diff. Its format is this repository's `docs/trace.md`, written at AP6.
+
+How a build shows its state (ooe-6502's debugger commands, the FPGA's analyzer over JTAG or a UART, the discrete
+card's headers and LEDs) is the build's own.
+
+## 11. Tests
+
+Every build is held to the same things; each repository names its suites ([the plan, section
+6](plan.md#6-the-milestones-by-repository)):
+
+| What | Checked against |
 | --- | --- |
-| `test_ooap_regs` | ID `$51` and "OAP", reserved bytes `$FF`, CONTROL bits, BUSY set in the CMD's own cycle, ERRCODE, IRQ through IRQL bit 5 and its acknowledge, reset keeping vector memory |
-| `test_ooap_vmem` | VDATA stepping, the two VDATA addresses, packed 4-byte elements, peek without side effects, and vector memory by address: through a window (WINnH `$0E`, BLOCK 16–31 for `$E40000`), the RO bit dropping writes, DMA memory to memory in and out of it (bytes and WIDE), the aperture at `$E00000` and the cartridge unaffected, and the range floating `$FF` with no `ooap` line |
-| `test_ooap_scalar` | Every scalar command against the golden vectors, both rounding modes, every error flag |
-| `test_ooap_gwbasic` | MBF32 and MBF64 loads and stores, and FADD, FSUB, FMUL, FDIV in single precision, against the OO-1 GW-BASIC's own routines run on the emulated 6502 (as `oodos/gwbasic/test/run6502.cpp` does): bit for bit |
-| `test_ooap_fixed` | FXMUL/FXDIV/FXRECIP against the C definitions in section 5 (millions of random cases are cheap) |
-| `test_ooap_jobs` | The ring, strides, packed mode, accumulate, stop flag, bad descriptors, FAIL_TAG, SYNC, each opcode against a C++ loop over the scalar reference |
-| `test_ooap_dma` | HOSTIN/HOSTOUT through the real `DmaController` on a channel whose CARD names module 5 (and on another channel, to show the channel is the software's choice), all three transfer modes, byte and WIDE grants (odd head and tail bytes as byte grants), TC, no grant with no channel armed for module 5, and a grant stretched by the card's `wait=` |
-| `test_ooap_2901` | Every source × function × destination combination of the slice model, carries and shifts, against hand-worked results |
-| `test_ooap_2910` | All sixteen sequencer instructions, pass and fail, stack full and empty, the counter, BANK |
-| `test_ooap_ucode` | The `check` engine over the vector suites: microcode and HLE identical in results, flags and microcycle counts |
-| `test_ooap_timing` | BUSY duration in CPU cycles at native and Apple II clocks; determinism (two runs, identical traces) |
+| The identity: the ID byte, DP_CLASS, DP_DEVICE, DP_MEMSIZE, DP_FEATURES, DP_FWVER the vendored host contract's version | contract (a) |
+| The registers: reserved offsets read `$FF`, CONTROL `$02` after each reset, BUSY in the CMD's own cycle, ERRCODE, the interrupt through DP_ISR's OWN and its acknowledge, a reset keeping vector memory | contract (a), section 4 |
+| Every scalar command, both rounding modes, with and without SINGLE, every error bit | contract (c)'s vectors |
+| MBF32 and MBF64 loads and stores, FADD, FSUB, FMUL and FDIV under SINGLE, FIX and INT, STR$ and VAL | contract (d)'s data, bit for bit and byte for byte |
+| FXMUL, FXDIV and FXRECIP | section 5's C definitions; millions of random cases are cheap |
+| JOB: the checks and their errors, strides, PACKED and its half bit, ACC, COMPLEX, the mode taken at the start, exceptions and the REPLY, each operation against a loop over the scalar reference in element order | contract (c)'s job vectors (vectors 0.2 on); section 7 |
+| MEM_WRITE and MEM_READ on the real DMA controller, byte and WIDE, on a channel whose CARD names module 5 | the protocol |
+| UCLOAD: bank 1 taken, banks 0, 2 and 3 refused, a bad image refused whole | contract (b), section 7 |
+| The slices and the sequencer: every source, function and destination; all sixteen sequencer instructions, pass and fail, the stack full and empty, the counter, BANK | hand-worked cases written from section 8 |
+| The microcode against the HLE (the `check` engine), then the RTL against the microcode engine | results and flags bit for bit; the counts to their bound, then exactly |
+| Timing: BUSY's length in card microcycles; two runs give identical traces | section 3 |
 
-Register each suite in `test/host/CMakeLists.txt` the way the existing ones are, and with the labels the others
-use. Suites that need generated vectors exit 77 (skipped) when they're absent, like the fixture suites.
+A suite that needs the large vector sets and lacks them skips (exit 77).
 
 ## 12. Milestones
 
-1. **Card shell:** registers, vector memory through VDATA and by address (`ooapmem` at `E40000-E7FFFF`), IRQ,
-   machine wiring, `test_ooap_regs` and `test_ooap_vmem`.
-2. **HLE arithmetic:** formats, scalar commands, fixed point, golden vectors; `test_ooap_scalar`, `test_ooap_fixed`.
-3. **HLE jobs and DMA:** the ring, all job opcodes up to `$7F`, DMA by module ID with WIDE, on the emulator's
-   controller; `test_ooap_jobs`, `test_ooap_dma`. The tests arm the controller directly. The transfer framework's
-   endpoint (`EP_OOAP`, channel 4, [hw/oodos.md](https://github.com/jeffersonjhunt/oodos/blob/v1.0/hw/oodos.md#the-transfer-framework)) comes with the OO-AP's software
-   after OODOS 1.0. If DMA revision 3 lands first, `test_ooap_dma` is written to its map; if it lands after, its
-   unit M2 moves the suite to the new map. Software could start against the card here; by the owner's schedule it
-   comes after OODOS 1.0.
-4. **Microcode engine:** slices, sequencer, units, the microword header from `microword.py`, `.MC` loading, trace,
-   debugger; `test_ooap_2901`, `test_ooap_2910`.
-5. **Bank 0 microcode,** in the design document's control-store map order (kernel, primitives, scalar float, fixed
-   point, transcendentals, vector loops, FFT and text, debug). Switch each routine from HLE to microcode as it
-   passes `check`. When all pass, make `microcode` the default engine.
-6. **First overlay: `WOLF.MC`**, `RAYCAST` and `SPRITEPROJ` as the design document's game section describes. Write
-   the HLE version first from the Wolfenstein 3D source's own algorithm (`WL_DR_A.ASM`'s ray cast, `CalcHeight`,
-   `FixedByFrac`), then the microcode. Ask the owner before starting this milestone.
+The OO-1's milestones are gone. The OO-AP's are [the plan's section 6](plan.md#6-the-milestones-by-repository): AP
+in this repository, APE in ooe-6502, APO in oo-2, APD in oodos, and oocc's stage CF.
 
-At each milestone: everything builds in the `dev` (with sanitizers), `release` and `web` presets, all suites pass,
-and the owner gets a short report of what changed and what's still open.
+## 13. Decisions
 
-## 13. Decisions to bring to the owner, not make alone
+**Decided (the owner, 2026-12-06, the plan's questions 1-17 as recommended):** CONTROL `$02` after a reset, so MBF
+rounding by default; no doubles in v1; the microcode the timing reference; the microword frozen when AP8's kernel
+runs; UCLOAD bank 1 only; a scalar command served between a job's elements, with R8-R11 and R12-R15 split; the
+model's default engine chosen on a measurement; exceptions reported in a job's REPLY, the job run to its end; a
+job's rounding CONTROL's at its start; CORDIC within 1 ulp; offsets' bit 15 the packed half and strides counted in
+elements; the front end on the FPGA's logic or a soft core, a microcontroller on the discrete control board; the
+LFE5U-25F on the iCESugar-Pro to prototype and the LFE5U-45F in caBGA-256 with external vector SRAM for the card;
+MIT for everything here; `usim.py`; DP_FWVER's major.minor the host contract's version; these documents moved with
+their history. The OO-1's decisions (module 5, the ID byte `$51`, DMA by module ID, channel 4 under OODOS) stand on
+the OO-2 as oo-2's `hw/design.md` has them.
 
-- The ID byte `$51` with "OAP" (the registers at `$C280`, module 5's block, are decided).
-- *Decided (the owner, 2026-11-27), not to reopen:* module ID 5 as a normal card; DMA by module ID, on channel 4
-  under OODOS, with WIDE on VDATA; vector memory at `$E40000`–`$E7FFFF` (the `ooapmem` line); wait states by
-  /WAIT, not WAIT0–WAIT3; no option ROM on the bus (`AP.MC` from `A:`); the FPGA card in a slot if one is free, the
-  discrete build on the expansion bus with its own supply; the software after 1.0.
-- The default rounding mode.
-- Whether the card does GW-BASIC doubles in full (16 mantissa slices, or multi-pass microcode).
-- Any change to the microword layout after milestone 5 starts.
-- Anything that touches OODOS, the BIOS or OOLIB interfaces.
+**Still the owner's, not to be made alone:**
+
+- any change to the microword after AP8's kernel runs;
+- any change that would break a consumer of a contract, from `ooap-1.0`;
+- releases, firmware images to S3 and large vector sets to S3;
+- starting the game overlays (AP10);
+- the PROPOSED items in this spec and the contracts, until the owner answers them.
+
+## Change log
+
+- **2026-12-06, AP2:** moved from oo-2 (`hw/expansion/ooap-emulator-spec.md`, with its history) and rewritten for
+  the OO-2. The tables of the host interface moved to contract (a); the emulator's notes (its files, machine-file
+  options, debugger commands, suites' names) left for ooe-6502; the OO-1's bus, memory range, job ring, VDATA, UCODE
+  port, HOSTIN and HOSTOUT, Apple II clock and milestones dropped. Corrections: JOB's packed half and strides, its
+  REPLY's +2-3, its mode taken at its start; UCLOAD bank 1 only; CONTROL `$02` after a reset; SELFTEST's class bits
+  (PROPOSED); SEQ the Am2910's sixteen instructions.
