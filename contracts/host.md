@@ -162,12 +162,13 @@ more saturates with OVF.
   - FMUL keeps only the product's top 32 bits;
   - FADD and FSUB lose the sticky bit on a carry out and take the extension byte whole when they subtract;
   - FADD returns the larger operand unrounded when the exponents are 25 or more apart;
-  - an overflow after GW-BASIC has cleared the other exponent is +max whatever the sign.
+  - FADD's and FSUB's overflows are +max whatever the sign, as GW-BASIC's DOINF gives them.
 
   About 5% of random results differ from the correctly rounded ones. Everything else in MBF mode is rounded once
   from the true value: FSQRT a half to even, and a conversion (a load, or a store to MBF32 or IEEE32) a half away
   from zero, as GW-BASIC's CSNG (`$CSD`). An underflow gives GW-BASIC's 0, and the card sets UNF, where GW-BASIC
-  says nothing. Without SINGLE the same steps run with a 32-bit mantissa.
+  says nothing. Without SINGLE the same steps run with a 32-bit mantissa. Where real GW-BASIC 3.22 differs from the
+  routines, measured 3.22 wins ([docs/ref.md](../docs/ref.md#checked-against-real-gw-basic-322-2026-12-06)).
 - **Nearest-even** (ROUND 1) **is the correctly rounded mode:** every result is the true value rounded once, a half
   to even, on guard, round and sticky.
 - **SINGLE** (CONTROL bit 7): every result is rounded once, to 24 bits. Rounding to 32 bits and then again on an

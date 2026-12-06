@@ -111,12 +111,16 @@ lines.
   - This is the correct rounding, except where its exponent tests decide a zero before rounding.
 - **CSNG** (`$CSD`, math2.s 41-58) sets `$40` in the extension byte, so a half rounds away from zero. That is the
   conversion rule above, which gives the same bits.
-- **Overflow's sign** (newly found while writing `ref.gw`):
-  - `DOINF` (math1.s 81-88) signs the infinity by the FAC only while BH, the other operand's exponent, isn't 0.
-  - FADD clears BH (965), and so does `$AEXPS` (897).
-  - So these overflows give **+max whatever the sign**: FADD's and FSUB's, FMUL's after `$AEXPS`, and SDIV's
-    rounding carry (1174-1182, which runs through BH and leaves it 0).
-  - FMUL's overflow inside `$AEXPS`, and FDIV's exponent overflows, are signed.
+- **Overflow's sign:**
+  - `DOINF` (math1.s 81-88) signs the infinity by the FAC only while BH isn't 0.
+  - FADD clears BH (965), so FADD's and FSUB's overflows give **+max whatever the sign**. Real 3.22 does the same
+    (below).
+  - SDIV's rounding carry runs through BH and leaves it 0 (1174-1182), so it gives +max too.
+  - FMUL's overflows are all signed, and so are FDIV's exponent overflows.
+    - Inside `$AEXPS` BH holds an exponent.
+    - After `$AEXPS`, in the 8086's code, BH holds the product's top byte.
+    - oodos's translation leaves BH 0 there instead, and gives +max. Real 3.22 gives the signed answer (below), and
+      `ref.gw` follows 3.22.
 - **Underflow:** GW-BASIC goes to `ZERO` with no message: `$AEXPS` 878-887, `$NORMS` 346-366, SDIV 1087 and 1164.
   `ref.gw` gives the same 0 and sets UNF.
 - **Without SINGLE** the register has 32 bits, and `ref.gw` runs the same steps with a 32-bit mantissa:
@@ -125,6 +129,47 @@ lines.
   - a 40-bit quotient and a 40-bit kept product.
 
   GW-BASIC has no 32-bit single, so no data checks this path.
+
+## Checked against real GW-BASIC 3.22 (2026-12-06)
+
+- **Method:** 21 programs were run under DOSBox, on the owner's MS-DOS 3.30 / GW-BASIC 3.22 disk image ("GW-BASIC
+  3.22 Release 1.1"). They covered 10,000 random MBF32 pairs, the four quirk pairs, and 22 special cases of
+  overflow, underflow and divide by zero. Each result was read back as `MKS$`'s bytes, and the screen's messages
+  were kept. Values were compared as values: an exponent of 0 is 0.
+- **The ruling** (the owner, 2026-12-06): where they differ, measured 3.22 behaviour wins. The difference is
+  recorded, and the model is adjusted to match.
+
+| Cases | Run | Agree with `ref.gw` (before) | Agree with `ref.gw` (now) |
+|---|---:|---:|---:|
+| FADD, random (full range, 2^±30, near exponents) | 3,000 | 3,000 | 3,000 |
+| FSUB, random (the same three sets) | 3,000 | 3,000 | 3,000 |
+| FMUL, random (full range, 2^±30) | 2,000 | 2,000 | 2,000 |
+| FDIV, random (full range, 2^±30) | 2,000 | 2,000 | 2,000 |
+| The four quirk pairs | 4 | 4 | 4 |
+| Special cases: overflow (FADD's and FSUB's +max included), underflow, divide by 0 | 22 | 21 | 22 |
+
+Nearest-even, rounding once, agreed with 3.22 on only 9,709 of the 10,000 random cases. The flags matched the screen
+throughout: "Overflow" and "Division by zero" where the model sets OVF and DZ, and nothing where it sets UNF alone.
+
+**The one difference.**
+
+- **The case:** FMUL of `0000c0ff` × `00004081` (−1.5·2^126 × 1.5). It overflows only after `$AEXPS`, when the
+  product is normalised.
+  - Real 3.22 gives `ffffffff`, −max, with "Overflow".
+  - `ref.gw` gave `ffff7fff`, +max, following oodos's translation.
+- **The cause:** a slip in the translation, not 3.22 departing from the 1983 source.
+  - The 8086 code forms the product in BX:CX. So at `$FMULS`'s normalising overflow, and at a rounding overflow in
+    `$ROUNS`, BH holds the product's top byte. That byte isn't 0, and DOINF keeps the sign.
+  - The 6502 translation forms the product in T2:T1:T0 (math2.s 205-248). It leaves BH as `$AEXPS` cleared it
+    (math1.s 897), so DOINF gives +max.
+  - oodos's port prints `FF FF 7F FF` with "Overflow" for this case: it differs from real 3.22, and that is left
+    for the owner.
+- **The resolution:** `ref.gw` now signs both of FMUL's overflows after `$AEXPS`, citing 3.22. It agrees with all
+  26 special cases and all 10,000 random cases. A test pins −1.5·2^126 × 1.5 = −max with OVF, and the vectors were
+  regenerated.
+
+**PC-BASIC** (2.0.7) differed from 3.22 in 29 cases: 26 random ones, the quirk FADD that loses its sticky bit on a
+carry, and two negative FADD and FSUB overflows. These are PC-BASIC's errors, not GW-BASIC's behaviour.
 
 **The cross-check.** oodos's `oodos/gwbasic/test/mbf.py` models the same routines in Python. It was written for
 oodos's check of its 6502 translation, from the 8086 source, and it carries Microsoft's copyright line under the MIT
@@ -141,6 +186,10 @@ exponent was within 26 of a's in three quarters of them.
 | FMUL | 0 / 0 | 0 / 0 | 6,262 / 6,204 |
 | FDIV | 0 / 0 | 0 / 0 | 6,147 / 6,200 |
 | CSNG (MBF64 to MBF32) | 0 / 0 | | |
+
+That run came before the 3.22 adjustment. On seed 1 again afterwards, it agreed except for 30 FMULs, every one a
+negative overflow after `$AEXPS`. There `ref.gw` now gives −max, as 3.22 does, and `mbf.py` gives +max, as the
+translation does.
 
 Values are compared as values. GW-BASIC leaves junk mantissa bytes behind an exponent of 0, and the card writes
 zeros. Before `ref.gw`, a model that rounded once differed in 4.6% of FADDs, 4.5% of FSUBs and 6.5% of FMULs.

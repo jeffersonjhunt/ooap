@@ -87,7 +87,7 @@ by its format and the result stored by the record's result format.
 - **AP3's small set:** two sets, `edge` (chosen cases, seed 0) and `basic` (seeded random). FADD,
   FSUB, FMUL, FDIV, FCMP, FSQRT, FINT and FTRUNC each have a file per mode for MBF32, IEEE32 and MBF40. FLD has a
   file per mode for each of the eight formats, each operand stored in all eight. FXMUL, FXDIV and FXRECIP have one
-  file each, in mode `mbf`, which they ignore. That is 262 files and 1.77 MB, so the cap rises to 4 MB at AP5, for
+  file each, in mode `mbf`, which they ignore. That is 262 files and 1.78 MB, so the cap rises to 4 MB at AP5, for
   the transcendentals (the owner, 2026-12-06). MBF mode's FADD, FSUB, FMUL and FDIV records are GW-BASIC's steps
   (`ref.gw`), exact like the rest.
 - **The self-check:** `tools/vecgen.py --check vectors` makes the set again with the commit its files name, and

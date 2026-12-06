@@ -60,6 +60,10 @@ differs:
   with no error, so its record's ERRCODE is 0, while the card, and the vectors, set UNF. A build or `ref` compared
   with these data must give the same value, and may set UNF where the record has none. Every other bit of ERRCODE
   must match.
+- **Real GW-BASIC 3.22 is the final word** (the owner, 2026-12-06). Where data from oodos's port and a
+  measurement of real 3.22 differ, 3.22 wins. One case is known: FMUL's negative overflow after `$AEXPS`, where the
+  port gives +max and 3.22 gives −max
+  ([docs/ref.md, "Checked against real GW-BASIC 3.22"](../docs/ref.md#checked-against-real-gw-basic-322-2026-12-06)).
 - **Names:** `gwbasic/<operation>-<format>.gwb`, as the vectors' names; `gwbasic/README.md` lists them with their
   sums and the oodos commit.
 
