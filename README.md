@@ -1,0 +1,33 @@
+OO-AP, the One Off Array Processor
+==================================
+
+The OO-AP is the OO-2's math card: a microcoded floating-point array processor in the style of a 1970s attached
+processor. It has bit-slice ALUs (Am2901-style), an Am2910-style sequencer and a 72-bit horizontal microword. Programs
+use it two ways:
+
+- **scalar commands,** like an FPU;
+- **vector jobs,** for FFTs, matrices and loops over arrays.
+
+It loads and stores GW-BASIC's MBF singles and doubles, MBF40 and IEEE binary32, and 16.16 fixed point for games. On
+the OO-2's bus it is module 5, ID `$51`, and a device-protocol card of class 4.
+
+The card is built three times, from one microcode source:
+
+1. a model in the emulator (ooe-6502);
+2. an FPGA card (Lattice ECP5);
+3. a discrete bit-slice card.
+
+This repository holds what those three builds share:
+
+- the card's design and spec;
+- the microcode;
+- the microassembler and the other tools;
+- the reference model (Python, with mpmath);
+- the test vectors;
+- later, the RTL and the boards.
+
+The emulator's model, OODOS's device group and the C compiler's floating point are in their own repositories. Each
+uses this one through versioned contracts, at a pinned release.
+
+**Status:** founding. Nothing is built yet. The plan, with its open questions for the owner, is
+[docs/plan.md](docs/plan.md).
