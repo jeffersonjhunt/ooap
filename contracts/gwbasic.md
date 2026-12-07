@@ -2,7 +2,8 @@
 
 **Version 0.1, draft (AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
 below; from `ooap-1.0` it only grows ([the plan, section 3](../docs/plan.md#3-the-contracts)). The first data come
-from oodos at APD1 and are committed here at AP4.
+from oodos at APD1 and are committed here at AP4 (2026-12-07): [`gwbasic/`](../gwbasic/README.md). AP4's
+proposals are [below](#proposed-at-ap4-for-the-owner), each marked so, for the owner.
 
 The OO-AP's MBF mode with SINGLE promises GW-BASIC's own answers, bit for bit. These data are those answers:
 GW-BASIC's results for the vectors' operands, computed by oodos 1.x's GW-BASIC (the OO-1's translation of
@@ -61,14 +62,61 @@ differs:
   with these data must give the same value, and may set UNF where the record has none. Every other bit of ERRCODE
   must match.
 - **Real GW-BASIC 3.22 is the final word** (the owner, 2026-12-06). Where data from oodos's port and a
-  measurement of real 3.22 differ, 3.22 wins. One case is known: FMUL's negative overflow after `$AEXPS`, where the
-  port gives +max and 3.22 gives −max
-  ([docs/ref.md, "Checked against real GW-BASIC 3.22"](../docs/ref.md#checked-against-real-gw-basic-322-2026-12-06)).
+  measurement of real 3.22 differ, 3.22 wins. **PROPOSED (AP4, for the owner; proposal 5 below):** no case is
+  known now. FMUL's negative overflow after `$AEXPS`, where the port gave +max and 3.22 gives −max
+  ([docs/ref.md, "Checked against real GW-BASIC 3.22"](../docs/ref.md#checked-against-real-gw-basic-322-2026-12-06)),
+  was fixed in oodos `6b7db2d`, and the port now gives −max, as 3.22 does; AP4's data hold it.
 - **Names:** `gwbasic/<operation>-<format>.gwb`, as the vectors' names; `gwbasic/README.md` lists them with their
-  sums and the oodos commit.
+  sums and the oodos commit. **PROPOSED (AP4, for the owner; proposal 4 below):** `gwbasic/<set>/<operation>-<format>.gwb`,
+  as AP4's data are named.
 
 **PROPOSED:** the whole layout above; in particular that the data reuse contract (c)'s records rather than a format
 of their own, and the error mapping.
+
+## Proposed at AP4, for the owner
+
+**PROPOSED (AP4, 2026-12-07), for the owner.** None of these is decided. AP4's test (`ref/test_gwbasic.py`) applies
+proposals 1-3 so that it can pass, and fails on any other difference; if the owner rules otherwise, the test
+changes with the ruling, never the data.
+
+**The first data.** oodos main `d4487f1` (APD1, merged), `make -C oodos/gwbasic ooap-data` against ooap's
+`ooap-0.1` tag: 16 files, 843 records, in `gwbasic/edge/` and `gwbasic/basic/`; `gwbasic/SHA256SUMS`'s own sha256 is
+`5158da5ee5d799f49ce928c415be1cee2f1c0b5153f4befa070fd9f2a0a3e437`. `ref.exact` gives the same value as GW-BASIC on
+841 records. The two others are proposals 1 and 2.
+
+1. **CSNG of the double −max (`edge/fld-mbf64.gwb` #14, A `ffffffffffffffff`): its sign is GW-BASIC's undefined
+   (stale BH).** CSNG's overflow is signed by DOINF from whatever BH holds when it's reached. That is left over from
+   the routine before, not set by CSNG: GW-BASIC gives +max when CSNG runs alone, as the runner does, and −max
+   after an FMUL. The record stays in the data, with GW-BASIC's +max and OVF. A comparison takes its magnitude and
+   its flags and not its sign. `ref` gives −max with OVF, and keeps it.
+2. **CSNG of an exponent of 0 with mantissa bits (`edge/fld-mbf64.gwb` #17, A `ffffffffffffff00`): `ref` keeps
+   "exponent 0 is 0", and GW-BASIC's answer is a known difference.** GW-BASIC rounds the mantissa bits that lie
+   behind the zero exponent, and the carry gives `00008001` (−2^-128); `ref` gives 0, as every load of an MBF zero
+   does ([docs/ref.md](../docs/ref.md), "An MBF zero is its exponent byte alone"). A comparison expects exactly
+   these two answers for this record.
+3. **INEXACT is an allowed difference in flags only, as UNF is.** The card sets INEXACT on an MBF64 load that loses
+   bits; GW-BASIC has no such flag, so its records have none. A build or `ref` may set INEXACT where the record has
+   none; the value must still match. (AP4's data: 16 CSNG records differ only in it, and 10 FSUB, FMUL and FDIV
+   records only in UNF.)
+4. **APD1's choices, adopted as this contract's wording:**
+   - **the names** are `gwbasic/<set>/<operation>-<format>.gwb`, the set the vectors' (`edge`, `basic`), since
+     `<operation>-<format>` alone names a file in each set;
+   - **FLD** keeps only the records this contract covers: from MBF32 those stored to MBF64 (CDBL), from MBF64 those
+     stored to MBF32 (CSNG). The header's record count is the count kept, so the file has fewer records than its
+     vectors file;
+   - **a zero result** is written as all-zero bytes, as the card stores 0, not with GW-BASIC's leftover mantissa
+     bytes;
+   - **the build field** (+72-103) reads `GW-BASIC for the OO-1`;
+   - **the ooap commit** whose vectors were answered goes in `gwbasic/README.md`, with the tag, since the header has
+     no field for it (the CRC-32 at +106-109 ties each file to its vectors file);
+   - **the version bytes** (+8, +9) are this contract's, 0.1.
+5. **The known case is gone:** "Real GW-BASIC 3.22 is the final word" no longer names FMUL's negative overflow after
+   `$AEXPS`, which oodos fixed in `6b7db2d` (above).
+6. **ATOF's text is 23 characters at most for now.** The runner takes an ATOF input of up to 23 characters, while
+   contract (c)'s text field allows 31. There are no FTOA or ATOF vectors at `ooap-0.1`, so nothing is lost yet; the
+   limit is to be raised to 31 in oodos when AP5 brings those vectors.
+
+The rest is as it was: FCMP and FSQRT aren't in this contract's table, and FTOA and ATOF come with AP5.
 
 ## How they are used
 
@@ -80,6 +128,12 @@ of their own, and the error mapping.
   this contract gains a set beside the OO-1's; the OO-1's isn't replaced.
 
 ## Change log
+
+- **0.1, AP4 (2026-12-07):** the first data, in `gwbasic/` (oodos `d4487f1`, against `ooap-0.1`'s vectors), and
+  `ref.exact` checked against them bit for bit (`ref/test_gwbasic.py`). PROPOSED, for the owner: the six items
+  "Proposed at AP4"; until they are decided the test applies proposals 1-3. The header and the records are
+  unchanged (proposal 4 renames the files only), and before 1.0 a contract changes freely, so the version stays
+  0.1. `contracts/VERSIONS` now lists gwbasic 0.1, which the next release carries.
 
 - **0.1, AP3 (2026-12-06):** underflow an allowed difference in flags only: the value matches, and UNF may be set
   where GW-BASIC reports nothing (the owner). The version stays 0.1.
