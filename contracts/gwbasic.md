@@ -3,7 +3,7 @@
 **Version 0.1, draft (AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
 below; from `ooap-1.0` it only grows ([the plan, section 3](../docs/plan.md#3-the-contracts)). The first data come
 from oodos at APD1 and are committed here at AP4 (2026-12-07): [`gwbasic/`](../gwbasic/README.md). AP4's
-proposals are [below](#proposed-at-ap4-for-the-owner), each marked so, for the owner.
+proposals were ruled on by the owner on 2026-12-07, all six as proposed: [below](#ruled-at-ap4-the-owner-2026-12-07).
 
 The OO-AP's MBF mode with SINGLE promises GW-BASIC's own answers, bit for bit. These data are those answers:
 GW-BASIC's results for the vectors' operands, computed by oodos 1.x's GW-BASIC (the OO-1's translation of
@@ -62,27 +62,26 @@ differs:
   with these data must give the same value, and may set UNF where the record has none. Every other bit of ERRCODE
   must match.
 - **Real GW-BASIC 3.22 is the final word** (the owner, 2026-12-06). Where data from oodos's port and a
-  measurement of real 3.22 differ, 3.22 wins. **PROPOSED (AP4, for the owner; proposal 5 below):** no case is
-  known now. FMUL's negative overflow after `$AEXPS`, where the port gave +max and 3.22 gives −max
+  measurement of real 3.22 differ, 3.22 wins. No case is known now (the owner, 2026-12-07; item 5
+  below). FMUL's negative overflow after `$AEXPS`, where the port gave +max and 3.22 gives −max
   ([docs/ref.md, "Checked against real GW-BASIC 3.22"](../docs/ref.md#checked-against-real-gw-basic-322-2026-12-06)),
   was fixed in oodos `6b7db2d`, and the port now gives −max, as 3.22 does; AP4's data hold it.
-- **Names:** `gwbasic/<operation>-<format>.gwb`, as the vectors' names; `gwbasic/README.md` lists them with their
-  sums and the oodos commit. **PROPOSED (AP4, for the owner; proposal 4 below):** `gwbasic/<set>/<operation>-<format>.gwb`,
-  as AP4's data are named.
+- **Names:** `gwbasic/<set>/<operation>-<format>.gwb`, the vectors' set and name (the owner, 2026-12-07; item 4
+  below); `gwbasic/README.md` lists them with their sums, the oodos commit and the ooap tag and commit answered.
 
 **PROPOSED:** the whole layout above; in particular that the data reuse contract (c)'s records rather than a format
 of their own, and the error mapping.
 
-## Proposed at AP4, for the owner
+## Ruled at AP4 (the owner, 2026-12-07)
 
-**PROPOSED (AP4, 2026-12-07), for the owner.** None of these is decided. AP4's test (`ref/test_gwbasic.py`) applies
-proposals 1-3 so that it can pass, and fails on any other difference; if the owner rules otherwise, the test
-changes with the ruling, never the data.
+**Decided by the owner on 2026-12-07** ("as recommended, merge AP4"): all six as AP4 proposed them. AP4's test
+(`ref/test_gwbasic.py`) applies 1-3 and fails on any other difference; a later ruling changes the test, never the
+data.
 
 **The first data.** oodos main `d4487f1` (APD1, merged), `make -C oodos/gwbasic ooap-data` against ooap's
 `ooap-0.1` tag: 16 files, 843 records, in `gwbasic/edge/` and `gwbasic/basic/`; `gwbasic/SHA256SUMS`'s own sha256 is
 `5158da5ee5d799f49ce928c415be1cee2f1c0b5153f4befa070fd9f2a0a3e437`. `ref.exact` gives the same value as GW-BASIC on
-841 records. The two others are proposals 1 and 2.
+841 records. The two others are items 1 and 2.
 
 1. **CSNG of the double −max (`edge/fld-mbf64.gwb` #14, A `ffffffffffffffff`): its sign is GW-BASIC's undefined
    (stale BH).** CSNG's overflow is signed by DOINF from whatever BH holds when it's reached. That is left over from
@@ -130,9 +129,9 @@ The rest is as it was: FCMP and FSQRT aren't in this contract's table, and FTOA 
 ## Change log
 
 - **0.1, AP4 (2026-12-07):** the first data, in `gwbasic/` (oodos `d4487f1`, against `ooap-0.1`'s vectors), and
-  `ref.exact` checked against them bit for bit (`ref/test_gwbasic.py`). PROPOSED, for the owner: the six items
-  "Proposed at AP4"; until they are decided the test applies proposals 1-3. The header and the records are
-  unchanged (proposal 4 renames the files only), and before 1.0 a contract changes freely, so the version stays
+  `ref.exact` checked against them bit for bit (`ref/test_gwbasic.py`). The six items "Ruled at AP4",
+  decided by the owner on 2026-12-07 as proposed; the test applies 1-3. The header and the records are
+  unchanged (item 4 renames the files only), and before 1.0 a contract changes freely, so the version stays
   0.1. `contracts/VERSIONS` now lists gwbasic 0.1, which the next release carries.
 
 - **0.1, AP3 (2026-12-06):** underflow an allowed difference in flags only: the value matches, and UNF may be set

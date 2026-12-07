@@ -121,6 +121,7 @@ lines.
     - After `$AEXPS`, in the 8086's code, BH holds the product's top byte.
     - oodos's translation leaves BH 0 there instead, and gives +max. Real 3.22 gives the signed answer (below), and
       `ref.gw` follows 3.22.
+    - (Since fixed: oodos `6b7db2d` signs it as 3.22 does, and AP4's data hold −max; contract (d), 2026-12-07.)
 - **Underflow:** GW-BASIC goes to `ZERO` with no message: `$AEXPS` 878-887, `$NORMS` 346-366, SDIV 1087 and 1164.
   `ref.gw` gives the same 0 and sets UNF.
 - **Without SINGLE** the register has 32 bits, and `ref.gw` runs the same steps with a 32-bit mantissa:
