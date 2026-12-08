@@ -4,4 +4,4 @@ vectors   0.1
 gwbasic   0.1
 # the contracts' versions in this release, major.minor (docs/plan.md, section 3); each contract's change log is in
 # its document. "-" is a contract drafted but not yet in a release: firmware's comes with AP6. gwbasic's came with
-# AP4 (its first data, untagged), so the next release (ooap-0.2) is the first to carry it; ooap-0.1 lists it as "-".
+# AP4 (its first data): ooap-0.2 is the first release to carry it; ooap-0.1 lists it as "-".
