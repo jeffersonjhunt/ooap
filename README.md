@@ -33,8 +33,8 @@ uses this one through versioned contracts, at a pinned release.
 spec are [docs/design.md](docs/design.md) and [docs/spec.md](docs/spec.md), moved from oo-2 with their history; the
 four contracts are drafts at 0.1 in [contracts/](contracts/VERSIONS). AP3 added the reference model's basic
 operations (`ref/`, its rules in [docs/ref.md](docs/ref.md)), the first test vectors (`vectors/`), and the tools a
-consumer pins and vendors by (`tools/check_pin.py`, `tools/make_vendor.py`); release `ooap-0.1` is prepared in
-[docs/releases/0.1.md](docs/releases/0.1.md).
+consumer pins and vendors by (`tools/check_pin.py`, `tools/make_vendor.py`); the release is `ooap-0.2`,
+[docs/releases/0.2.md](docs/releases/0.2.md).
 
 **Setting up and checking** (mpmath, the tools' one dependency, goes in an uncommitted virtualenv):
 
