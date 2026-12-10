@@ -69,7 +69,7 @@ Only the machine's side:
 Its other `OOAP_` equates (registers, bits, JOB's fields, errors and features) are contract (a)'s. They come from
 this repository's `ooap.inc`, vendored at a pin (section 4).
 
-**oo-2 isn't edited by this plan.** Its changes are its own milestones (section 6), made by its agent on the owner's
+**oo-2 isn't edited by this plan.** Its changes are its own milestones (section 6), made on the owner's
 word: `hw/expansion/ooap-*.md` replaced by a pointer here, and "The OO-AP" cut to the machine's side.
 
 ### The other repositories
