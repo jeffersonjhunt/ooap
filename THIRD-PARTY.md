@@ -1,7 +1,7 @@
 # Third-party material
 
 Everything not listed here is the project's own, under [LICENSE](LICENSE) (MIT). The OOE logo is not third party
-but is all rights reserved ([LOGO-NOTICE.md](LOGO-NOTICE.md)).
+but is all rights reserved ([TRADEMARKS.md](TRADEMARKS.md)).
 
 | What | From | Licence | Folder |
 |---|---|---|---|
