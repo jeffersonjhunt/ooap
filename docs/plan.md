@@ -78,7 +78,7 @@ word: `hw/expansion/ooap-*.md` replaced by a pointer here, and "The OO-AP" cut t
 |---|---|
 | **ooe-6502** | The model, `ooap`, on the device protocol's base. The base's two additions. The suites, the debugger's commands, and later a Verilated RTL as an engine. |
 | **oodos** | The GW-BASIC reference data, from its 1.x GW-BASIC (contract d). Later, device group `$15`, as an addition after 2.0's freeze. Later still, GW-BASIC's floats on the card, when GW-BASIC is ported to 2.x: on the card when one is present and enabled, on the CPU when not (the owner's answer 9). |
-| **oocc** | Stage CF, by its own agent: the card's path in the C library, and the vectors as tests of its software float. |
+| **oocc** | Stage CF: the card's path in the C library, and the vectors as tests of its software float. |
 | **oo-2** | The machine's side (above), the kit with the `ooap` line, and the diagnostics' class tests. |
 
 ## 3. The contracts
@@ -313,7 +313,7 @@ oodos's S*:
 
 ### In oocc
 
-**CF** is its own agent's stage. It pins ooap for `ooap.h` and the vectors. A program chooses the card or software
+**CF** is oocc's stage. It pins ooap for `ooap.h` and the vectors. A program chooses the card or software
 float when it is built; built for the card, it reports "OO-AP required" and exits when no card is present and
 enabled (the owner's answer 9). Its card path can start after APE1 for
 `+ - * /` and after APE2 for `math.h`. Its software float is tested against the same vectors, in IEEE format 1 with
@@ -596,7 +596,7 @@ These are additions after this plan, not built by it:
 
 - OODOS group `$15` (APD2's own plan);
 - GW-BASIC's floats on the card, with GW-BASIC's 2.x port;
-- oocc CF's card path (its own agent);
+- oocc CF's card path;
 - OO-Amp's FFT on the card;
 - `DOOM.MC` and the video card's draw commands;
 - doubles in full (question 2, (b) or (c));
