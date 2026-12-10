@@ -40,3 +40,10 @@ consumer pins and vendors by (`tools/check_pin.py`, `tools/make_vendor.py`); the
 
     python3 -m venv .venv && .venv/bin/pip install --require-hashes -r tools/requirements.txt
     tools/check.sh
+
+Licence and trademarks
+----------------------
+
+MIT ([LICENSE](LICENSE)); [THIRD-PARTY.md](THIRD-PARTY.md) lists what was taken from others. The One Off names and
+logos (OO-AP and the rest) are trademarks of One Off Endeavors, LLC, not under the licence:
+[TRADEMARKS.md](TRADEMARKS.md).
