@@ -1,7 +1,7 @@
 # Contract (a): the host interface
 
 **Version 0.1, draft (AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
-below; from `ooap-1.0` it only grows ([the plan, section 3](../docs/plan.md#3-the-contracts)).
+below; from `ooap-1.0` it only grows ([the plan, section 3](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#3-the-contracts)).
 
 This is what a host may rely on when it drives the OO-AP: the card's own registers at `+$00-$7F` and their bits;
 the scalar commands; the formats and the rounding; the class's commands JOB and UCLOAD, their arguments and
@@ -363,7 +363,7 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
   defines `OOAP` (oo-2's `backplane.inc` does, as `$F85000`; a C program defines it as the block's address in its own
   terms) before it uses one.
 - **The machine's names** (`OOAP_ID`, `OOAP_ID_V1` and `OOAP_DEVICE`, with `OOAP` and `NB_IRQ_OOAP`) are oo-2's
-  ([the plan, section 2](../docs/plan.md#what-oo-2-keeps)). `ooap.inc` names the first three in a comment only, so
+  ([the plan, section 2](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#what-oo-2-keeps)). `ooap.inc` names the first three in a comment only, so
   `backplane.inc` and `ooap.inc` never define one twice; `ooap.h` defines them only where they aren't defined.
 - **PROPOSED:** the headers are made, not committed: `make_vendor.py` (AP3) writes them into a consumer's vendored
   folder with the release's commit, since a committed file can't name the commit it is in.

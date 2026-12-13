@@ -2,9 +2,9 @@
 
 **Status: draft, AP2 (2026-12-06).** The OO-AP's design: why the card is what it is. It was oo-2's
 `hw/expansion/ooap-design.md`, first written for the OO-1 (2026-11-12), brought here with its history ([the
-plan, section 2](plan.md#2-what-ooap-owns-and-what-stays-elsewhere)) and rewritten for the OO-2: the OO-1's bus,
+plan, section 2](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#2-what-ooap-owns-and-what-stays-elsewhere)) and rewritten for the OO-2: the OO-1's bus,
 its job ring and its host software are gone, and the corrections of [the plan's section
-6](plan.md#the-corrections-ap2-makes) are made.
+6](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#the-corrections-ap2-makes) are made.
 
 - **The spec** is [spec.md](spec.md): how the card behaves, for every build. Where this document and the spec
   disagree, the spec is the more precise, and this document is brought to match it.
@@ -361,7 +361,7 @@ The bus's own signals and timing are oo-2's (`hw/design.md`, "Module decode", "D
 
 ## Host software
 
-All of it is other repositories', each pinned to a release of this one ([the plan, section 4](plan.md#4-version-tracking-and-pins)):
+All of it is other repositories', each pinned to a release of this one ([the plan, section 4](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#4-version-tracking-and-pins)):
 
 - **OODOS 2.x's device group `$15`** (oodos, APD2, its own plan first): open and close, the scalar calls, JOB,
   MEM_ transfers on channel 4 and UCLOAD, under D10's rules for device groups. Programs reach the card through it,
@@ -444,7 +444,7 @@ Both engines use integer 16.16 fixed-point math with no floating point at all, s
 
 The card is built three times (emulator, FPGA, discrete) from one microcode binary. Each build has to pass the
 previous build's tests before the next starts. Phases are in order, not to a schedule; the milestones are [the
-plan's section 6](plan.md#6-the-milestones-by-repository).
+plan's section 6](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#6-the-milestones-by-repository).
 
 ```
 Each build must match the previous one before the next begins
@@ -487,7 +487,7 @@ microcycle, every later hardware bug is a wiring or timing bug, not a design bug
    3. Memory board last. Run the vector jobs and benchmarks.
 
 The FPGA's parts, its memory budget and its simulation and debug tools are [the plan's section
-7](plan.md#7-the-fpga).
+7](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#7-the-fpga).
 
 ## Verification and debug
 
@@ -499,7 +499,7 @@ card must all match it bit for bit, and from the RTL on must report the same mic
 - **The reference model** (`ref/`, Python with mpmath, the owner's decision 3): `ref.exact` gives each operation's
   true value at high precision, rounded by the card's rules; `ref.card` gives the card's own algorithms (CORDIC on
   the constant ROM's tables, FTOA and ATOF) in integers, bit for bit. It is independent of the microcode and of every
-  C++ model, so it checks the algorithms, not just the hardware ([the plan, section 5](plan.md#5-the-reference-model-the-microcode-and-the-tools)).
+  C++ model, so it checks the algorithms, not just the hardware ([the plan, section 5](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#5-the-reference-model-the-microcode-and-the-tools)).
 - **Test vectors** (contract (c), [contracts/vectors.md](../contracts/vectors.md)): random operands plus the edge cases: zero, ±max, smallest exponent, overflow, underflow, total cancellation, alignment of 40 or more bits, round-to-even ties, and every int boundary.
 - **Cross-check against GW-BASIC** (contract (d), [contracts/gwbasic.md](../contracts/gwbasic.md)): GW-BASIC's own results for the vectors' operands, made by oodos 1.x's GW-BASIC test runner. MBF mode with single precision on must match them bit for bit.
 - **Vector jobs:** bit-exact against the reference model in the card's element order. NumPy is a sanity check only.

@@ -2,9 +2,9 @@
 
 **Status: draft, AP2 (2026-12-06).** This is the OO-AP's spec for every build: the model in ooe-6502, the FPGA card
 and the discrete card. It was oo-2's `hw/expansion/ooap-emulator-spec.md`, brought here with its history
-([the plan, section 2](plan.md#2-what-ooap-owns-and-what-stays-elsewhere)) and rewritten for the OO-2: the OO-1's
+([the plan, section 2](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#2-what-ooap-owns-and-what-stays-elsewhere)) and rewritten for the OO-2: the OO-1's
 bus, its emulator's files and its OODOS 1.0 rules are gone, and the corrections of
-[the plan's section 6](plan.md#the-corrections-ap2-makes) are made.
+[the plan's section 6](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#the-corrections-ap2-makes) are made.
 
 - **The design** (why the card is what it is) is [design.md](design.md). Where this spec and the design disagree,
   this spec is the more precise and the design is brought to match it; where it isn't clear which is right, ask the
@@ -17,7 +17,7 @@ bus, its emulator's files and its OODOS 1.0 rules are gone, and the corrections 
   ([contracts/vectors.md](../contracts/vectors.md)) and GW-BASIC's reference data
   ([contracts/gwbasic.md](../contracts/gwbasic.md)). Their versions are in
   [contracts/VERSIONS](../contracts/VERSIONS).
-- **What each repository builds, and when,** is [the plan's section 6](plan.md#6-the-milestones-by-repository).
+- **What each repository builds, and when,** is [the plan's section 6](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#6-the-milestones-by-repository).
 - **The machine's side** stays in oo-2: module 5, the ID byte `$51`, DP_CLASS 4 and DP_DEVICE `$0051` in its
   `hw/design.md` ("The OO-AP", "The device protocol"), the machine file's `ooap` line, the ROM's card list and its
   diagnostics stage 11. This spec cites oo-2 by file and section, as of oo-2 main `b5e8f56`.
@@ -33,7 +33,7 @@ the RTL on, cycle for cycle ([design.md, "Implementation path"](design.md#implem
 
 Read, before building any part of it:
 
-- [the plan](plan.md): the owner's decisions, the contracts, the pins and the milestones;
+- [the plan](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md): the owner's decisions, the contracts, the pins and the milestones;
 - [design.md](design.md): the datapath, the microcode, the job operations and the game work;
 - [contracts/host.md](../contracts/host.md): the host interface;
 - oo-2's `hw/design.md`, "The device protocol": the registers at `+$080-$0BF`, the command and event rings, the
@@ -132,7 +132,7 @@ block can't be reached until the machine leaves it.
 - **The protocol's transfers** take bus time only; how fast the card's front end fills vector memory from DP_DATA is
   a build's, and none may slow a grant beyond /WAIT.
 - **In ooe-6502** the card is a rational clock domain on the machine's master tick, so 25 MHz and 6 MHz stay exact,
-  native and in WASM alike ([the plan, section 8](plan.md#8-timing)). The model's own timing notes are ooe-6502's.
+  native and in WASM alike ([the plan, section 8](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#8-timing)). The model's own timing notes are ooe-6502's.
 
 ## 4. The card's own registers
 
@@ -227,7 +227,7 @@ they run:
   share only R0-R7; a job that uses a scalar register and a scalar command that uses the same are the host's to
   order.
 - **The set is contract (a)'s.** Before `ooap-1.0` it changes freely, each change in host.md's change log; from 1.0
-  it only grows ([the plan, section 3](plan.md#3-the-contracts)).
+  it only grows ([the plan, section 3](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#3-the-contracts)).
 
 **Transcendentals** (the plan's question 10): CORDIC on the constant ROM's tables, with range reduction, in integer
 arithmetic only, so every build gives the same bits. Against the true value: within 1 ulp at 32 bits for
@@ -407,7 +407,7 @@ card's headers and LEDs) is the build's own.
 ## 11. Tests
 
 Every build is held to the same things; each repository names its suites ([the plan, section
-6](plan.md#6-the-milestones-by-repository)):
+6](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#6-the-milestones-by-repository)):
 
 | What | Checked against |
 | --- | --- |
@@ -427,7 +427,7 @@ A suite that needs the large vector sets and lacks them skips (exit 77).
 
 ## 12. Milestones
 
-The OO-1's milestones are gone. The OO-AP's are [the plan's section 6](plan.md#6-the-milestones-by-repository): AP
+The OO-1's milestones are gone. The OO-AP's are [the plan's section 6](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#6-the-milestones-by-repository): AP
 in this repository, APE in ooe-6502, APO in oo-2, APD in oodos, and oocc's stage CF.
 
 ## 13. Decisions

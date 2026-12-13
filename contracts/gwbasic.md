@@ -1,7 +1,7 @@
 # Contract (d): GW-BASIC's reference data
 
 **Version 0.1, draft (AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
-below; from `ooap-1.0` it only grows ([the plan, section 3](../docs/plan.md#3-the-contracts)). The first data come
+below; from `ooap-1.0` it only grows ([the plan, section 3](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#3-the-contracts)). The first data come
 from oodos at APD1 and are committed here at AP4 (2026-12-07): [`gwbasic/`](../gwbasic/README.md). AP4's
 proposals were ruled on by the owner on 2026-12-07, all six as proposed: [below](#ruled-at-ap4-the-owner-2026-12-07).
 
