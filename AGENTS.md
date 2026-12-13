@@ -14,6 +14,8 @@ The owner's rules for every One Off repository are in oo-2's AGENTS.md. This is 
 - **A branch names its issue** (`feat/123-short-name`), and its pull request says `Closes #123`. `main` is
   protected: the owner merges pull requests, as merge commits, and is the only one who pushes to it.
 - New issues use the templates in `.gitea/ISSUE_TEMPLATE/`.
+- **The plan that left the tree** (2026-12-13): a few comments in `ref/`, `tools/` and `contracts/VERSIONS` still
+  cite `docs/plan.md` by section; it is on the GitHub mirror at [the last commit that had it](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md).
 
 ## Testing: in proportion to the change
 

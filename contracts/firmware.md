@@ -1,7 +1,7 @@
 # Contract (b): the firmware image
 
 **Version 0.1, draft (AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
-below; from `ooap-1.0` it only grows ([the plan, section 3](../docs/plan.md#3-the-contracts)). The first image is
+below; from `ooap-1.0` it only grows ([the plan, section 3](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#3-the-contracts)). The first image is
 made at AP6, with `make_fw.py`; until then this is the format it will have.
 
 The OO-AP's resident microcode is the device protocol's firmware: two images in the card's flash, one booted, the

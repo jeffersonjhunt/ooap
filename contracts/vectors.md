@@ -1,7 +1,7 @@
 # Contract (c): the test vectors
 
 **Version 0.1, draft (AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
-below; from `ooap-1.0` it only grows ([the plan, section 3](../docs/plan.md#3-the-contracts)). The first vectors
+below; from `ooap-1.0` it only grows ([the plan, section 3](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#3-the-contracts)). The first vectors
 are made at AP3, by `vecgen.py` from the reference model.
 
 The vectors are what every build of the OO-AP is held to: the model in ooe-6502, the RTL's cocotb and Verilator
@@ -67,7 +67,7 @@ by its format and the result stored by the record's result format.
   by FST with the result's format), the second result, ERRCODE (read after the command and after the FST, ORed),
   and TEXT for FTOA. A unary command reads B only;
   FLD's round trip reads A only (its load is the step under test); FTOA reads A, and ATOF the text.
-- **Exactness 0** is the rule for everything bit-exact in [the plan's section 5](../docs/plan.md#what-done-means-for-each-operation):
+- **Exactness 0** is the rule for everything bit-exact in [the plan's section 5](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#what-done-means-for-each-operation):
   the basic operations, the conversions, fixed point, and the transcendentals against `ref.card`. **Exactness *n*** is
   for a bound against the true value (`ref.exact`), so a transcendental has two files: its bits, and its bound.
 - **Cycle counts** are checked only by the builds the plan holds to them (the microcode engine against the RTL);
