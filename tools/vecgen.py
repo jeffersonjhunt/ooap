@@ -8,7 +8,9 @@ AP3's set: the basic operations of ref.exact. "edge" holds chosen cases, "basic"
 operation, one mode and one operands' format. AP5 adds FTOA and ATOF (in MBF mode with SINGLE GW-BASIC's STR$ and
 VAL; in the others the shortest digits and the correctly rounded read; in "edge" and "basic"), the transcendentals'
 bounds against their true values ("bound": chosen and seeded cases in one file, exactness n), and the same operands
-answered bit for bit by ref.card ("card"). Without --commit the commit is the checkout's HEAD.
+answered bit for bit by ref.card ("card"). AP7 adds the jobs ("job", contract (c) 0.2's job records): each
+operation's cases in each mode, answered by ref.jobs element by element, and the refusals. Without --commit the
+commit is the checkout's HEAD.
 
 A file keeps the commit that made it while its bytes would be the same: writing into a folder that holds the set
 already rewrites only the files whose records change, so the files contract (d)'s data answer (by their CRC-32)
@@ -30,9 +32,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from ref import card  # noqa: E402
 from ref import exact as x  # noqa: E402
+from ref import jobs as J  # noqa: E402
 
 MAGIC = b"OOAPVEC\0"
-MAJOR, MINOR = 0, 1                 # contract (c)'s version these files follow
+MAJOR, MINOR = 0, 1                 # contract (c)'s version the scalar files' headers name (their layout is 0.1's)
 HEADER_LEN, RECORD_LEN = 128, 96
 SOURCE_REF = 1
 SEED_BASE = 0x00A0_0300_0000_0000   # "AP3": a file's seed is this plus its operation, mode and format
@@ -54,12 +57,12 @@ def file_name(op, mode, fmt):
     return f"{x.OP_NAMES[op]}-{mode_name(mode)}-{x.FORMAT_NAMES[fmt]}.vec"
 
 
-def pack_header(op, mode, fmt, count, seed, commit, set_name):
+def pack_header(op, mode, fmt, count, seed, commit, set_name, minor=MINOR, record_len=RECORD_LEN):
     if len(commit) != 40:
         raise ValueError(f"a commit is 40 hex digits, not {commit!r}")
     h = bytearray(HEADER_LEN)
     h[0:8] = MAGIC
-    struct.pack_into("<BBHHHHBBIQ", h, 8, MAJOR, MINOR, HEADER_LEN, RECORD_LEN, 0, op, mode, fmt, count, seed)
+    struct.pack_into("<BBHHHHBBIQ", h, 8, MAJOR, minor, HEADER_LEN, record_len, 0, op, mode, fmt, count, seed)
     h[32:72] = commit.encode("ascii")
     h[72:72 + len(set_name)] = set_name.encode("ascii")
     h[104] = SOURCE_REF
@@ -90,16 +93,30 @@ def pad8(b):
 
 
 def read_vec(path):
-    """A file's header as a dict, and its records as dicts. Raises ValueError if it isn't contract (c)'s."""
+    """A file's header as a dict, and its records as dicts. Raises ValueError if it isn't contract (c)'s. A job
+    file's records (vectors 0.2, a record length of 0) are read_job_record()'s."""
     data = pathlib.Path(path).read_bytes()
     if data[0:8] != MAGIC:
         raise ValueError(f"{path}: not a vectors file")
     major, minor, hlen, rlen, flags, op, mode, fmt, count, seed = struct.unpack_from("<BBHHHHBBIQ", data, 8)
-    if (hlen, rlen) != (HEADER_LEN, RECORD_LEN) or len(data) != hlen + count * rlen:
-        raise ValueError(f"{path}: lengths don't agree")
     head = {"major": major, "minor": minor, "flags": flags, "op": op, "mode": mode, "fmt": fmt, "count": count,
             "seed": seed, "commit": data[32:72].decode("ascii"), "set": data[72:104].rstrip(b"\0").decode("ascii"),
             "source": data[104]}
+    if hlen != HEADER_LEN:
+        raise ValueError(f"{path}: lengths don't agree")
+    if rlen == JOB_RECORD_LEN:
+        recs, at = [], hlen
+        for _ in range(count):
+            if at + 8 > len(data):
+                raise ValueError(f"{path}: lengths don't agree")
+            n = struct.unpack_from("<I", data, at + 4)[0]
+            recs.append(read_job_record(data[at:at + n]))
+            at += n
+        if at != len(data):
+            raise ValueError(f"{path}: lengths don't agree")
+        return head, recs
+    if rlen != RECORD_LEN or len(data) != hlen + count * rlen:
+        raise ValueError(f"{path}: lengths don't agree")
     recs = []
     for i in range(count):
         r = data[hlen + i * rlen: hlen + (i + 1) * rlen]
@@ -441,6 +458,423 @@ def atof_texts(rng):
     return [t.encode("ascii") for t in dedupe(texts)]
 
 
+# --- AP7: the job vectors (vectors 0.2) -----------------------------------------------------------------------------
+
+JOB_MINOR = 2                       # a job file is contract (c) 0.2's; the scalar files keep 0.1's header unchanged
+JOB_RECORD_LEN = 0                  # a job file's header: its records carry their own lengths
+JOB_FORMATS = 0xFF                  # a job file's header: the records name their elements' formats
+JOB_OP = 0x100                      # the mapping RAM's index of a job operation
+JOB_SEVERAL = 0x1FF                 # the file of refusals: each record names its own operation
+JOB_HEAD = 128                      # a job record's fixed part
+FILL = 0xA5                         # what a handle holds where no element was put: a store changes only its bytes
+
+
+def pack_job_record(job, mode, regs, regs_after, reply, before, after):
+    """A job record (contracts/vectors.md, "A job record"): before and after are {handle: bytes}."""
+    r = bytearray(JOB_HEAD)
+    struct.pack_into("<HBB", r, 0, JOB_OP + job.op, mode, job.fmt)
+    r[8:32] = job.pack()
+    for i, v in enumerate(regs):
+        r[32 + 5 * i:37 + 5 * i] = x.encode(x.MBF40, v)[:5]
+    for i, v in enumerate(regs_after):
+        r[72 + 5 * i:77 + 5 * i] = x.encode(x.MBF40, v)[:5]
+    r[112], r[113] = reply.status, len(before)
+    struct.pack_into("<HH", r, 114, reply.done, reply.first)
+    blocks = b"".join(struct.pack("<HHI", h, len(before[h]) // 8, 0) + bytes(before[h]) + bytes(after[h])
+                      for h in sorted(before))
+    struct.pack_into("<I", r, 4, JOB_HEAD + len(blocks))
+    return bytes(r) + blocks
+
+
+def read_job_record(r):
+    op, mode, fmt, length = struct.unpack_from("<HBBI", r, 0)
+    regs = [x.decode(x.MBF40, r[32 + 5 * i:37 + 5 * i]) for i in range(8)]
+    after = [x.decode(x.MBF40, r[72 + 5 * i:77 + 5 * i]) for i in range(8)]
+    done, first = struct.unpack_from("<HH", r, 114)
+    rec = {"op": op, "mode": mode, "fmt": fmt, "job": bytes(r[8:32]), "regs": regs, "regs_after": after,
+           "status": r[112], "done": done, "first": first, "cycles": struct.unpack_from("<I", r, 120)[0],
+           "before": {}, "after": {}}
+    at = JOB_HEAD
+    for _ in range(r[113]):
+        h, slots = struct.unpack_from("<HH", r, at)
+        n = slots * 8
+        rec["before"][h] = bytes(r[at + 8:at + 8 + n])
+        rec["after"][h] = bytes(r[at + 8 + n:at + 8 + 2 * n])
+        at += 8 + 2 * n
+    if at != length or length != len(r):
+        raise ValueError("a job record's lengths don't agree")
+    return rec
+
+
+def job_record(case, mode):
+    """A case, (Job, R0-R7, {handle: bytes}), answered by ref.jobs."""
+    job, regs, mem = case
+    before = {h: bytes(b) for h, b in mem.items()}
+    after = {h: bytearray(b) for h, b in mem.items()}
+    reply, regs_after = J.run(job.pack(), mode, regs, after)
+    return pack_job_record(job, mode, regs, regs_after, reply, before, after)
+
+
+def job_file_name(op, mode):
+    name = "refused" if op == JOB_SEVERAL else J.NAMES[op - JOB_OP]
+    return f"{name}-{mode_name(mode)}.vec"
+
+
+def job_bits(fmt, mode):
+    """The mantissa bits of a format's random values: the format's own, and no more than the register's."""
+    return min(32 if fmt == x.MBF40 else 24, x.prec(mode))
+
+
+def job_value(rng, fmt, mode, op, lo=-20, hi=20):
+    """A random element in fmt (a Fraction), shaped to the operation: VEXP's small, VSQRT's and VLN's mostly
+    positive."""
+    if fmt in (x.INT8, x.INT16, x.INT32):
+        lo_, hi_ = x.INT_RANGE[fmt]
+        return F(rng.randint(max(lo_, -1000), min(hi_, 1000)))
+    if fmt == x.FIXED:
+        return F(rng.randint(-2 ** 24, 2 ** 24), 65536)
+    bits = job_bits(fmt, mode)
+    if op == J.VEXP:
+        lo, hi = -6, 6
+    elif op in (J.VSIN, J.VCOS):
+        lo, hi = -20, 10
+    v = F(rng.getrandbits(bits - 1) | 1 << (bits - 1), 2 ** bits) * F(2) ** rng.randint(lo, hi)
+    neg = rng.getrandbits(3) == 0 if op in (J.VSQRT, J.VLN) else rng.getrandbits(1)
+    return -v if neg else v
+
+
+def job_edges(fmt, mode):
+    """Elements that make exceptions and edges: 0, the range's ends, a divide by 0's operands, 1/3."""
+    bits = job_bits(fmt, mode)
+    m = x.max_value(bits)
+    vals = [F(0), F(1), F(-1), m, -m, x.TINY, F(-5, 2), F(1, 3), F(2 ** 100), F(1, 2 ** 100), F(3), F(100), F(-100),
+            F(1, 2 ** 33), F(2 ** 33) + 1]
+    out = []
+    for v in vals:
+        e = try_encode(fmt, x.round_bits(v, bits, "even"))
+        out.append(x.decode(fmt, e) if e is not None else F(0))
+    return out
+
+
+def handle(slots, fmt, packed, values):
+    """A handle's bytes: values put at element 0 on, the rest FILL."""
+    unit = 4 if packed else 8
+    b = bytearray([FILL]) * (slots * 8)
+    for i, v in enumerate(values):
+        if isinstance(v, int):              # a fixed-point element's raw 32 bits
+            e = (v & 0xFFFFFFFF).to_bytes(4, "little")
+        else:
+            e = x.encode(fmt, v)[:x.FORMAT_BYTES[fmt]]
+        b[i * unit:i * unit + len(e)] = e
+    return b
+
+
+def full(rng, slots, fmt, packed, mode, op, edges=False):
+    n = slots * (2 if packed else 1)
+    if edges:
+        e = job_edges(fmt, mode)
+        vals = [e[(i * 7) % len(e)] for i in range(n)]
+    else:
+        vals = [job_value(rng, fmt, mode, op) for _ in range(n)]
+    return handle(slots, fmt, packed, vals)
+
+
+def job_regs(rng, mode, **fixed):
+    bits = x.prec(mode)
+    regs = [x.round_bits(F(rng.getrandbits(bits - 1) | 1 << (bits - 1), 2 ** bits) * F(2) ** rng.randint(-8, 8)
+                         * (-1 if rng.getrandbits(1) else 1), bits, "even") for _ in range(8)]
+    for k, v in fixed.items():
+        regs[int(k[1:])] = x.round_bits(F(v), bits, "even")
+    return regs
+
+
+MAP_OPS = (J.VCOPY, J.VFILL, J.VCONV, J.VADD, J.VSUB, J.VMUL, J.VDIV, J.VSCALE, J.SAXPY, J.VLERP, J.VCLAMP, J.VSQRT,
+           J.VSIN, J.VCOS, J.VEXP, J.VLN)
+
+
+def map_cases(op, mode, rng):
+    """An element-wise operation: plain; PACKED with a half offset and strides of 2 and -2; D overlapping A one
+    element on (each element reads what the last wrote), with ACC where the operation takes it; COMPLEX where it
+    does; the edges."""
+    shape = J.SHAPES[op]
+    small = x.MBF32 if mode & x.ROUND else x.IEEE32
+    conv = {0: 0x60, 1: (x.MBF32 << 4) | small, 2: 0x30, 3: (x.INT32 << 4) | x.MBF32}
+    out = []
+
+    def case(fmt, packed, slots=8, edges=False, cplx_regs=False, **kw):
+        flags = kw.pop("flags", 0) | (J.PACKED if packed else 0)
+        fin = fmt
+        if op == J.VCONV:
+            fin = kw["param"] & 0x0F
+        mem = {1: full(rng, slots, fin, packed, mode, op, edges), 2: full(rng, slots, fin, packed, mode, op, edges),
+               3: full(rng, slots, fmt if op != J.VCONV else kw["param"] >> 4, packed, mode, op)}
+        if "D" not in shape.operands:
+            del mem[3]
+        if "B" not in shape.operands:
+            del mem[2]
+        if "A" not in shape.operands:
+            del mem[1]
+        regs = job_regs(rng, mode, **({"r6": -2, "r7": 3} if op == J.VCLAMP else {}))
+        if op != J.VCONV:
+            kw.pop("param")
+        job = J.Job(op, flags, fmt=fmt if shape.fmt else 0, a=1 if 1 in mem else 0, b=2 if 2 in mem else 0,
+                    d=3 if 3 in mem else 0, scalar=6, **kw)
+        out.append((job, regs, mem))
+
+    case(x.MBF40, False, count=8, param=conv[0])
+    case(small if not mode & x.SINGLE else x.MBF32, True, count=6, aoff=1 | J.OFF_HALF, stra=2,
+         boff=7 | J.OFF_HALF, strb=-2, param=conv[1])
+    # D overlapping A, one element on: d is A's handle
+    flags = J.ACC if shape.acc else 0
+    case(x.MBF40, False, count=7, flags=flags, param=conv[2])
+    j, _, mem = out[-1]
+    if "A" in shape.operands and "D" in shape.operands:
+        j.d, j.doff = 1, 1
+        mem.pop(3, None)
+    if shape.complex:
+        case(x.MBF32, True, count=4, flags=J.COMPLEX | flags, aoff=7, stra=-1, boff=0, strb=1, doff=4, strd=-1,
+             param=conv[3])
+    case(x.MBF40, False, count=8, edges=True, param=conv[2] if op == J.VCONV else conv[0])
+    if op == J.VCONV:                       # MBF40 to IEEE32: the least MBF value underflows
+        case(x.MBF32, False, count=8, edges=True, param=(x.IEEE32 << 4) | x.MBF40)
+    return out
+
+
+def refusals(op, mode, rng):
+    """Refused before it runs, nothing written: a run one element past the end (E_RANGE), a missing handle
+    (E_HANDLE), a half offset without PACKED (E_BADJOB)."""
+    shape = J.SHAPES[op]
+    out = []
+    first = shape.operands[0] if shape.operands else None
+    if first is None:
+        return out
+    fmt = x.MBF40 if shape.fmt else 0
+    mem = {h: full(rng, 4, x.MBF40, False, mode, op) for h in (1, 2, 3)}
+    base = dict(a=1, b=2, d=3, fmt=fmt, scalar=0, param=0x60 if op == J.VCONV else (3 if op == J.FFTPASS else 0))
+    if op == J.MATMUL:
+        base.update(stra=2, strb=2)
+    count = {J.FFTPASS: 4, J.BITREV: 4, J.FTOA: 1, J.ATOF: 1, J.MATMUL: 2, J.MAT4: 1}.get(op, 4)
+    if op == J.FFTPASS:
+        base["param"] = 0
+        count = 2
+    if op == J.MAT4:
+        mem = {h: full(rng, 16, x.MBF40, False, mode, op) for h in (1, 2, 3)}
+    past = {J.FTOA: dict(doff=1), J.ATOF: dict(aoff=1), J.MAT4: dict(count=4, aoff=1), J.MATMUL: dict(count=3),
+            J.FFTPASS: dict(count=4), J.BITREV: dict(count=8)}.get(op, dict(count=count + 1))
+    regs = job_regs(rng, mode)
+    for kw in (past, {first.lower(): 9}, {first.lower() + "off" if first != "D" else "doff": J.OFF_HALF}):
+        out.append((J.Job(op, **{**base, "count": count, **kw}), regs, {h: bytearray(b) for h, b in mem.items()}))
+    return out
+
+
+def job_cases(op, mode, rng):
+    """Each operation's cases in a mode; the refusals with mode 0's."""
+    bits = x.prec(mode)
+    sm = x.MBF32 if mode & x.SINGLE else x.MBF40
+    if op in MAP_OPS:
+        out = map_cases(op, mode, rng)
+    elif op in (J.VFXMUL, J.VFXDIV, J.VFXRECIP):
+        def fx(n, edges=False):
+            if edges:
+                lo, hi, one = -2 ** 31, 2 ** 31 - 1, 65536
+                vals = [0, 1, -1, one, -one, lo, hi, 5 << 14, 5, (5 << 14) - 1, 3 * one, 0x123456 << 14, 0x123456]
+                return [vals[i % len(vals)] for i in range(n)]
+            return [rng.getrandbits(rng.randint(1, 32)) * (-1 if rng.getrandbits(1) else 1) for _ in range(n)]
+        out = [(J.Job(op, count=8, a=1, b=2, d=3, fmt=0), job_regs(rng, mode),
+                {1: handle(8, x.FIXED, False, fx(8)), 2: handle(8, x.FIXED, False, fx(8)), 3: handle(8, x.FIXED,
+                                                                                                  False, [])}),
+               (J.Job(op, J.PACKED, count=6, a=1, aoff=1 | J.OFF_HALF, stra=2, b=2, boff=7 | J.OFF_HALF, strb=-2, d=3,
+                      fmt=0), job_regs(rng, mode),
+                {1: handle(8, x.FIXED, True, fx(16)), 2: handle(8, x.FIXED, True, fx(16)),
+                 3: handle(8, x.FIXED, True, [])}),
+               (J.Job(op, J.PACKED, count=13, a=1, b=2, d=3, fmt=0), job_regs(rng, mode),
+                {1: handle(8, x.FIXED, True, fx(16, True)), 2: handle(8, x.FIXED, True, fx(16, True)[3:] + [0, 7, 9]),
+                 3: handle(8, x.FIXED, True, [])})]
+        if op == J.VFXRECIP:
+            for _, _, mem in out:
+                del mem[2]
+            for j, _, _ in out:
+                j.b = j.boff = 0
+    elif op in (J.VSUM, J.VDOT):
+        # in element order: 1, then halves of its last bit, gives 1; the other way round, more (the ACC case
+        # starts from R[s], so the order shows in both)
+        u = F(1, 2 ** bits)
+        order = [F(1)] + [u] * 7
+        ones = handle(8, sm, False, [F(1)] * 8)
+        out = [(J.Job(op, count=8, a=1, b=2, fmt=sm, scalar=2), job_regs(rng, mode),
+                {1: handle(8, sm, False, order), 2: ones}),
+               (J.Job(op, count=8, a=1, aoff=7, stra=-1, b=2, fmt=sm, scalar=2), job_regs(rng, mode),
+                {1: handle(8, sm, False, order), 2: ones}),
+               (J.Job(op, J.ACC, count=7, a=1, aoff=1, b=2, fmt=sm, scalar=5), job_regs(rng, mode, r5=1),
+                {1: handle(8, sm, False, order), 2: ones}),
+               (J.Job(op, J.PACKED, count=6, a=1, aoff=1 | J.OFF_HALF, stra=2, b=2, boff=7 | J.OFF_HALF, strb=-2,
+                      fmt=x.MBF32, scalar=0), job_regs(rng, mode),
+                {1: full(rng, 8, x.MBF32, True, mode, op), 2: full(rng, 8, x.MBF32, True, mode, op)}),
+               (J.Job(op, J.COMPLEX | J.ACC, count=4, a=1, b=2, fmt=sm, scalar=6), job_regs(rng, mode),
+                {1: full(rng, 8, sm, False, mode, op), 2: full(rng, 8, sm, False, mode, op)}),
+               (J.Job(op, count=15, a=1, b=2, fmt=x.MBF40, scalar=0), job_regs(rng, mode),
+                {1: full(rng, 16, x.MBF40, False, mode, op, edges=True),
+                 2: full(rng, 16, x.MBF40, False, mode, op, edges=True)})]
+        if op == J.VSUM:
+            for j, _, mem in out:
+                j.b = j.boff = j.strb = 0
+                del mem[2]
+    elif op in (J.VMAX, J.VMIN):
+        ties = [F(3), F(-1), F(7), F(-9), F(7), F(-9), F(2), F(0)]
+        out = [(J.Job(op, count=8, a=1, fmt=sm, scalar=3), job_regs(rng, mode), {1: handle(8, sm, False, ties)}),
+               (J.Job(op, count=8, a=1, aoff=7, stra=-1, fmt=sm, scalar=3), job_regs(rng, mode),
+                {1: handle(8, sm, False, ties)}),
+               (J.Job(op, J.PACKED, count=6, a=1, aoff=1 | J.OFF_HALF, stra=2, fmt=x.MBF32, scalar=6),
+                job_regs(rng, mode), {1: full(rng, 8, x.MBF32, True, mode, op)}),
+               (J.Job(op, count=1, a=1, fmt=sm, scalar=0), job_regs(rng, mode), {1: full(rng, 2, sm, False, mode,
+                                                                                          op)}),
+               (J.Job(op, count=16, a=1, fmt=x.IEEE32, scalar=0), job_regs(rng, mode),
+                {1: handle(16, x.IEEE32, False, [F(1), F(2)] + [F(0)] * 2) + b""})]
+        # IEEE32's specials: +inf loads as +max with OPERR, NaN as 0 with OPERR
+        mem = out[-1][2][1]
+        mem[16:20] = x.ieee32_bytes(0, 255, 0)[:4]
+        mem[24:28] = x.ieee32_bytes(0, 255, 1)[:4]
+        mem[32:36] = x.ieee32_bytes(1, 255, 0)[:4]
+    elif op == J.VGATHER:
+        table = [job_value(rng, sm, mode, op) for _ in range(8)]
+        idx = [F(v) for v in (0, 7, 3, 3, 8, -1, 2, 5)]
+        fidx = [F(27, 10), F(-1, 2), F(6), F(1, 3), F(2 ** 40), F(-7, 4), F(4), F(1)]
+        fx_table = [rng.getrandbits(31) for _ in range(16)]
+        out = [(J.Job(op, count=8, a=1, b=2, d=3, fmt=sm, param=x.INT16), job_regs(rng, mode),
+                {1: handle(8, x.INT16, False, idx), 2: handle(8, sm, False, table), 3: handle(8, sm, False, [])}),
+               (J.Job(op, count=8, a=1, b=2, boff=7, strb=-1, d=3, fmt=sm, param=x.MBF40), job_regs(rng, mode),
+                {1: handle(8, x.MBF40, False, [x.round_bits(v, 32, "even") for v in fidx]),
+                 2: handle(8, sm, False, table), 3: handle(8, sm, False, [])}),
+               (J.Job(op, J.PACKED, count=6, a=1, aoff=1 | J.OFF_HALF, stra=2, b=2, boff=1, strb=2, d=3, fmt=x.FIXED,
+                      param=x.INT32), job_regs(rng, mode),
+                {1: handle(8, x.INT32, True, [F(v) for v in (0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 6, 2, 7, 3, 5, 9)]),
+                 2: handle(8, x.FIXED, True, fx_table), 3: handle(8, x.FIXED, True, [])})]
+    elif op == J.VATAN2:
+        out = [(J.Job(op, count=8, a=1, b=2, d=3, fmt=sm), job_regs(rng, mode),
+                {1: full(rng, 8, sm, False, mode, op), 2: full(rng, 8, sm, False, mode, op), 3: handle(16, sm, False,
+                                                                                                       [])}),
+               (J.Job(op, J.PACKED, count=6, a=1, aoff=1 | J.OFF_HALF, stra=2, b=2, boff=7 | J.OFF_HALF, strb=-2, d=3,
+                      doff=5, strd=-1, fmt=x.MBF32), job_regs(rng, mode),
+                {1: full(rng, 8, x.MBF32, True, mode, op), 2: full(rng, 8, x.MBF32, True, mode, op),
+                 3: handle(8, x.MBF32, True, [])}),
+               (J.Job(op, count=8, a=1, b=2, d=3, fmt=sm), job_regs(rng, mode),
+                {1: handle(8, sm, False, [F(0), F(0), F(1), F(-1), F(0), F(0), F(-3), x.max_value(job_bits(sm, mode))]),
+                 2: handle(8, sm, False, [F(0), F(-1), F(0), F(0), F(1), F(-2), F(-4), x.max_value(job_bits(sm, mode))]),
+                 3: handle(16, sm, False, [])})]
+    elif op == J.VPOLY:
+        coef = [job_value(rng, sm, mode, op, -3, 3) for _ in range(8)]
+        out = [(J.Job(op, count=8, a=1, b=2, d=3, fmt=sm, param=3), job_regs(rng, mode),
+                {1: full(rng, 8, sm, False, mode, op), 2: handle(8, sm, False, coef), 3: handle(8, sm, False, [])}),
+               (J.Job(op, J.ACC, count=8, a=1, b=2, d=1, fmt=sm, param=0, scalar=4), job_regs(rng, mode),
+                {1: full(rng, 8, sm, False, mode, op), 2: handle(8, sm, False, coef)}),
+               (J.Job(op, J.PACKED, count=6, a=1, aoff=1 | J.OFF_HALF, stra=2, b=2, boff=7 | J.OFF_HALF, strb=-2, d=3,
+                      fmt=x.MBF32, param=7), job_regs(rng, mode),
+                {1: full(rng, 8, x.MBF32, True, mode, op, edges=True), 2: handle(8, x.MBF32, True, [x.round_bits(c, 24, "even") for c in coef * 2]),
+                 3: handle(8, x.MBF32, True, [])})]
+    elif op == J.MATMUL:
+        out = [(J.Job(op, count=3, a=1, b=2, d=3, stra=4, strb=2, fmt=sm), job_regs(rng, mode),
+                {1: full(rng, 12, sm, False, mode, op), 2: full(rng, 8, sm, False, mode, op),
+                 3: handle(6, sm, False, [])}),
+               (J.Job(op, J.PACKED, count=3, a=1, aoff=1 | J.OFF_HALF, b=2, d=3, stra=3, strb=3, fmt=x.MBF32),
+                job_regs(rng, mode), {1: full(rng, 6, x.MBF32, True, mode, op), 2: full(rng, 5, x.MBF32, True, mode, op),
+                                      3: handle(5, x.MBF32, True, [])}),
+               (J.Job(op, count=2, a=1, b=2, d=3, stra=2, strb=2, fmt=x.MBF40), job_regs(rng, mode),
+                {1: full(rng, 4, x.MBF40, False, mode, op, edges=True), 2: full(rng, 4, x.MBF40, False, mode, op,
+                                                                                edges=True),
+                 3: handle(4, x.MBF40, False, [])})]
+    elif op == J.MAT4:
+        out = [(J.Job(op, count=3, a=1, b=2, d=3, fmt=sm), job_regs(rng, mode),
+                {1: full(rng, 12, sm, False, mode, op), 2: full(rng, 16, sm, False, mode, op),
+                 3: handle(12, sm, False, [])}),
+               (J.Job(op, J.PACKED, count=2, a=1, stra=2, b=2, d=3, doff=2, strd=-1, fmt=x.MBF32), job_regs(rng, mode),
+                {1: full(rng, 8, x.MBF32, True, mode, op), 2: full(rng, 8, x.MBF32, True, mode, op),
+                 3: handle(4, x.MBF32, True, [])}),
+               (J.Job(op, count=2, a=1, b=2, d=1, fmt=sm), job_regs(rng, mode),        # in place
+                {1: full(rng, 8, sm, False, mode, op, edges=True), 2: full(rng, 16, sm, False, mode, op)})]
+    elif op == J.FFTPASS:
+        out = []
+        tw = full(rng, 8, sm, False, mode, op)
+        data = full(rng, 16, sm, False, mode, op)
+        for p in range(3):              # three passes over 8 points, in place
+            out.append((J.Job(op, count=8, a=1, b=2, d=1, fmt=sm, param=p), job_regs(rng, mode),
+                        {1: bytearray(data), 2: bytearray(tw)}))
+        out.append((J.Job(op, J.PACKED | J.COMPLEX, count=4, a=1, aoff=3, stra=-1, b=2, d=3, fmt=x.MBF32, param=1),
+                    job_regs(rng, mode), {1: full(rng, 4, x.MBF32, True, mode, op),
+                                          2: full(rng, 2, x.MBF32, True, mode, op),
+                                          3: handle(4, x.MBF32, True, [])}))
+        out.append((J.Job(op, count=2, a=1, b=2, d=3, fmt=x.MBF40), job_regs(rng, mode),
+                    {1: full(rng, 4, x.MBF40, False, mode, op, edges=True),
+                     2: full(rng, 2, x.MBF40, False, mode, op, edges=True), 3: handle(4, x.MBF40, False, [])}))
+    elif op == J.BITREV:
+        out = [(J.Job(op, count=8, a=1, d=3, fmt=sm), job_regs(rng, mode),
+                {1: full(rng, 8, sm, False, mode, op), 3: handle(8, sm, False, [])}),
+               (J.Job(op, J.PACKED | J.COMPLEX, count=4, a=1, d=3, doff=3, strd=-1, fmt=x.MBF32), job_regs(rng, mode),
+                {1: full(rng, 4, x.MBF32, True, mode, op), 3: handle(4, x.MBF32, True, [])}),
+               (J.Job(op, count=8, a=1, d=1, fmt=sm), job_regs(rng, mode),            # in place: what order gives
+                {1: full(rng, 8, sm, False, mode, op)}),
+               (J.Job(op, count=1, a=1, d=3, fmt=x.IEEE32), job_regs(rng, mode),
+                {1: handle(1, x.IEEE32, False, [F(3)]), 3: handle(1, x.IEEE32, False, [])})]
+    elif op == J.FTOA:
+        vals = [F(5, 2), F(-1, 3), F(10 ** 7), F(1, 10 ** 6), x.max_value(bits), F(0)]
+        out = [(J.Job(op, J.PACKED if i % 2 else 0, a=0, d=3, doff=(1 | J.OFF_HALF) if i % 2 else 1, scalar=i,
+                      fmt=0), job_regs(rng, mode, **{f"r{i}": v}), {3: handle(6, x.MBF40, False, [])})
+               for i, v in enumerate(vals)]
+    elif op == J.ATOF:
+        texts = [b"2.5", b" -1.5E+10", b"1E39\0", b"0.1", b"16777217", b"1E-45", b"1D2!", b"" ]
+        out = []
+        for i, t in enumerate(texts):
+            mem = bytearray([FILL]) * 48
+            at = 12 if i % 2 else 8
+            mem[at:at + 32] = (t + b"\0" + bytes(32))[:32]
+            out.append((J.Job(op, J.PACKED if i % 2 else 0, a=1, aoff=(1 | J.OFF_HALF) if i % 2 else 1, scalar=i % 8,
+                              fmt=0), job_regs(rng, mode), {1: mem}))
+    elif op == J.SYNC:
+        out = [(J.Job(op, count=1, fmt=0), job_regs(rng, mode), {}),
+               (J.Job(op, count=65535, a=7, d=9, fmt=0x0F, scalar=7), job_regs(rng, mode), {1: handle(1, 0, False,
+                                                                                                      [])})]
+    else:
+        raise ValueError(f"no cases for job {op:#04x}")
+    if mode == 0:
+        out += refusals(op, mode, rng)
+    return out
+
+
+def refused_cases(rng):
+    """Refusals that belong to no one operation: operations the card doesn't have (E_BADJOB), an overlay's with
+    none loaded (E_NOUCODE), reserved bits, COUNT 0, R[s] past R7, a format PACKED can't hold, the strides MATMUL
+    needs, an FFT's size and pass, and E_BADJOB before E_HANDLE."""
+    regs = job_regs(rng, 0)
+    mem = {1: full(rng, 4, x.MBF40, False, 0, 0), 2: full(rng, 4, x.MBF40, False, 0, 0),
+           3: full(rng, 4, x.MBF40, False, 0, 0)}
+    jobs = [J.Job(0x00), J.Job(0x04, a=1, d=3), J.Job(0xC0), J.Job(0xFF), J.Job(0x80, a=1, d=3), J.Job(0xBF),
+            J.Job(J.VADD, 0x01, count=2, a=1, b=2, d=3), J.Job(J.VADD, 0x80, count=2, a=1, b=2, d=3),
+            J.Job(J.VADD, count=0, a=1, b=2, d=3), J.Job(J.VADD, count=2, a=1, b=2, d=3, reserved=1),
+            J.Job(J.VADD, count=2, a=1, b=2, d=3, fmt=8), J.Job(J.VADD, J.PACKED, count=2, a=1, b=2, d=3, fmt=x.MBF40),
+            J.Job(J.VCONV, J.PACKED, count=2, a=1, d=3, param=0x71), J.Job(J.VCLAMP, count=2, a=1, d=3, scalar=7),
+            J.Job(J.VSUM, J.COMPLEX, count=2, a=1, scalar=7), J.Job(J.VADD, J.ACC | J.COMPLEX, count=1, a=1, b=2, d=3,
+                                                                    scalar=7),
+            J.Job(J.VDIV, J.COMPLEX, count=1, a=1, b=2, d=3), J.Job(J.VSCALE, J.ACC, count=1, a=1, d=3),
+            J.Job(J.MATMUL, count=1, a=1, b=2, d=3, stra=0, strb=1), J.Job(J.MATMUL, count=1, a=1, b=2, d=3, stra=1,
+                                                                            strb=-1),
+            J.Job(J.FFTPASS, count=3, a=1, b=2, d=3), J.Job(J.FFTPASS, count=4, a=1, b=2, d=3, param=2),
+            J.Job(J.FFTPASS, count=1, a=1, b=2, d=3), J.Job(J.BITREV, count=6, a=1, d=3),
+            J.Job(J.FTOA, count=2, d=3), J.Job(J.VGATHER, count=1, a=1, b=2, d=3, param=0x13),
+            J.Job(J.VADD, 0x01, count=1, a=9, b=2, d=3)]
+    return [(j, regs, {h: bytearray(b) for h, b in mem.items()}) for j in jobs]
+
+
+def job_plan():
+    files = []
+    for op in sorted(J.SHAPES):
+        modes = (0,) if op in (J.VFXMUL, J.VFXDIV, J.VFXRECIP, J.SYNC) else x.MODES
+        for mode in modes:
+            seed = SEED_BASE + ((JOB_OP + op) << 16) + (mode << 8) + JOB_FORMATS
+            files.append(("job", JOB_OP + op, mode, JOB_FORMATS, seed, job_cases(op, mode, random.Random(seed))))
+    seed = SEED_BASE + (JOB_SEVERAL << 16) + JOB_FORMATS
+    files.append(("job", JOB_SEVERAL, 0, JOB_FORMATS, seed, refused_cases(random.Random(seed))))
+    return files
+
+
 def plan():
     """Every file of the small set: (set, op, mode, fmt, seed, cases)."""
     files = []
@@ -521,18 +955,24 @@ def plan():
                      for a, b in trans_values(op, mode, rng)]
             files.append(("bound", op, mode, fmt, seed, cases))
             files.append(("card", op, mode, fmt, seed, cases))
-    return files
+    return files + job_plan()
 
 
 def build(entry, commit):
     """One planned file's bytes, made at commit."""
     set_name, op, mode, fmt, seed, cases = entry
+    if set_name == "job":
+        recs = [job_record(c, mode) for c in cases]
+        return pack_header(op, mode, fmt, len(recs), seed, commit, set_name, JOB_MINOR, JOB_RECORD_LEN) \
+            + b"".join(recs)
     recs = records_for(op, mode, fmt, cases, by_card=set_name == "card")
     return pack_header(op, mode, fmt, len(recs), seed, commit, set_name) + b"".join(recs)
 
 
 def entry_name(entry):
     set_name, op, mode, fmt = entry[:4]
+    if set_name == "job":
+        return f"job/{job_file_name(op, mode)}"
     return f"{set_name}/{file_name(op, mode, fmt)}"
 
 
@@ -577,7 +1017,8 @@ def readme(listing, sums_hash):
         "Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit them, change the model or the "
         "generator and run it again. Each file was made at the ooap commit its header names (the table below), "
         "and keeps it while its records don't change. The format is [contract (c)](../contracts/vectors.md), "
-        f"version {MAJOR}.{MINOR}.",
+        f"version {MAJOR}.{JOB_MINOR}: the job files' headers name {MAJOR}.{JOB_MINOR}, and the others keep "
+        f"{MAJOR}.{MINOR}'s, whose layout is unchanged.",
         "",
         "- **`edge/`:** chosen cases: ties in each mode, alignment past 24, 32 and 40 bits, total cancellation, "
         "the range's edges, zero, divide by zero, IEEE32's specials, every integer format's limits, and the "
@@ -588,6 +1029,10 @@ def readme(listing, sums_hash):
         "range's edges.",
         "- **`card/`:** the same operands as `bound/`, answered bit for bit by `ref.card`, the card's own "
         "algorithms on the constant ROM (`tools/crom.py`): what every build gives.",
+        "- **`job/`:** the job operations, one file an operation and mode, bit for bit against `ref.jobs` "
+        "element by element: plain runs, PACKED with half offsets and negative strides, results overlapping their "
+        "operands, ACC, COMPLEX, the edges and their exceptions, and in mode `mbf` the refusals (`E_RANGE`, "
+        "`E_HANDLE`, `E_BADJOB`); `refused-mbf.vec` holds the refusals of no one operation.",
         "- **Exactness 0 everywhere else:** bit for bit against `ref.exact`, whose MBF mode takes FADD, FSUB, FMUL "
         "and FDIV from GW-BASIC's own steps (`ref.gw`), and FTOA and ATOF under SINGLE from GW-BASIC's STR$ and VAL "
         "(`ref.gwtext`); FTOA and ATOF in the other modes are the shortest digits and the correctly rounded read.",

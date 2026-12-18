@@ -1,6 +1,6 @@
 # Contract (a): the host interface
 
-**Version 0.1, draft (AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
+**Version 0.2, draft (AP7, 2026-12-18; 0.1 at AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
 below; from `ooap-1.0` it only grows ([the plan, section 3](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#3-the-contracts)).
 
 This is what a host may rely on when it drives the OO-AP: the card's own registers at `+$00-$7F` and their bits;
@@ -237,19 +237,24 @@ doesn't have (its feature bit clear) is answered `E_UNKNOWN`, as the protocol an
 | +18 | STRD | the result's stride |
 | +19 | SCALAR | the scalar register *s*, 0-7 |
 | +20 | PARAM | the operation's own |
-| +21-23 | | reserved, 0 |
+| +21 | FMT | the elements' format, FMT's codes; VCONV, the fixed-point jobs, FTOA, ATOF and SYNC ignore it (**PROPOSED**, 0.2: a 0.1 host's 0 is MBF40) |
+| +22-23 | | reserved, 0 |
 
 **Elements, offsets and strides** (the plan's question 11):
 
 - **An element** is a slot, 8 bytes; with PACKED, a half slot, 4 bytes: bytes 0-3 are half 0, bytes 4-7 half 1.
+  It holds a value in FMT, at its start, loaded as FLD loads and stored as FST stores; a store writes only the
+  format's bytes. With PACKED the format must fit 4 bytes. A pair (COMPLEX) is two elements, re then im, and a
+  stride then counts pairs.
 - **An offset's** bits 0-14 are its slot in the handle; bit 15 (`OOAP_OFF_HALF`) is its half with PACKED, and must
   be 0 without it.
 - **A stride** counts elements, -128 to 127; 0 repeats one element. With PACKED an element's index is
   slot × 2 + half, and the stride steps the index.
 
 **Before it runs** the card checks, and on a failure replies at once with nothing written: an operation it doesn't
-know, a reserved FLAGS bit set, COUNT 0, *s* out of range for the operation, or an offset's half bit without
-PACKED, is `E_BADJOB`; an operation whose routine isn't loaded is `E_NOUCODE`; a handle that doesn't exist is the
+know, a reserved FLAGS bit or +22-23 set, COUNT 0, ACC or COMPLEX where the operation takes neither, *s* out of
+range for the operation, an offset's half bit without PACKED, a format it can't take, or the operation's own
+arguments out of range (docs/ref.md, "Jobs"), is `E_BADJOB`; an operation whose routine isn't loaded is `E_NOUCODE`; a handle that doesn't exist is the
 protocol's `E_HANDLE`; an operand's run past its handle's end is the protocol's `E_RANGE`.
 
 **The mode:** CONTROL's ROUND and SINGLE as they are when the job starts (the plan's question 9).
@@ -324,8 +329,11 @@ would go to D is also added into R[s]; with COMPLEX, an element is a (re, im) pa
 | `$7F` | SYNC | nothing: a marker in the ring |
 | `$80-$BF` | | an overlay's own operations, defined by the overlay, not by this contract |
 
-Any other number is `E_BADJOB`. The vectors for jobs come with vectors 0.2 (AP7); until then a job operation's
-detail beyond this table is [design.md](../docs/design.md#vector-memory-and-jobs)'s.
+Any other number is `E_BADJOB`. Each operation's steps, element by element, which operations take ACC and
+COMPLEX, and their own arguments' checks (FFTPASS's COUNT a power of 2 and PARAM below its log, MATMUL's STRA and
+STRB 1-127, FTOA's and ATOF's COUNT 1, VGATHER's PARAM its indices' format) are
+[docs/ref.md, "Jobs"](../docs/ref.md#jobs-ap7-2026-12-18) (AP7, **PROPOSED**); the job vectors are contract (c)
+0.2's.
 
 ## The class's errors
 
@@ -369,6 +377,11 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
   folder with the release's commit, since a committed file can't name the commit it is in.
 
 ## Change log
+
+- **0.2 (2026-12-18, AP7), PROPOSED:** JOB's +21 is FMT, the elements' format (it was reserved, so a 0.1 host's
+  JOB means MBF40); +22-23 stay reserved and are checked. JOB's `E_BADJOB` covers ACC and COMPLEX where an
+  operation doesn't take them, a format it can't take, and the operations' own arguments. The operations' steps in
+  element order are docs/ref.md's "Jobs". `OOAP_J_FMT` in host.toml.
 
 - **0.1 (2026-12-06, AP2):** first draft, from oo-2's "The OO-AP" (batch 5) and the OO-1's design, with the plan's
   decisions: CONTROL `$02` after a reset; JOB's offsets' bit 15 the packed half and strides in elements; JOB's

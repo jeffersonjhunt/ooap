@@ -99,7 +99,7 @@ the sign, exponent and mantissa, by the format latch: FMT's codes, and 8, its ow
   exponent unbiased (MBF's byte less 128; IEEE's field less 126, so IEEE's infinities and NaNs give 129); a zero (an
   MBF exponent byte 0, an IEEE exponent field 0) gives 0, exponent 0, sign 0. MBF64's 56 bits give their top 40,
   the other 16 ORed into bit 0. An integer gives its magnitude, exponent 40, and its sign; FIXED the same with
-  exponent 24. Formats 9-15 give 0.
+  exponent 24. Formats 9-15 give 0 (AP7 proposes 9 and 10, [below](#a-jobs-arguments-the-format-latch-between-elements-and-text-ap7)).
 - **Storing** (HOST OPBUF, VMEM's writes): the mantissa's Y, the exponent's Y and R[A]'s sign, placed by the same
   rules backwards; a mantissa of 0 writes the format's zero. MBF32 and IEEE32 take bits 38-16, MBF40 38-8, MBF64
   38-8 then zeros; an integer the mantissa's low bits, negated with the sign. Only the format's bytes change. The
@@ -212,13 +212,59 @@ calls a scalar command's routine by CJS and CJV (it returns by CRTN with DONE) a
 with JOBEND back to the loop), BADOP for every CMD contracts/host.md doesn't have, NOP, and the job SYNC. A scalar
 command between a job's elements is the same call, from the job's loop (AP8).
 
+## A job's arguments, the format latch between elements, and text (AP7)
+
+**PROPOSED (AP7), for the owner;** AP6 left these three for AP7 to settle with the jobs' reference
+([docs/ref.md, "Jobs"](ref.md#jobs-ap7-2026-12-18)). Nothing here changes `microword.py`'s fields or codes: each
+uses the format latch's free codes 9-15, which load 0 today. AP8 builds them, in `microword.py` and `usim.py`
+together, before the freeze.
+
+**1. How a job's FLAGS and PARAM reach the microcode.**
+
+- **What the front end sets** when a job passes its checks: the address units (each pointer's index, its stride,
+  PACKED's halves), the element counter (COUNT), the format latch (JOB's FMT; for VCONV, PARAM's low nibble), and
+  a **job argument latch** holding OP, FLAGS, SCALAR, PARAM and FMT. Then "job pending", and JMAP. SCALAR already
+  reaches the slices through RSEL (above).
+- **How the microcode reads the latch:** format code **9, JOBARG**. With the format latch at 9, DSRC OPBUF takes the
+  job argument latch instead of OPBUF, as an integer: D's bytes 0-4 are FLAGS, PARAM, SCALAR, FMT and OP, the
+  exponent 40, the sign 0. A routine that needs them starts with LDFMT 9, one word that writes D into R12 (the
+  jobs' scratch), and LDFMT back from R12's FMT byte; ACC and COMPLEX are then tests of R12 (AND with IMM, Z). A
+  routine that needs none of them reads nothing.
+- **Why this way:** DSRC's eight codes and COND's sixteen are all used; the discrete build's Am2901s can't be
+  written from outside the slices, so the front end can't put the arguments in R12 itself; and choosing a routine
+  for each combination of the flags through the mapping RAM would take an entry for each operation and
+  combination. The crossbar's free format codes cost no microword bits. The alternative, DSRC widened to 4 bits
+  from the reserved bit 0, costs the last spare bit for one read a job.
+
+**2. A scalar command served between a job's elements overwrites the format latch.**
+
+- **Recommendation: the hardware does nothing; the job's loop restores what it needs.** A scalar command's routine
+  may change the format latch, the ROM index, Q, sticky, the flags, the Y and E latches and the multiplier's latches.
+  The rule for job routines: across the element boundary where a command may be served, the job's state lives only
+  in R12-R15, the address units and the element counter.
+- The loop tests "host command pending" (COND `A`) at each element's end and calls the served command as the idle
+  loop does (CJS to a CJV). Its return lands on a restore of two or three words: LDFMT from R12's FMT, and LDROM
+  where the routine indexes the ROM. A job with no scalar traffic never runs it.
+- **The alternative,** a second format latch owned by the job, chosen by the crossbar while a job's VMEM access
+  runs, is more logic in three builds (the RTL, the discrete crossbar's control, the HLE's model) to save those
+  words, and the ROM index would still need its restore. Not recommended.
+
+**3. A path for the microcode to read text (ATOF), and to write it to vector memory (the job's FTOA).**
+
+- Format code **10, BYTE:** with the format latch at 10,
+  - DSRC OPBUF gives TEXT's byte at the text pointer, and DSRC VMEM byte (pointer mod 8) of vector memory's
+    latch, each as an unsigned integer in D's low byte (the exponent 40, the sign 0), and the read steps the
+    pointer;
+  - a VMEM write writes Y's low byte to byte (pointer mod 8) of the slot alone, and steps the pointer.
+- **The text pointer** goes to 0 at each CMD (HOST TEXT's, as now), and at a job's start to its offset's byte in
+  the slot (4 for a packed half 1). The job's routine steps the address unit (RDA+, WRD+) each time the pointer
+  passes a slot's end.
+- So the scalar ATOF reads TEXT, the job's ATOF reads vector memory, and the job's FTOA writes it, with one routine
+  each way: only the format latch and the DSRC code differ. HOST TEXT stays the scalar FTOA's write. The front end
+  copying TEXT to and from vector memory, the alternative, would share TEXT between a job and the scalar commands
+  served inside it.
+
 ## Open for AP8, before the freeze
 
-- **ATOF's input:** no D source reads TEXT. **Decided:** AP8's FTOA/ATOF group adds one (TEXT's byte at its
-  pointer, on a DSRC code shared by the format latch's own code), or the front end copies TEXT to vector memory.
-- **A job's arguments** (FLAGS, PARAM, the format) reach the front end; how the microcode reads them (the format
-  latch takes the format; FLAGS's ACC and COMPLEX, and PARAM, need a path) is AP8's kernel's, with AP7's job
-  reference.
-- **The format latch between elements:** a scalar command served between a job's elements sets it to FMT; the job's
-  loop loads its own again (LDFMT) after the call, or AP8 gives the job a latch of its own.
+- **The three above,** once the owner has decided them.
 - **The microcycle counts** of everything here are the microcode's to measure (spec, section 3).

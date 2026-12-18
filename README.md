@@ -39,7 +39,8 @@ basic operations (`ref/`, its rules in [docs/ref.md](docs/ref.md)), the first te
 consumer pins and vendors by (`tools/check_pin.py`, `tools/make_vendor.py`); AP5 added the transcendentals' reference
 and the constant ROM (`ref/card.py`, `tools/crom.py`); AP6 added the microword, the microassembler and simulator
 (`tools/microword.py`, `tools/uasm.py`, `tools/usim.py`), the kernel's skeleton (`ucode/`) and the first firmware image
-(`tools/make_fw.py`); the release is `ooap-0.4` ([CHANGELOG.md](CHANGELOG.md)).
+(`tools/make_fw.py`); AP7 adds the job operations' reference (`ref/jobs.py`) and the job vectors (`vectors/job/`),
+with host and vectors 0.2 proposed; the release is `ooap-0.4` ([CHANGELOG.md](CHANGELOG.md)).
 
 **Setting up and checking** (mpmath, the tools' one dependency, goes in an uncommitted virtualenv):
 
