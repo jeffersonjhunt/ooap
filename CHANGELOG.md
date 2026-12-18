@@ -3,7 +3,10 @@
 ooap's releases, newest first. Each release's full notes (its contracts' versions and how a consumer takes it) are
 on its tag's Gitea release.
 
-## Unreleased (AP6, for `ooap-0.4`)
+## 0.4 (2026-12-18, tag `ooap-0.4`)
+
+0.3 with AP6: the microword, the microassembler, the simulator and the kernel's skeleton, and the first firmware
+image. Contracts: host 0.1, firmware 0.1 (first in a release), vectors 0.1 (unchanged), gwbasic 0.1.
 
 - Firmware contract (b) 0.1 made real: the first image, by `tools/make_fw.py` (`ap-<major>.<minor>.<build>.fw`), and
   `tools/mcfile.py`, which writes and loads the `.MC` file and the `OOFW` image as the contract says. The constant
