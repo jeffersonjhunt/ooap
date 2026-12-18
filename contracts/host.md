@@ -237,7 +237,7 @@ doesn't have (its feature bit clear) is answered `E_UNKNOWN`, as the protocol an
 | +18 | STRD | the result's stride |
 | +19 | SCALAR | the scalar register *s*, 0-7 |
 | +20 | PARAM | the operation's own |
-| +21 | FMT | the elements' format, FMT's codes; VCONV, the fixed-point jobs, FTOA, ATOF and SYNC ignore it (**PROPOSED**, 0.2: a 0.1 host's 0 is MBF40) |
+| +21 | FMT | the elements' format, FMT's codes; VCONV, the fixed-point jobs, FTOA, ATOF and SYNC ignore it (0.2: a 0.1 host's 0 is MBF40) |
 | +22-23 | | reserved, 0 |
 
 **Elements, offsets and strides** (the plan's question 11):
@@ -332,7 +332,7 @@ would go to D is also added into R[s]; with COMPLEX, an element is a (re, im) pa
 Any other number is `E_BADJOB`. Each operation's steps, element by element, which operations take ACC and
 COMPLEX, and their own arguments' checks (FFTPASS's COUNT a power of 2 and PARAM below its log, MATMUL's STRA and
 STRB 1-127, FTOA's and ATOF's COUNT 1, VGATHER's PARAM its indices' format) are
-[docs/ref.md, "Jobs"](../docs/ref.md#jobs-ap7-2026-12-18) (AP7, **PROPOSED**); the job vectors are contract (c)
+[docs/ref.md, "Jobs"](../docs/ref.md#jobs-ap7-2026-12-18) (AP7, decided 2026-12-18); the job vectors are contract (c)
 0.2's.
 
 ## The class's errors
@@ -378,7 +378,7 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
 
 ## Change log
 
-- **0.2 (2026-12-18, AP7), PROPOSED:** JOB's +21 is FMT, the elements' format (it was reserved, so a 0.1 host's
+- **0.2 (2026-12-18, AP7), decided by the owner:** JOB's +21 is FMT, the elements' format (it was reserved, so a 0.1 host's
   JOB means MBF40); +22-23 stay reserved and are checked. JOB's `E_BADJOB` covers ACC and COMPLEX where an
   operation doesn't take them, a format it can't take, and the operations' own arguments. The operations' steps in
   element order are docs/ref.md's "Jobs". `OOAP_J_FMT` in host.toml.

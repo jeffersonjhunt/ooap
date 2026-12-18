@@ -91,7 +91,7 @@ class ModelError(Exception):
 
 @dataclass
 class Job:
-    """JOB's 24 bytes (contracts/host.md, "JOB"); +21 FMT is PROPOSED (AP7)."""
+    """JOB's 24 bytes (contracts/host.md, "JOB"); +21 FMT came with AP7 (host 0.2)."""
     op: int
     flags: int = 0
     count: int = 1

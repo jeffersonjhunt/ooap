@@ -275,7 +275,7 @@ order with no host involvement.
 
 **JOB** (the protocol's class command `$20`) carries what the OO-1's 16-byte descriptor did, with its slot
 indices made handles and offsets: the operation, FLAGS (accumulate, complex, packed), COUNT, three handles and
-their first elements, three strides, the scalar register, the operation's parameter, and the elements' format (PROPOSED at AP7). Its layout, the offsets'
+their first elements, three strides, the scalar register, the operation's parameter, and the elements' format (AP7). Its layout, the offsets'
 half bit, the strides counted in elements, its checks and its REPLY are [contracts/host.md,
 "JOB"](../contracts/host.md#job-20-len-24); how it runs is [the spec's section 7](spec.md#7-jobs-and-overlays). The
 design's choices:

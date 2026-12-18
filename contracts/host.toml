@@ -456,7 +456,7 @@ doc = "the operation's own"
 [[group.item]]
 name = "J_FMT"
 value = 21
-doc = "the elements' format, OOAP_FMT_* (PROPOSED, host 0.2)"
+doc = "the elements' format, OOAP_FMT_* (host 0.2)"
 [[group.item]]
 name = "J_LEN"
 value = 24

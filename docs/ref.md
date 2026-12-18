@@ -164,11 +164,11 @@ match it bit for bit; `ref.exact` measures it.
 **Status: for the owner's review.** `ref.jobs` ([ref/jobs.py](../ref/jobs.py)) runs a JOB as every build must:
 its checks, then its elements one at a time, in index order, each made by the scalar steps above and written to
 vector memory before the next element is read. JOB's layout is [contract (a)'s](../contracts/host.md#job-20-len-24);
-these are the rules behind it. Everything marked **PROPOSED** is a choice the spec and the plan left open.
+these are the rules behind it. The choices the spec and the plan left open were decided by the owner on 2026-12-18, as written here.
 
 **What an element is**
 
-- **The elements' format** is JOB's new byte +21, FMT, with contract (a)'s codes (**PROPOSED**, host 0.2). The JOB
+- **The elements' format** is JOB's new byte +21, FMT, with contract (a)'s codes (host 0.2). The JOB
   layout had no format, and the scalar unit's FMT register can't serve: a host writes it before every scalar
   command, and a queued job starts when the ring reaches it. A JOB of host 0.1 sends 0 there, which is MBF40.
   VCONV takes its two formats from PARAM instead, and VFXMUL, VFXDIV and VFXRECIP, FTOA, ATOF and SYNC ignore FMT.
@@ -195,13 +195,13 @@ these are the rules behind it. Everything marked **PROPOSED** is a choice the sp
   and correctly rounded in nearest-even mode; FSQRT and the transcendentals are `ref.exact`'s and `ref.card`'s.
   Each step rounds its own result; nothing is held wider between steps.
 - **A sum** starts from 0 and adds in element order (VSUM, VDOT, MATMUL's and MAT4's dot products). With ACC, VSUM
-  and VDOT start from R[s] instead (**PROPOSED**).
+  and VDOT start from R[s] instead.
 
 **The operations' steps** (R[s] is SCALAR's register; "+", "−", "×" and "÷" are the scalar unit's)
 
 | OP | Each element |
 |---|---|
-| VCOPY | D = A, a load and a store in FMT (**PROPOSED**: not a byte copy, which is the protocol's MEM_COPY) |
+| VCOPY | D = A, a load and a store in FMT (not a byte copy, which is the protocol's MEM_COPY) |
 | VFILL | D = R[s]; with COMPLEX, (R[s], R[s+1]) |
 | VCONV | D = A, loaded in PARAM's low nibble's format and stored in its high nibble's |
 | VADD, VSUB, VMUL, VDIV | D = A + B, A − B, A × B, A ÷ B |
@@ -213,7 +213,7 @@ these are the rules behind it. Everything marked **PROPOSED** is a choice the sp
 | VSUM | R[s] = R[s] + A, from 0 (or R[s] with ACC) |
 | VDOT | R[s] = R[s] + (A × B), from 0 (or R[s] with ACC) |
 | VMAX, VMIN | R[s] the largest or smallest A, R[s+1] its element index (the first, on a tie: a later one replaces it only when strictly larger or smaller) |
-| VGATHER | D = B's element BOFF + *i* × STRB, where *i* is A loaded in PARAM's low nibble's format and truncated toward 0 (**PROPOSED**); an *i* outside B's handle gives the format's 0 and OPERR. PARAM's high nibble is 0 |
+| VGATHER | D = B's element BOFF + *i* × STRB, where *i* is A loaded in PARAM's low nibble's format and truncated toward 0; an *i* outside B's handle gives the format's 0 and OPERR. PARAM's high nibble is 0 |
 | VSQRT, VSIN, VCOS, VEXP, VLN | D = f(A) |
 | VATAN2 | D = (atan2(A, B), the magnitude): FATAN2 with A as y and B as x |
 | VPOLY | D = Horner's rule: *r* = B's element 0; then *r* = (*r* × A) + B's element *c*, for *c* = 1 to PARAM, B's elements BOFF + *c* × STRB |
@@ -231,9 +231,9 @@ these are the rules behind it. Everything marked **PROPOSED** is a choice the sp
 - **FFTPASS's twiddles** are the host's: the pass takes B's pairs as they are, so the sign of the transform is the
   host's choice. A whole transform is BITREV, then passes 0 to log₂ COUNT − 1.
 - **FTOA and ATOF take 32 bytes** at their offset in the range check, TEXT's size, though FTOA's text and its NUL are shorter.
-  They are one number a job (**PROPOSED**): the contract names R[s] alone.
+  They are one number a job: the contract names R[s] alone.
 
-**Which operations take ACC and COMPLEX** (**PROPOSED**; otherwise either flag is `E_BADJOB`)
+**Which operations take ACC and COMPLEX** (otherwise either flag is `E_BADJOB`)
 
 - **ACC:** VCOPY, VCONV, VADD, VSUB, VMUL, VDIV, VSQRT, VSIN, VCOS, VEXP, VLN and VPOLY add each result, as it is
   before its store, into R[s] (and im into R[s+1]); VSUM and VDOT start from R[s]. Not the operations that read R[s]

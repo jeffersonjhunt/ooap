@@ -6,5 +6,5 @@ gwbasic   0.1
 # its document. "-" is a contract drafted but not yet in a release. gwbasic's came with AP4 (its first data):
 # ooap-0.2 is the first release to carry it; ooap-0.1 lists it as "-". firmware's came with AP6, the first image
 # (make_fw.py): ooap-0.4 is the first release to carry it.
-# host 0.2 (JOB's FMT) and vectors 0.2 (the job records) came with AP7, PROPOSED for the owner: ooap-0.5 would be
+# host 0.2 (JOB's FMT) and vectors 0.2 (the job records) came with AP7, decided by the owner on 2026-12-18: ooap-0.5 is
 # the first release to carry them.

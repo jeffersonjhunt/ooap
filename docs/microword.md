@@ -214,7 +214,7 @@ command between a job's elements is the same call, from the job's loop (AP8).
 
 ## A job's arguments, the format latch between elements, and text (AP7)
 
-**PROPOSED (AP7), for the owner;** AP6 left these three for AP7 to settle with the jobs' reference
+**Decided (AP7) by the owner on 2026-12-18, open to revision before AP8 freezes the microword;** AP6 left these three for AP7 to settle with the jobs' reference
 ([docs/ref.md, "Jobs"](ref.md#jobs-ap7-2026-12-18)). Nothing here changes `microword.py`'s fields or codes: each
 uses the format latch's free codes 9-15, which load 0 today. AP8 builds them, in `microword.py` and `usim.py`
 together, before the freeze.

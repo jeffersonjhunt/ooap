@@ -75,7 +75,7 @@ by its format and the result stored by the record's result format.
 
 ## Job files (0.2)
 
-**PROPOSED (AP7):** 0.2 adds job files beside 0.1's scalar files, whose layout, and whose headers, are unchanged:
+**Decided (AP7, the owner, 2026-12-18):** 0.2 adds job files beside 0.1's scalar files, whose layout, and whose headers, are unchanged:
 a reader of 0.2 reads both. A job file is the same 128-byte header and then job records, each carrying its own
 length, since a job's handles differ in size.
 
@@ -166,7 +166,7 @@ length, since a job's handles differ in size.
 
 ## Change log
 
-- **0.2, AP7 (2026-12-18), PROPOSED:** job files: the header's record length 0 and format `$FF`, the job record
+- **0.2, AP7 (2026-12-18), decided by the owner:** job files: the header's record length 0 and format `$FF`, the job record
   with the JOB, R0-R7 before and after, the REPLY, and each handle's bytes before and after; the set `job`. The
   scalar files are unchanged, their headers still 0.1's, so contract (d)'s CRCs of them hold.
 
