@@ -5,8 +5,14 @@
     tools/vecgen.py --check VECDIR            regenerate it with the commit its files name, and compare byte for byte
 
 AP3's set: the basic operations of ref.exact. "edge" holds chosen cases, "basic" seeded random ones; a file is one
-operation, one mode and one operands' format. Without --commit the commit is the checkout's HEAD. The standard
-library only (ref.exact is too).
+operation, one mode and one operands' format. AP5 adds FTOA and ATOF in MBF mode with SINGLE (GW-BASIC's STR$ and
+VAL, in "edge" and "basic"), and the transcendentals' bounds against their true values ("bound": chosen and seeded
+cases in one file, exactness n). Without --commit the commit is the checkout's HEAD.
+
+A file keeps the commit that made it while its bytes would be the same: writing into a folder that holds the set
+already rewrites only the files whose records change, so the files contract (d)'s data answer (by their CRC-32)
+stay as they are. The check makes each file again with the commit it names. The transcendentals take mpmath, so
+this runs in the tools' virtualenv (README).
 """
 
 import argparse
@@ -58,15 +64,19 @@ def pack_header(op, mode, fmt, count, seed, commit, set_name):
     return bytes(h)
 
 
-def pack_record(op, mode, fmt, a, b, result, errcode, result_fmt):
+def pack_record(op, mode, fmt, a, b, result, errcode, result_fmt, result2=b"", exact=0, text=b""):
     r = bytearray(RECORD_LEN)
     struct.pack_into("<HBB", r, 0, op, mode, fmt)
     r[4:12] = pad8(a)
     r[12:20] = pad8(b)
     r[20:28] = pad8(result)
+    r[28:36] = pad8(result2)
     r[36] = errcode
-    r[37] = 0                       # exactness: bit for bit
+    r[37] = exact                   # 0: bit for bit; n: within n ulps of the result, the true value rounded
     r[38] = result_fmt
+    if len(text) > 31:
+        raise ValueError("TEXT is 32 bytes, NUL-terminated")
+    r[48:48 + len(text)] = text
     return bytes(r)
 
 
@@ -299,12 +309,126 @@ def dedupe(items):
 # --- The set ----------------------------------------------------------------------------------------------------------
 
 def records_for(op, mode, fmt, cases):
-    """cases: (A, B, result format). Each answered by ref.exact."""
+    """cases: (A, B, result format), or (A, B, result format, text in). Each answered by ref.exact; a
+    transcendental's record is its bound: the true value rounded, within bound() ulps."""
     out = []
-    for a, b, rfmt in cases:
-        result, err = x.execute(op, mode, fmt, a, b, rfmt)
-        out.append(pack_record(op, mode, fmt, a, b, result, err, rfmt))
+    for case in cases:
+        a, b, rfmt = case[:3]
+        text = case[3] if len(case) > 3 else b""
+        result, result2, err, text_out = x.run(op, mode, fmt, a, b, rfmt, text)
+        exact = bound(op, mode, fmt, b) if op in x.TRANSCENDENTALS else 0
+        out.append(pack_record(op, mode, fmt, a, b, result, err, rfmt, result2, exact, text_out.rstrip(b"\0")))
     return out
+
+
+# --- AP5: the transcendentals' bounds, FTOA and ATOF ------------------------------------------------------------------
+
+TRIG = (x.FSIN, x.FCOS, x.FTAN)
+TRIG_LIMIT = 2 ** 20                # the plan's bound holds for |x| <= 2^20; beyond, the error is recorded, not bound
+RANDOM_TRANS, RANDOM_FTOA, RANDOM_ATOF = 64, 128, 128
+
+
+def bound(op, mode, fmt, b):
+    """A record's ulps: 1 (the plan's section 5), and 2 for FTAN near a pole, taken as |cos x| < 2^-8 (PROPOSED)."""
+    if op == x.FTAN:
+        v, _ = x.load(fmt, pad8(b), mode)
+        if abs(x.transcendental(x.FCOS, v, x.ROUND)[0]) < F(1, 256):
+            return 2
+    return 1
+
+
+def trans_format(mode):
+    """A transcendental's operands and result: MBF40 for the 32-bit register, MBF32 under SINGLE (stored exactly)."""
+    return x.MBF32 if mode & x.SINGLE else x.MBF40
+
+
+def trans_values(op, mode, rng):
+    """(A, B) values, chosen then seeded: inside the bound's domain, and clear of the range's edges by far more than
+    the bound, so a result within it has the same flags."""
+    bits = 24 if mode & x.SINGLE else 32
+    pi = F(884279719003555, 2 ** 48)                  # near pi; rounded to the register below
+    chosen = [F(0), F(1), F(-1), F(1, 2), F(-1, 2), F(2), F(3), F(10), F(-10), F(100), F(1, 2 ** 20), F(-1, 2 ** 20),
+              F(1, 2 ** 100), x.TINY, F(2 ** 19), F(2 ** 20), F(-2 ** 20), pi / 2, -pi / 2, pi, pi / 4, 3 * pi / 2,
+              F(355, 113), F(710, 113) / 2, F(13, 10)]
+    if op == x.FEXP:
+        chosen = [F(0), F(1), F(-1), F(1, 2), F(-1, 2), F(10), F(-10), F(88), F(-88), F(89), F(-89), F(100),
+                  F(-100), F(2 ** 30), F(-2 ** 30), F(1, 2 ** 40), F(-1, 2 ** 40), x.TINY, x.max_value(bits),
+                  -x.max_value(bits), F(693147, 10 ** 6), F(45)]
+    elif op == x.FLN:
+        chosen = [F(1), F(2), F(1, 2), F(10), F(3), F(1, 3), F(2 ** 100), F(1, 2 ** 100), x.TINY,
+                  x.max_value(bits), 1 + F(1, 2 ** 20), 1 - F(1, 2 ** 20), F(0), F(-1), -x.TINY, F(27183, 10000)]
+    elif op == x.FATAN:
+        chosen += [F(2 ** 100), -F(2 ** 100), x.max_value(bits), -x.max_value(bits)]
+    pairs = []
+    if op == x.FATAN2:
+        ys = [F(0), F(1), F(-1), F(3), F(-4), F(1, 2 ** 60), F(2 ** 60), x.max_value(bits) / 4]
+        pairs = [(y, xv) for y in ys for xv in (F(0), F(1), F(-1), F(4), F(-3), F(1, 2 ** 60), F(2 ** 60))]
+        pairs += [(x.max_value(bits), x.max_value(bits))]  # the magnitude saturates: OVF
+    else:
+        pairs = [(F(0), v) for v in chosen]
+    out = [(x.round_bits(a, bits, "even"), x.round_bits(b, bits, "even")) for a, b in pairs]
+    for _ in range(RANDOM_TRANS):
+        if op == x.FEXP:
+            b = F(rng.randint(-88 * 2 ** 20, 88 * 2 ** 20), 2 ** 20)
+        elif op == x.FLN:
+            b = F(rng.getrandbits(bits) | 1 << (bits - 1), 2 ** bits) * F(2) ** rng.randint(-120, 120)
+        elif op in TRIG:
+            b = F(rng.getrandbits(bits) | 1 << (bits - 1), 2 ** bits) * F(2) ** rng.randint(-24, 20)
+        else:
+            b = F(rng.getrandbits(bits) | 1 << (bits - 1), 2 ** bits) * F(2) ** rng.randint(-60, 60)
+        if rng.getrandbits(1) and op != x.FLN:
+            b = -b
+        a = F(0)
+        if op == x.FATAN2:
+            a = F(rng.getrandbits(bits) | 1 << (bits - 1), 2 ** bits) * F(2) ** rng.randint(-60, 60)
+            a = -a if rng.getrandbits(1) else a
+        out.append((x.round_bits(a, bits, "even"), x.round_bits(b, bits, "even")))
+    if op in TRIG:
+        out = [(a, b) for a, b in out if abs(b) <= TRIG_LIMIT]
+    return out
+
+
+def ftoa_values(rng):
+    """Singles whose STR$ tests $FOUT: every power of ten, the fixed and E formats' boundaries, the digits' .5,
+    trailing zeros, the range's ends; then seeded ones across the range and within 2^+-30."""
+    vals = [F(0), F(1), F(-1), F(5, 2), F(-5, 2), F(1, 3), F(2, 3), F(-1, 3), F(1, 10), F(1, 100), F(15, 1000),
+            F(1234567), F(12345678), F(9999999), F(10 ** 7), F(999999), F(1000000), F(16777215), F(16777216),
+            F(9999999, 10), F(9999995, 10 ** 13), F(1, 10 ** 7), F(1, 10 ** 8), F(15, 10 ** 9), F(123456789, 10 ** 12),
+            F(14142136, 10 ** 7), F(31415927, 10 ** 7), F(27182818, 10 ** 7), F(1, 2), F(1, 2 ** 20), F(2 ** 30),
+            F(99999995, 10 ** 8), F(9999999, 10 ** 14), F(999999949, 1000), x.max_value(24), -x.max_value(24),
+            x.TINY, -x.TINY, F(65536), F(-32768), F(1, 16), F(5, 4)]
+    vals += [F(10) ** k for k in range(-38, 39)]
+    out = [x.round_bits(v, 24, "even") for v in vals]
+    for _ in range(RANDOM_FTOA):
+        power = rng.randint(-30, 30) if rng.random() < 0.75 else rng.randint(-127, 127)
+        v = F(rng.getrandbits(23) | 1 << 23, 2 ** 24) * F(2) ** power
+        out.append(-v if rng.getrandbits(1) else v)
+    return dedupe(out)
+
+
+ATOF_EDGE = ["0", "-0", "1", "-1", "+5", "  -3", ".5", "0.1", "1.5E+10", "1e5", "1E-5", "123.456", ".000001",
+             "1E-38", "1.17549E-38", "2.938736E-39", "2.938735E-39", "1e-39", "1E-45", "1E38", "1.7E38",
+             "1.701412E+38", "1.8E38", "1E39", "-1E39", "1E400", "1E-400", "9999999", "16777217", "33554433",
+             "0.30000001", "1.0000000596046448", "3.14159265358979323846", "99999999999999999999",
+             "123456789012345678901", "  12  ", "1,000", "12E3X", "1D2", "1D-2", "1E", "1E+", "1E-", "--1", "+-1",
+             "1.2.3", "12abc", "", " ", "1 2 3", "1 . 5", "1E 2", "1.5!", "100%", "2.5#", "1ELSE", "1EQV", "1e+0l",
+             "7.5E-1", "1.25e1", "4294967296", "0.000000000000000001", "6.02E23", "1E-37", "1E-76", "1E-77"]
+
+
+def atof_texts(rng):
+    """VAL's texts: the chosen ones (signs, spaces, exponents, the special characters, overflow and underflow,
+    CSNG's halves), then seeded ones, all within the 23 characters contract (d)'s runner takes."""
+    texts = list(ATOF_EDGE)
+    for _ in range(RANDOM_ATOF):
+        digits = "".join(rng.choice("0123456789") for _ in range(rng.randint(1, 12)))
+        point = rng.randint(0, len(digits))
+        t = digits[:point] + ("." if rng.getrandbits(1) else "") + digits[point:]
+        if rng.getrandbits(1):
+            t += rng.choice("EeDd") + rng.choice(["", "+", "-"]) + str(rng.randint(0, 40))
+        if rng.getrandbits(2) == 0:
+            t = "-" + t
+        texts.append(t[:23])
+    return [t.encode("ascii") for t in dedupe(texts)]
 
 
 def plan():
@@ -347,81 +471,143 @@ def plan():
         if op == x.FXRECIP:
             rand = [(a, 0) for a, _ in rand]
         files.append(("basic", op, 0, x.FIXED, seed, [(opbuf(a, b), b"", x.FIXED) for a, b in rand]))
+    # AP5: FTOA and ATOF, GW-BASIC's STR$ and VAL, in MBF mode with SINGLE, MBF32
+    for op in (x.FTOA, x.ATOF):
+        seed = SEED_BASE + (op << 16) + (x.SINGLE << 8) + x.MBF32
+        rng = random.Random(seed)
+        if op == x.FTOA:
+            vals = ftoa_values(rng)
+            n = len(vals) - RANDOM_FTOA
+            cases = [(x.encode(x.MBF32, v)[:4], b"", x.MBF32) for v in vals]
+        else:
+            texts = atof_texts(rng)
+            n = len(ATOF_EDGE)
+            cases = [(b"", b"", x.MBF32, t) for t in texts]
+        files.append(("edge", op, x.SINGLE, x.MBF32, 0, cases[:n]))
+        files.append(("basic", op, x.SINGLE, x.MBF32, seed, cases[n:]))
+    # AP5: the transcendentals' bounds against the true value
+    for op in x.TRANSCENDENTALS:
+        for mode in x.MODES:
+            fmt = trans_format(mode)
+            seed = SEED_BASE + (op << 16) + (mode << 8) + fmt
+            rng = random.Random(seed)
+            cases = [(x.encode(fmt, a)[:x.FORMAT_BYTES[fmt]], x.encode(fmt, b)[:x.FORMAT_BYTES[fmt]], fmt)
+                     for a, b in trans_values(op, mode, rng)]
+            files.append(("bound", op, mode, fmt, seed, cases))
     return files
 
 
+def build(entry, commit):
+    """One planned file's bytes, made at commit."""
+    set_name, op, mode, fmt, seed, cases = entry
+    recs = records_for(op, mode, fmt, cases)
+    return pack_header(op, mode, fmt, len(recs), seed, commit, set_name) + b"".join(recs)
+
+
+def entry_name(entry):
+    set_name, op, mode, fmt = entry[:4]
+    return f"{set_name}/{file_name(op, mode, fmt)}"
+
+
 def generate(outdir, commit):
-    """Write the small set into outdir. Returns [(relative path, records, sha256)]."""
+    """Write the small set into outdir: a file there already keeps its commit, and its bytes, when the model would
+    make the same records. Returns [(relative path, records, sha256, bytes, commit)]."""
     outdir = pathlib.Path(outdir)
     listing = []
-    for set_name, op, mode, fmt, seed, cases in plan():
-        recs = records_for(op, mode, fmt, cases)
-        data = pack_header(op, mode, fmt, len(recs), seed, commit, set_name) + b"".join(recs)
-        rel = f"{set_name}/{file_name(op, mode, fmt)}"
+    for entry in plan():
+        rel = entry_name(entry)
         path = outdir / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-        listing.append((rel, len(recs), hashlib.sha256(data).hexdigest(), len(data)))
+        data = None
+        if path.exists():
+            old = path.read_bytes()
+            made_at = old[32:72].decode("ascii", "replace")
+            if len(made_at) == 40 and build(entry, made_at) == old:
+                data = old
+        if data is None:
+            data = build(entry, commit)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        listing.append((rel, struct.unpack_from("<I", data, 20)[0], hashlib.sha256(data).hexdigest(), len(data),
+                        data[32:72].decode("ascii")))
     listing.sort()
-    sums = "".join(f"{h}  {rel}\n" for rel, _, h, _ in listing)
-    (outdir / "SHA256SUMS").write_text(sums)
-    (outdir / "README.md").write_text(readme(listing, commit, hashlib.sha256(sums.encode()).hexdigest()))
+    write_index(outdir, listing)
     return listing
 
 
-def readme(listing, commit, sums_hash):
-    total_recs = sum(n for _, n, _, _ in listing)
-    total_bytes = sum(b for _, _, _, b in listing)
+def write_index(outdir, listing):
+    sums = "".join(f"{h}  {rel}\n" for rel, _, h, _, _ in listing)
+    (outdir / "SHA256SUMS").write_text(sums)
+    (outdir / "README.md").write_text(readme(listing, hashlib.sha256(sums.encode()).hexdigest()))
+
+
+def readme(listing, sums_hash):
+    total_recs = sum(n for _, n, _, _, _ in listing)
+    total_bytes = sum(b for _, _, _, b, _ in listing)
+    commits = sorted({c for *_, c in listing})
     lines = [
         "# The OO-AP's test vectors: the small set",
         "",
-        f"Made by `tools/vecgen.py` from the reference model (`ref.exact`) at ooap commit `{commit}`; don't edit "
-        "them, change the model or the generator and run it again. The format is "
-        "[contract (c)](../contracts/vectors.md), version " + f"{MAJOR}.{MINOR}.",
+        "Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit them, change the model or the "
+        "generator and run it again. Each file was made at the ooap commit its header names (the table below), "
+        "and keeps it while its records don't change. The format is [contract (c)](../contracts/vectors.md), "
+        f"version {MAJOR}.{MINOR}.",
         "",
         "- **`edge/`:** chosen cases: ties in each mode, alignment past 24, 32 and 40 bits, total cancellation, "
         "the range's edges, zero, divide by zero, IEEE32's specials, every integer format's limits, and the "
-        "fixed-point clamp on both sides.",
+        "fixed-point clamp on both sides; STR$'s formats and VAL's syntax.",
         "- **`basic/`:** seeded random cases; each file's header holds its seed.",
-        "- **Every record is exact (exactness 0):** AP3's operations are all bit for bit against `ref.exact`, "
-        "whose MBF mode takes FADD, FSUB, FMUL and FDIV from GW-BASIC's own steps (`ref.gw`). "
-        "No transcendental is here yet, so there are no error distributions to record.",
+        "- **`bound/`:** the transcendentals against their true values (exactness 1, and 2 for FTAN near a pole): "
+        "chosen and seeded cases in one file, |x| <= 2^20 for FSIN, FCOS and FTAN, every result clear of the "
+        "range's edges. A build's own bits are held to `ref.card`'s files, which come with it.",
+        "- **Exactness 0 everywhere else:** bit for bit against `ref.exact`, whose MBF mode takes FADD, FSUB, FMUL "
+        "and FDIV from GW-BASIC's own steps (`ref.gw`), and FTOA and ATOF under SINGLE from GW-BASIC's STR$ and VAL "
+        "(`ref.gwtext`).",
+        "- **Error distributions** of the card's transcendentals are recorded here at each microcode release: none "
+        "yet.",
         "- **The check:** `tools/vecgen.py --check vectors` makes the set again and compares it byte for byte "
         "(`tools/check.sh` runs it).",
         "",
-        f"{len(listing)} files, {total_recs} records, {total_bytes} bytes. `SHA256SUMS` holds each file's sum "
+        f"{len(listing)} files, {total_recs} records, {total_bytes} bytes, made at "
+        + ", ".join(f"`{c[:12]}`" for c in commits) + ". `SHA256SUMS` holds each file's sum "
         "(`sha256sum -c SHA256SUMS`); its own sha256 is",
         f"`{sums_hash}`.",
         "",
-        "| File | Records | sha256 |",
-        "|---|---:|---|",
+        "| File | Records | Made at | sha256 |",
+        "|---|---:|---|---|",
     ]
-    lines += [f"| `{rel}` | {n} | `{h}` |" for rel, n, h, _ in listing]
+    lines += [f"| `{rel}` | {n} | `{c[:12]}` | `{h}` |" for rel, n, h, _, c in listing]
     return "\n".join(lines) + "\n"
 
 
 def check(vecdir):
-    """Regenerate the set with the commit its files name, and compare. Returns a list of differences."""
+    """Make each file again with the commit it names, and compare; the index too. Returns a list of differences."""
     vecdir = pathlib.Path(vecdir)
-    vecs = sorted(vecdir.rglob("*.vec"))
-    if not vecs:
+    if not list(vecdir.rglob("*.vec")):
         return [f"{vecdir}: no vectors"]
-    commits = {read_vec(p)[0]["commit"] for p in vecs}
-    if len(commits) != 1:
-        return [f"the files name {len(commits)} commits: {sorted(commits)}"]
-    problems = []
-    with tempfile.TemporaryDirectory() as tmp:
-        generate(tmp, commits.pop())
-        tmp = pathlib.Path(tmp)
-        have = {p.relative_to(vecdir).as_posix() for p in vecdir.rglob("*") if p.is_file()}
-        want = {p.relative_to(tmp).as_posix() for p in tmp.rglob("*") if p.is_file()}
-        for rel in sorted(have - want):
-            problems.append(f"{rel}: not made by vecgen")
-        for rel in sorted(want - have):
+    problems, listing, planned = [], [], set()
+    for entry in plan():
+        rel = entry_name(entry)
+        planned.add(rel)
+        path = vecdir / rel
+        if not path.exists():
             problems.append(f"{rel}: missing")
-        for rel in sorted(have & want):
-            if (vecdir / rel).read_bytes() != (tmp / rel).read_bytes():
-                problems.append(f"{rel}: differs")
+            continue
+        have = path.read_bytes()
+        made_at = have[32:72].decode("ascii", "replace")
+        if build(entry, made_at) != have:
+            problems.append(f"{rel}: differs")
+        listing.append((rel, struct.unpack_from("<I", have, 20)[0], hashlib.sha256(have).hexdigest(), len(have),
+                        made_at))
+    for p in sorted(vecdir.rglob("*.vec")):
+        rel = p.relative_to(vecdir).as_posix()
+        if rel not in planned:
+            problems.append(f"{rel}: not made by vecgen")
+    listing.sort()
+    with tempfile.TemporaryDirectory() as tmp:
+        write_index(pathlib.Path(tmp), listing)
+        for name in ("SHA256SUMS", "README.md"):
+            if not (vecdir / name).exists() or (vecdir / name).read_bytes() != (pathlib.Path(tmp) / name).read_bytes():
+                problems.append(f"{name}: differs")
     return problems
 
 
@@ -449,7 +635,7 @@ def main(argv=None):
             print(f"vecgen.py: {n} files match the reference model byte for byte")
         return 1 if problems else 0
     listing = generate(args.dir, args.commit or head_commit())
-    print(f"vecgen.py: {len(listing)} files, {sum(n for _, n, _, _ in listing)} records")
+    print(f"vecgen.py: {len(listing)} files, {sum(n for _, n, _, _, _ in listing)} records")
     return 0
 
 

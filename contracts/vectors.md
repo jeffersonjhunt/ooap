@@ -75,7 +75,7 @@ by its format and the result stored by the record's result format.
 
 ## Where they live
 
-- **The small set** is committed in this repository's `vectors/`, 2 MB at most in all: the chosen edge cases (0,
+- **The small set** is committed in this repository's `vectors/`, 4 MB at most in all (2 MB until AP5): the chosen edge cases (0,
   ±max, the smallest exponent, overflow, underflow, total cancellation, alignment of 40 bits or more, ties for
   nearest-even, every integer boundary, the fixed-point clamp on both sides) and a few thousand seeded random cases
   an operation.
@@ -90,7 +90,19 @@ by its format and the result stored by the record's result format.
   file each, in mode `mbf`, which they ignore. That is 262 files and 1.78 MB, so the cap rises to 4 MB at AP5, for
   the transcendentals (the owner, 2026-12-06). MBF mode's FADD, FSUB, FMUL and FDIV records are GW-BASIC's steps
   (`ref.gw`), exact like the rest.
-- **The self-check:** `tools/vecgen.py --check vectors` makes the set again with the commit its files name, and
+- **AP5's additions:**
+  - FTOA and ATOF in `edge` and `basic`, in mode `mbf-single` with MBF32 alone: GW-BASIC's STR$ and VAL
+    (`ref.gwtext`). Exactness is 0, and TEXT is compared byte for byte up to its NUL. Every input text is 23
+    characters at most.
+  - The set `bound`: FSIN, FCOS, FTAN, FATAN, FATAN2, FEXP and FLN in every mode, chosen and seeded cases in one
+    file. The format is MBF40, or MBF32 under SINGLE.
+    - A record's result is the true value rounded once, and its exactness is 1. FTAN has 2 where |cos x| < 2^-8
+      (PROPOSED).
+    - FATAN2's magnitude is RESULT2, exact.
+    - FSIN, FCOS and FTAN stay within |x| ≤ 2^20.
+- **A file's commit** is the commit it was made at. It keeps that commit while the model would make the same
+  records, so contract (d)'s data, which name a vectors file by its CRC-32, stay tied to it.
+- **The self-check:** `tools/vecgen.py --check vectors` makes each file again with the commit it names, and
   compares every file byte for byte; `tools/check.sh` runs it.
 - **`vectors/README.md`** lists the files with their sums (`vectors/SHA256SUMS` holds them for `sha256sum -c`),
   and records each transcendental's error distribution at each microcode release: recorded, never asserted beyond
@@ -98,6 +110,14 @@ by its format and the result stored by the record's result format.
 - **Consumers** take the small set in their vendored folder (`make_vendor.py`, AP3) and the sweeps by their sums.
 
 ## Change log
+
+- **0.1, AP5 (2026-12-18):**
+  - FTOA's and ATOF's records, and the set `bound` for the transcendentals.
+  - The cap is 4 MB, as decided at AP3.
+  - Each file keeps the commit it was made at while its records don't change. A header's commit is now the
+    commit its file was made at, not one commit for the whole set.
+  - PROPOSED: FTAN's 2 ulps where |cos x| < 2^-8.
+  - The layout is unchanged, so the version stays 0.1.
 
 - **0.1, AP3 (2026-12-06):** the first files, from `ref.exact` and, for MBF mode's arithmetic, `ref.gw`. Decided by
   the owner: a record's ERRCODE the command's ORed with its FST's; the header's commit the one `vecgen.py` ran

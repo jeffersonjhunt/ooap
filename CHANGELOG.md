@@ -3,6 +3,15 @@
 ooap's releases, newest first. Each release's full notes (its contracts' versions and how a consumer takes it) are
 on its tag's Gitea release.
 
+## Unreleased (AP5, for `ooap-0.3`)
+
+- The transcendentals' true values in `ref.exact` (mpmath), and their vectors with bounds (`vectors/bound/`).
+- `ref.gwtext`: GW-BASIC's STR$ and VAL for a single, from Microsoft's source, and the vectors' FTOA and ATOF
+  records in MBF mode with SINGLE.
+- `ref.gw` gains GW-BASIC's double multiply, add and divide, and CSNG.
+- `vecgen.py` keeps each file's commit while its records are unchanged.
+- Not yet: `ref.card` and `crom.py` (their parameters wait on the owner, docs/ref.md).
+
 ## 0.2 (2026-12-08, tag `ooap-0.2`)
 
 0.1 with contract (d)'s first data, GW-BASIC's own answers (`gwbasic/`, 16 files and 843 records, with the rulings

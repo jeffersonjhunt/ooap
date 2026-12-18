@@ -1,6 +1,6 @@
 # The reference model's rules
 
-**Status: AP3, decided (the owner, 2026-12-06).** These are the rules the reference model rounds by, written down
+**Status: AP3, decided (the owner, 2026-12-06); AP5's additions below, with what they leave for the owner.** These are the rules the reference model rounds by, written down
 as contract (a) says the model would ([contracts/host.md, "Rounding"](../contracts/host.md#rounding)). There are two
 paths:
 
@@ -34,9 +34,85 @@ This page also records what GW-BASIC's routines do, read line by line, and the o
 | Flags | OVF, UNF, DZ, OPERR, BADOP (a format code of 8 or more), INEXACT |
 
 The rest of the scalar set (FST alone, FMOV, FNEG, FABS, the transcendentals, FTOA and ATOF) and the jobs are later
-milestones' (the plan, section 6). Every value is a Python `Fraction`, and `ref.gw` works in Python's integers. The
+milestones' (the plan, section 6); AP5's part is [above](#what-ap5-adds-2026-12-18). Every value is a Python `Fraction`, and `ref.gw` works in Python's integers. The
 square root is exact by `math.isqrt`. AP3 needs nothing from mpmath; its tests use mpmath as an independent check of
 the square root.
+
+## What AP5 adds (2026-12-18)
+
+**The transcendentals' true values** (`ref.exact.transcendental`): FSIN, FCOS, FTAN, FATAN, FATAN2, FEXP and FLN.
+
+- **How:** mpmath, imported only when needed, at a precision that doubles until the value's whole error interval
+  rounds one way (Ziv's method). The result is rounded once, a half to even, at the register's width, and held to
+  the range like any other result. FATAN2's magnitude is the exact square root, `math.isqrt`, as FSQRT's is.
+- **What they are for:** they measure the card's error. A `bound/` record holds the rounded true value and its
+  ulps. The card's own bits, `ref.card`'s, aren't modelled yet ([below](#left-for-the-owner-at-ap5)).
+- **The domains**, as the plan's section 5 says, with one PROPOSED addition:
+  - FEXP saturates to ±max with OVF and flushes to 0 with UNF. From |x| ≥ 89 the result is decided without
+    mpmath.
+  - **PROPOSED:** FLN of 0 or less gives **0** with OPERR, as FSQRT of a negative does. The plan names only the
+    flag.
+  - FATAN2(0, 0) gives 0 with OPERR, and its magnitude is 0. atan2(0, x < 0) is π, because MBF has no −0.
+- **The bounds the vectors hold:**
+  - 1 ulp. For FSIN, FCOS and FTAN that holds only for |x| ≤ 2^20, so their records stay within it.
+  - **PROPOSED:** FTAN's 2 ulps "near a pole" apply where |cos x| < 2^-8.
+  - No record lies near OVF's or UNF's threshold, so a result within its bound has the same flags.
+
+**FTOA and ATOF in MBF mode with SINGLE are GW-BASIC's STR$ and VAL:** `ref.gwtext`
+([ref/gwtext.py](../ref/gwtext.py)). These steps come from Microsoft's own 8086 source (MATH1.ASM and MATH2.ASM,
+1983), each named by its routine.
+
+- **The double routines they use** are added to `ref.gw`:
+  - `fmuld` is `$FMULD`;
+  - `faddd` is `$FADDD`, with `$SHRA`'s aligner (a sticky bit at the extension byte's bit 5), `$NORMD` and `$ROUND`;
+  - `ddiv` is `$DDIV`, which is the correct rounding at 56 bits;
+  - `csd` is CSNG, `$CSD`, where the first lost bit decides.
+- **STR$** (`$FOUT`):
+  - `$FOTNV` brings the number between 10^6 and 10^7 by `$FOTB`'s powers of ten, in doubles, then makes it a
+    single;
+  - `$FOFMT` chooses fixed or E format, with `$SIGD` counting the trailing zeros;
+  - `$FOTCV` adds .5 in single arithmetic and takes the digits by subtraction;
+  - trailing zeros go, and an exponent prints as E±dd.
+  - It isn't correctly rounded: the single nearest 1/3 prints as .3333334.
+- **VAL** (`$FINDB`, then CSNG):
+  - digits gather in a double, ×10 by `$FMULD` and the digit added by `$FADDD`;
+  - `$FINE` scales by `MDPTEN`'s table, whose entries from 10^25 up are inexact, as GW-BASIC's are;
+  - spaces, tabs and line feeds are skipped anywhere;
+  - E and D start an exponent, except where E begins ELSE or EQV (`$CHKEL`);
+  - `%`, `#` and `!` end the number;
+  - an exponent saturates at 32767;
+  - overflow gives ±max with OVF, and underflow gives 0 with UNF, the flag allowed beside GW-BASIC's silence
+    (contract (d)).
+  - Not modelled: `&H` and `&O`, and control characters. `ref.gwtext` raises ModelError for them.
+- **A round trip loses:**
+  - seven digits are fewer than a single holds, and STR$ isn't correctly rounded;
+  - so GW-BASIC's own VAL(STR$(x)) misses x by up to nine ulps (measured on 20,000 seeded singles), within two
+    units of the seventh digit;
+  - the largest single prints as 1.701412E+38, which reads back as an overflow.
+- **Checked against OOBASIC** (oobasic `63aea4b`; its `run816` runs Microsoft's routines translated for the 65C816):
+  - all 434 of the committed FTOA and ATOF records agree;
+  - so do 12,737 seeded ones (8,737 singles, many next to a decimal boundary, and 4,000 texts);
+  - both counted texts byte for byte, and values and flags with UNF allowed.
+  - This is a trial, not contract (d)'s data ([below](#left-for-the-owner-at-ap5)).
+  - One finding for oobasic: run816 stops on a VAL overflow, because GW-BASIC prints "Overflow" twice there (once
+    in `$FINE`, once in CSNG). The trial let it through.
+- **In the other modes** FTOA and ATOF raise ModelError: their text waits on the owner.
+
+### Left for the owner at AP5
+
+- **`ref.card` and `crom.py`:** the CORDIC's word, its steps and the constant ROM's layout.
+  - The design's 32 circular steps on the 40-bit datapath can't hold 1 ulp. In a trial, 32 steps with 38
+    fraction bits were thousands of ulps off near small angles, and 40 steps were still hundreds.
+  - 34 steps on a 64-bit word, with one last multiply by the remaining angle, gave 0.01 ulp at 24 bits. At 32 bits
+    it gave 0.00 for angles down to 2^-12, and 1.5 near 2^-30.
+  - Small arguments need their own path (sin x = x below about 2^-16), and reducing |x| ≤ 2^20 needs π to about
+    90 bits.
+- **FTOA's text and ATOF's syntax outside MBF mode with SINGLE.** The plan fixes the rule: ATOF correctly rounded,
+  FTOA the shortest digits that read back the same. It doesn't fix the text: how many digits at most (ten for 32
+  bits), when to use E format, the leading space, the exponent's form, and whether ATOF takes D, ELSE and `&H`.
+- **Committing STR$ and VAL as contract (d)'s data.** Contract (d) says a new set is a run at the owner's word,
+  on a branch of its own. The OO-1's runner, oodos's run6502, is gone from oodos's `main`. OOBASIC's run816 takes
+  texts of up to 23 characters.
 
 ## The rules
 

@@ -7,7 +7,9 @@
 import pathlib
 import struct
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -44,6 +46,10 @@ class Format(unittest.TestCase):
         self.assertEqual((r[36], r[37], r[38], r[39]), (0x84, 0, x.IEEE32, 0))
         self.assertEqual(r[40:96], bytes(56))
 
+    def test_text_and_the_second_result(self):
+        r = vecgen.pack_record(x.FATAN2, 0x10, x.MBF40, b"", b"", b"\x03", 0, x.MBF40, b"\x04", 1, b" 2.5")
+        self.assertEqual((r[28:36], r[37], r[48:80]), (b"\x04" + bytes(7), 1, b" 2.5" + bytes(28)))
+
     def test_names(self):
         self.assertEqual(vecgen.file_name(x.FADD, x.SINGLE, x.MBF32), "fadd-mbf-single-mbf32.vec")
         self.assertEqual(vecgen.file_name(x.FLD, x.ROUND, x.MBF64), "fld-ne-mbf64.vec")
@@ -66,6 +72,15 @@ class TheSet(unittest.TestCase):
         for op in vecgen.FIXED_OPS:
             self.assertIn(f"edge/{vecgen.file_name(op, 0, x.FIXED)}", names)
 
+    def test_it_covers_ap5s(self):
+        names = {p.relative_to(self.dir).as_posix() for p in self.dir.rglob("*.vec")}
+        for op in (x.FTOA, x.ATOF):
+            for s in ("edge", "basic"):
+                self.assertIn(f"{s}/{vecgen.file_name(op, x.SINGLE, x.MBF32)}", names)
+        for op in x.TRANSCENDENTALS:
+            for mode in x.MODES:
+                self.assertIn(f"bound/{vecgen.file_name(op, mode, vecgen.trans_format(mode))}", names)
+
     def test_records_read_back_and_agree_with_the_model(self):
         for path in sorted(self.dir.rglob("*.vec"))[::17]:
             head, recs = vecgen.read_vec(path)
@@ -73,8 +88,16 @@ class TheSet(unittest.TestCase):
             self.assertEqual(head["count"], len(recs))
             for r in recs:
                 self.assertEqual((r["op"], r["mode"], r["fmt"]), (head["op"], head["mode"], head["fmt"]))
-                want = x.execute(r["op"], r["mode"], r["fmt"], r["a"], r["b"], r["result_fmt"])
-                self.assertEqual((r["result"], r["errcode"]), want)
+                text = r["text"] if r["op"] == x.ATOF else b""
+                out, out2, err, text_out = x.run(r["op"], r["mode"], r["fmt"], r["a"], r["b"], r["result_fmt"], text)
+                self.assertEqual((r["result"], r["result2"], r["errcode"], r["text"]), (out, out2, err, text_out))
+
+    def test_bound_records_hold_their_ulps(self):
+        for path in sorted((self.dir / "bound").glob("*.vec")):
+            _, recs = vecgen.read_vec(path)
+            self.assertEqual({r["exact"] for r in recs} - {1, 2}, set(), path.name)
+            if "ftan" not in path.name:
+                self.assertEqual({r["exact"] for r in recs}, {1}, path.name)
 
     def test_mbf_mode_records_are_gwbasics_steps(self):
         # The FMUL GW-BASIC rounds down past a half (docs/ref.md): its answer in MBF mode, the correct one in NE.
@@ -84,9 +107,29 @@ class TheSet(unittest.TestCase):
                    r["b"][:4].hex() == "6cb22081"]
             self.assertEqual(got, [want])
 
-    def test_within_the_contracts_two_megabytes(self):
+    def test_within_the_contracts_four_megabytes(self):
         total = sum(p.stat().st_size for p in self.dir.rglob("*") if p.is_file())
-        self.assertLessEqual(total, 2 * 1024 * 1024)
+        self.assertLessEqual(total, 4 * 1024 * 1024)
+
+
+class KeepingCommits(unittest.TestCase):
+    """A file keeps the commit that made it while its records don't change: contract (d)'s data name their vectors
+    files by CRC-32, so a file made again for nothing would cut them loose."""
+
+    def test_an_unchanged_file_keeps_its_bytes_and_a_changed_one_is_made_again(self):
+        entry = ("edge", x.FADD, x.SINGLE, x.MBF32, 0, [(x.encode(x.MBF32, 1)[:4], x.encode(x.MBF32, 2)[:4], x.MBF32)])
+        changed = entry[:5] + ([(x.encode(x.MBF32, 1)[:4], x.encode(x.MBF32, 3)[:4], x.MBF32)],)
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(vecgen, "plan", return_value=[entry]):
+                vecgen.generate(tmp, COMMIT)
+                first = (pathlib.Path(tmp) / vecgen.entry_name(entry)).read_bytes()
+                vecgen.generate(tmp, "f" * 40)
+                self.assertEqual((pathlib.Path(tmp) / vecgen.entry_name(entry)).read_bytes(), first)
+                self.assertEqual(vecgen.check(tmp), [])
+            with mock.patch.object(vecgen, "plan", return_value=[changed]):
+                self.assertEqual(vecgen.check(tmp), [f"{vecgen.entry_name(entry)}: differs"])
+                vecgen.generate(tmp, "f" * 40)
+                self.assertEqual(vecgen.read_vec(pathlib.Path(tmp) / vecgen.entry_name(entry))[0]["commit"], "f" * 40)
 
 
 if __name__ == "__main__":
