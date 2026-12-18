@@ -10,8 +10,8 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 - **Error distributions** of the card's transcendentals are recorded here at each microcode release: none yet.
 - **The check:** `tools/vecgen.py --check vectors` makes the set again and compares it byte for byte (`tools/check.sh` runs it).
 
-330 files, 24090 records, 2354880 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `8e7f71872b58`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
-`04d04c9708f8b6b5ad01f0e84297b5a7e31bf02d65efeed8212e4be5a75cc350`.
+334 files, 24584 records, 2402816 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `635b5ceafc7b`, `8e7f71872b58`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
+`c1479d77aaccafe12e96b27bdd16f472cc6438d1472f8d601dcb5481aab940cf`.
 
 | File | Records | Made at | sha256 |
 |---|---:|---|---|
@@ -135,7 +135,9 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `basic/fsub-ne-single-ieee32.vec` | 96 | `8e7f71872b58` | `36e407d1fa8db868354c3128d14320cb4aeaa1500a31be71b9099024f2e4d6b3` |
 | `basic/fsub-ne-single-mbf32.vec` | 96 | `8e7f71872b58` | `c5d4a105b01c6ddc8c668d9598b4a7f17b1f7cba2195b7dd46cae33300996a45` |
 | `basic/fsub-ne-single-mbf40.vec` | 96 | `8e7f71872b58` | `9f42e704942309a9e284ca497ac6504e138046e31e0432af03b62de87f5da40c` |
+| `basic/ftoa-mbf-mbf40.vec` | 128 | `635b5ceafc7b` | `a1a072a162de4e67d05c6fa6654d6ba4916df24550b74e48ca8540cee21cf82c` |
 | `basic/ftoa-mbf-single-mbf32.vec` | 128 | `5a4c4586488c` | `c134faa2151e6559c654156274a0a61234b7b55e03cd662244a3c2f90dd1f33d` |
+| `basic/ftoa-ne-mbf40.vec` | 128 | `635b5ceafc7b` | `86bd2466c6e9f3163e4f75257d3688d7d22e8cf8cc1d333eb4396e39005b49a3` |
 | `basic/ftoa-ne-single-mbf32.vec` | 128 | `2ba1093a7e59` | `46cf5ae485d3952850421e076e6d8c2be54d4b6fb89fbaf01f651cc005f919aa` |
 | `basic/ftrunc-mbf-ieee32.vec` | 32 | `8e7f71872b58` | `44f9e37eff8fe0fb83b5195e316399da238b5149972d98cea36ffdba6db9c4ac` |
 | `basic/ftrunc-mbf-mbf32.vec` | 32 | `8e7f71872b58` | `8c33ff437800383a5dabcf32bf4be97df34cd8cc6570478a4b1453f307ebed80` |
@@ -328,7 +330,9 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `edge/fsub-ne-single-ieee32.vec` | 82 | `8e7f71872b58` | `740f69091ec75cc906e00b51d3e7c758df6a12b0a198970a85e447faaeb1489d` |
 | `edge/fsub-ne-single-mbf32.vec` | 70 | `8e7f71872b58` | `0bb9627761b350f829ea83cda4799199860d7b77cc5158f434cdc7e9b4607ecd` |
 | `edge/fsub-ne-single-mbf40.vec` | 71 | `8e7f71872b58` | `de844e1527a2c490a67c4764de8067eb7d1bc13c9cc5ea066cb1377322cb4cbe` |
+| `edge/ftoa-mbf-mbf40.vec` | 119 | `635b5ceafc7b` | `9eb6cf3c44654d73ab6e0e8d535c406ea465b3f36c048ebdac31238cfcbd1e92` |
 | `edge/ftoa-mbf-single-mbf32.vec` | 112 | `5a4c4586488c` | `275855369afa8f12d8857c766a6cf50e74e153c05d0db1600a6819beeb079e22` |
+| `edge/ftoa-ne-mbf40.vec` | 119 | `635b5ceafc7b` | `d90de7ca9456678a7775a10d63336ce5edc1b45c04d66311fbd6cc135d5bff11` |
 | `edge/ftoa-ne-single-mbf32.vec` | 112 | `2ba1093a7e59` | `18b50de901052b3533774b19af02f2403b03055cb7577f54f21a9ed38f923406` |
 | `edge/ftrunc-mbf-ieee32.vec` | 40 | `8e7f71872b58` | `2e4706ca71c09603f441015cd6c16a68f3e00dd7dc6d04a640101342cfae4112` |
 | `edge/ftrunc-mbf-mbf32.vec` | 34 | `8e7f71872b58` | `c11aaea2ed34426c8b3acf74a9438cf3f28a21e7a06f70ca787303552130d3fb` |
