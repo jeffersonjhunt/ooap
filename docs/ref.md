@@ -155,8 +155,9 @@ match it bit for bit; `ref.exact` measures it.
   - 10^0-10^19;
   - GW-BASIC's MDPTEN, .1, $FOTB, $FOSTB and $FOITB for STR$ and VAL.
   - A value wider than a word takes several, least significant first.
-  - **The layout is provisional** until the firmware contract fixes the `.MC` file's ROM at AP6. The seeds aren't
-    used yet: FDIV and FSQRT are correctly rounded, however the microcode reaches them.
+  - **The layout is contract (b)'s** since AP6 ([contracts/firmware.md](../contracts/firmware.md#the-constant-roms-layout)):
+    a new table goes after these. The seeds aren't used yet: FDIV and FSQRT are correctly rounded, however the
+    microcode reaches them.
 
 ## The rules
 

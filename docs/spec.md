@@ -327,7 +327,8 @@ CRC, not rewritten.
 | 8–5 | HOST | 4 |
 | 4 | BANK | 1 |
 | 3 | BRK | 1 |
-| 2–0 | reserved, 0 | 3 |
+| 2–1 | RSEL: A and B from REGSEL (**PROPOSED**, AP6; [microword.md](microword.md#the-register-file-and-its-addresses)) | 2 |
+| 0 | reserved, 0 | 1 |
 
 **SEQ: the Am2910's sixteen instructions**, the condition from COND (pass = true): `0` JZ, `1` CJS, `2` JMAP,
 `3` CJP, `4` PUSH, `5` JSRP, `6` CJV, `7` JRP, `8` RFCT, `9` RPCT, `A` CRTN, `B` CJPP, `C` LDCT, `D` LOOP, `E` CONT,
@@ -363,8 +364,9 @@ latch, a 16-bit product. VMEM: read or write the 8-byte slot at pointer A, B or 
 half. HOST: update the flags, write OPBUF or TEXT, set DONE, raise IRQ, clear sticky, end a job's element.
 
 **The encodings** of DSRC, ALIGN, CARRY, MSEL, VMEM and HOST are `tools/microword.py`'s, the one source that the
-microassembler, ooe-6502's engine (by the `microword.h` it writes) and the RTL's package all read. They are written
-at AP6.
+microassembler, ooe-6502's engine (by the `microword.h` it writes) and the RTL's package all read. What each code
+does, and the datapath's behaviour around them (the crossbar, the sign unit, the shifters, the flags' latch), is
+[microword.md](microword.md), written at AP6; its PROPOSED items are the owner's.
 
 **The microword freezes when AP8's kernel runs** (the plan's question 4). After that, a change goes to the owner,
 with why, and into [design.md's change log](design.md#change-log): the FPGA and discrete builds depend on it.
@@ -373,8 +375,8 @@ with why, and into [design.md's change log](design.md#change-log): the FPGA and 
 
 The tools are Python, in this repository's `tools/`, with the standard library and mpmath only (the plan, section
 5): `microword.py`, `uasm.py`, `crom.py`, `vecgen.py`, `gen_host.py`, `make_fw.py`, `make_vendor.py`,
-`check_pin.py`, and later `usim.py`, the slow Python microcode simulator (the plan's question 15). The reference
-model is `ref/`. What each does, and when it lands, is the plan's sections 5 and 6.
+`check_pin.py`, `mcfile.py` (the `.MC` file and the image, written and loaded), and `usim.py`, the slow Python
+microcode simulator (the plan's question 15). The microcode's source is `ucode/`. The reference model is `ref/`. What each does, and when it lands, is the plan's sections 5 and 6.
 
 - **`uasm.py`** has symbolic fields, labels and macros (align, normalize, round); BANK handling; a check that a COND
   test of a flag never reads a flag written in the same microword (the pipeline delay); the scratch-register split
@@ -399,7 +401,7 @@ STATUS's HALTED, and a debug routine in bank 0 that copies R0-R15, Q and the fla
 
 **The microword trace** is one line a microcycle: the microaddress, the microword, the D bus, each slice group's F,
 and the flags. The model, the RTL's testbenches and a hardware build's on-chip logic analyzer all write it, so any
-two traces diff. Its format is this repository's `docs/trace.md`, written at AP6.
+two traces diff. Its format is [trace.md](trace.md), written at AP6.
 
 How a build shows its state (ooe-6502's debugger commands, the FPGA's analyzer over JTAG or a UART, the discrete
 card's headers and LEDs) is the build's own.
@@ -459,3 +461,6 @@ the OO-2 as oo-2's `hw/design.md` has them.
   port, HOSTIN and HOSTOUT, Apple II clock and milestones dropped. Corrections: JOB's packed half and strides, its
   REPLY's +2-3, its mode taken at its start; UCLOAD bank 1 only; CONTROL `$02` after a reset; SELFTEST's class bits
   (PROPOSED); SEQ the Am2910's sixteen instructions.
+- **2026-12-18, AP6:** the codes of DSRC, ALIGN, CARRY, MSEL, VMEM and HOST, and the datapath's behaviour the spec
+  left open, in [microword.md](microword.md); the trace's format in [trace.md](trace.md). PROPOSED: bits 2-1 RSEL
+  (they were reserved), and the rest that microword.md marks.
