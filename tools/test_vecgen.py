@@ -1,4 +1,5 @@
-"""vecgen.py's tests: the file format at contract (c)'s offsets, the set's names and size, and the self-check.
+"""vecgen.py's tests: the file format at contract (c)'s offsets, and the committed set's names, records and size.
+(tools/check.sh's `vecgen.py --check vectors` makes the set again and compares it byte for byte.)
 
     python3 -m unittest discover -s tools
 """
@@ -6,7 +7,6 @@
 import pathlib
 import struct
 import sys
-import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -50,18 +50,11 @@ class Format(unittest.TestCase):
 
 
 class TheSet(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
-        cls.dir = pathlib.Path(cls.tmp.name) / "v"
-        cls.listing = vecgen.generate(cls.dir, COMMIT)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
+    """The committed set, vectors/: what the gate's check compares the generator's output with."""
+    dir = HERE.parent / "vectors"
 
     def test_it_covers_ap3s_operations_modes_and_formats(self):
-        names = {rel for rel, _, _, _ in self.listing}
+        names = {p.relative_to(self.dir).as_posix() for p in self.dir.rglob("*.vec")}
         for op in vecgen.BINARY + vecgen.UNARY + (x.FCMP,):
             for mode in x.MODES:
                 for fmt in vecgen.FLOATS:
@@ -76,7 +69,7 @@ class TheSet(unittest.TestCase):
     def test_records_read_back_and_agree_with_the_model(self):
         for path in sorted(self.dir.rglob("*.vec"))[::17]:
             head, recs = vecgen.read_vec(path)
-            self.assertEqual((head["commit"], head["source"]), (COMMIT, 1))
+            self.assertEqual(head["source"], 1)
             self.assertEqual(head["count"], len(recs))
             for r in recs:
                 self.assertEqual((r["op"], r["mode"], r["fmt"]), (head["op"], head["mode"], head["fmt"]))
@@ -94,24 +87,6 @@ class TheSet(unittest.TestCase):
     def test_within_the_contracts_two_megabytes(self):
         total = sum(p.stat().st_size for p in self.dir.rglob("*") if p.is_file())
         self.assertLessEqual(total, 2 * 1024 * 1024)
-
-    def test_the_self_check_passes_and_catches_a_change(self):
-        self.assertEqual(vecgen.check(self.dir), [])
-        victim = self.dir / "basic" / vecgen.file_name(x.FMUL, x.SINGLE, x.MBF32)
-        data = bytearray(victim.read_bytes())
-        data[128 + 20] ^= 1                                  # the first record's result
-        victim.write_bytes(bytes(data))
-        extra = self.dir / "edge" / "stray.vec"
-        extra.write_bytes(victim.read_bytes())
-        try:
-            problems = vecgen.check(self.dir)
-        finally:
-            data[128 + 20] ^= 1
-            victim.write_bytes(bytes(data))
-            extra.unlink()
-        self.assertIn(f"basic/{victim.name}: differs", problems)
-        self.assertIn("edge/stray.vec: not made by vecgen", problems)
-        self.assertEqual(vecgen.check(self.dir), [])
 
 
 if __name__ == "__main__":
