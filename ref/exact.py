@@ -2,8 +2,12 @@
 
 AP3's set (docs/plan.md, section 6): the loads and stores of formats 0-7, FADD, FSUB, FMUL, FDIV, FCMP, FSQRT,
 FINT, FTRUNC, and the fixed-point FXMUL, FXDIV and FXRECIP. Every value is a fractions.Fraction, so a result is
-the true value until the one rounding that the mode asks for; the square root is exact by math.isqrt. Nothing
-here needs mpmath, which the transcendentals (AP5) will.
+the true value until the one rounding that the mode asks for; the square root is exact by math.isqrt.
+
+AP5 adds the transcendentals' true values, each rounded once (FSIN, FCOS, FTAN, FATAN, FATAN2, FEXP, FLN): what
+their error bounds are measured from, not the card's bits (those are ref.card's). They take mpmath, imported when
+one is first asked for, so the rest needs only the standard library. FTOA and ATOF in MBF mode with SINGLE are
+GW-BASIC's STR$ and VAL (ref.gwtext).
 
 The rules, written down here as contract (a) says they would be (contracts/host.md, "Formats" and "Rounding";
 docs/ref.md records them and the owner's decisions of 2026-12-06):
@@ -25,7 +29,7 @@ The numbers are contract (a)'s (contracts/host.toml); ref/test_exact.py holds th
 import math
 from fractions import Fraction
 
-from ref import gw
+from ref import gw, gwtext
 
 # Formats (FMT)
 MBF40, IEEE32, INT8, INT16, INT32, FIXED, MBF32, MBF64 = range(8)
@@ -44,9 +48,14 @@ MODES = (0x00, SINGLE, ROUND, ROUND | SINGLE)
 # Scalar commands (CMD), the ones AP3 models
 FLD, FADD, FSUB, FMUL, FDIV, FCMP, FSQRT = 0x01, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D
 FINT, FTRUNC = 0x10, 0x11
+FSIN, FCOS, FTAN, FATAN, FATAN2, FEXP, FLN = range(0x18, 0x1F)
 FXMUL, FXDIV, FXRECIP = 0x20, 0x21, 0x22
+FTOA, ATOF = 0x30, 0x31
 OP_NAMES = {FLD: "fld", FADD: "fadd", FSUB: "fsub", FMUL: "fmul", FDIV: "fdiv", FCMP: "fcmp", FSQRT: "fsqrt",
-            FINT: "fint", FTRUNC: "ftrunc", FXMUL: "fxmul", FXDIV: "fxdiv", FXRECIP: "fxrecip"}
+            FINT: "fint", FTRUNC: "ftrunc", FSIN: "fsin", FCOS: "fcos", FTAN: "ftan", FATAN: "fatan",
+            FATAN2: "fatan2", FEXP: "fexp", FLN: "fln", FXMUL: "fxmul", FXDIV: "fxdiv", FXRECIP: "fxrecip",
+            FTOA: "ftoa", ATOF: "atof"}
+TRANSCENDENTALS = (FSIN, FCOS, FTAN, FATAN, FATAN2, FEXP, FLN)
 CMP_LT, CMP_EQ, CMP_GT = 0xFF, 0x00, 0x01
 
 # The register's range: MBF's, an exponent byte of 1-255 (a value 0.1mmm... times 2^(byte - 128))
@@ -377,14 +386,169 @@ def fixed_recip(x):
     return 0xFFFFFFFF // x if x else 0xFFFFFFFF
 
 
+# --- The transcendentals' true values (AP5) ------------------------------------------------------------------------
+
+_mpmath = None
+
+
+def _mp():
+    global _mpmath
+    if _mpmath is None:
+        import mpmath
+        _mpmath = mpmath
+    return _mpmath
+
+
+def _mpf(v):
+    """A dyadic Fraction as an mpf, exactly."""
+    mp = _mp()
+    t = v.denominator.bit_length() - 1
+    if v.denominator != 1 << t:
+        raise ModelError(f"{v} isn't dyadic")
+    return mp.ldexp(mp.mpf(v.numerator), -t)
+
+
+def _fraction(m):
+    sign, man, exp, _ = _mp().mpf(m)._mpf_
+    v = Fraction(man) * Fraction(2) ** exp
+    return -v if sign else v
+
+
+def true_rounded(fn, args, bits):
+    """fn(*args), an mpmath function of register values whose value is never a rounding's tie, rounded to nearest
+    at `bits` bits: computed at a precision where the value's whole error interval rounds the same way (Ziv's
+    way), each step doubling it. The interval is taken as 2^-(precision - 8) of the value, many times mpmath's own."""
+    mp = _mp()
+    prec = bits + 64
+    while prec <= 1 << 14:
+        with mp.workprec(prec):
+            f = _fraction(fn(*[_mpf(a) for a in args]))
+        if f == 0:
+            return f
+        err = abs(f) / Fraction(2) ** (prec - 8)
+        lo, hi = round_bits(f - err, bits, ARITHMETIC_RULE), round_bits(f + err, bits, ARITHMETIC_RULE)
+        if lo == hi:
+            return lo
+        prec *= 2
+    raise ModelError("no precision settled the rounding")
+
+
+EXP_OVER, EXP_UNDER = 89, -89       # e^89 is past 2^127, e^-89 below 2^-128: the result is decided without mpmath
+
+
+def transcendental(op, b, mode, a=Fraction(0)):
+    """A transcendental's true value, rounded once (a half to even, at the register's width) and held to the range.
+    b is the source; a is R[d], FATAN2's y. Returns (value, flags), or for FATAN2 (angle, magnitude, flags).
+
+    - FLN of 0 or less: OPERR, and 0 (PROPOSED, as FSQRT of a negative; the spec names the flag only).
+    - FATAN2(0, 0): 0 with OPERR, the magnitude 0 (the spec); atan2(0, x < 0) is pi (MBF has no -0).
+    - FEXP saturates with OVF and flushes with UNF; any result past the range does, as fit() says."""
+    bits = prec(mode)
+    mp = _mp()
+    if op == FATAN2:
+        if a == 0 and b == 0:
+            return Fraction(0), Fraction(0), OPERR
+        ang, fa = fit(true_rounded(mp.atan2, (a, b), bits), bits, ARITHMETIC_RULE)
+        mag, fm = arithmetic(exact_sqrt_bracket(a * a + b * b, bits), mode)
+        return ang, mag, fa | fm
+    if op == FLN and b <= 0:
+        return Fraction(0), OPERR
+    if op == FEXP and b >= EXP_OVER:
+        return max_value(bits), OVF
+    if op == FEXP and b <= EXP_UNDER:
+        return Fraction(0), UNF
+    fn = {FSIN: mp.sin, FCOS: mp.cos, FTAN: mp.tan, FATAN: mp.atan, FEXP: mp.exp, FLN: mp.ln}[op]
+    return fit(true_rounded(fn, (b,), bits), bits, ARITHMETIC_RULE)
+
+
+# --- FTOA and ATOF outside MBF mode with SINGLE (the owner, 2026-12-18) ------------------------------------------
+
+FTOA_DIGITS = {24: 10, 32: 11}  # the digits' most by the register's bits (the owner, 2026-12-18): enough for all
+
+
+def atof(text, mode):
+    """ATOF outside MBF mode with SINGLE: VAL's syntax (gwtext.scan), and the number it names correctly rounded to
+    the register, a tie by the mode's conversion rule, held to the range. Returns (value, flags)."""
+    neg, digits, e10 = gwtext.scan(text)
+    if digits == 0:
+        return Fraction(0), 0
+    bits = prec(mode)
+    size = len(str(digits)) + e10                  # digits * 10^e10 is in [10^(size-1), 10^size)
+    if size - 1 >= 39:
+        v = HUGE
+    elif size <= -46:
+        v = TINY / 2 ** 40
+    else:
+        v = digits * Fraction(10) ** e10
+    return fit(-v if neg else v, bits, conversion_rule(mode))
+
+
+def _digits(v, d):
+    """v > 0 to d significant decimal digits, the nearest, a tie to an even digit: (digits, the power of ten of the
+    first)."""
+    e = len(str(v.numerator // v.denominator)) - 1 if v >= 1 else -len(str(v.denominator // v.numerator))
+    if Fraction(10) ** e > v:
+        e -= 1
+    elif Fraction(10) ** (e + 1) <= v:
+        e += 1
+    q = v / Fraction(10) ** (e - d + 1)
+    n, rem = divmod(q.numerator, q.denominator)
+    if 2 * rem > q.denominator or (2 * rem == q.denominator and n & 1):
+        n += 1
+    if n == 10 ** d:
+        n, e = 10 ** (d - 1), e + 1
+    return n, e
+
+
+def layout(neg, digits, e, width):
+    """STR$'s layout for `width` digits: a space or '-'; fixed while the integer's digits, or the point's leading
+    zeros and the digits, fit in the width; E format, E+dd, otherwise. Trailing zeros go."""
+    s = str(digits).rstrip("0") or "0"
+    k = len(s)
+    if 0 <= e < width:
+        body = s + "0" * (e + 1 - k) if k <= e + 1 else s[:e + 1] + "." + s[e + 1:]
+    elif e < 0 and -e - 1 + k <= width:
+        body = "." + "0" * (-e - 1) + s
+    else:
+        body = s[0] + ("." + s[1:] if k > 1 else "") + "E" + ("-" if e < 0 else "+") + f"{abs(e):02d}"
+    return ("-" if neg else " ") + body
+
+
+def ftoa(v, mode):
+    """FTOA outside MBF mode with SINGLE: STR$'s layout with the fewest digits that ATOF reads back to v, at most
+    FTOA_DIGITS (the nearest at the most, if none does)."""
+    bits = prec(mode)
+    if v == 0:
+        return " 0"
+    width = FTOA_DIGITS[bits]
+    for d in range(1, width + 1):
+        n, e = _digits(abs(v), d)
+        if fit(n * Fraction(10) ** (e - d + 1), bits, conversion_rule(mode)) == (abs(v), 0):
+            break
+    return layout(v < 0, n, e, width)
+
+
 # --- A command, as a vectors record asks it ------------------------------------------------------------------------
 
 def execute(op, mode, fmt, a, b, result_fmt):
+    """run()'s result and ERRCODE alone: what AP3's and AP4's records compare."""
+    out, _, err, _ = run(op, mode, fmt, a, b, result_fmt)
+    return out, err
+
+
+def run(op, mode, fmt, a, b, result_fmt, text=b"", model=None):
     """Run one command as contract (c) describes a record: A loaded into R[d] by FLD, B the source in OPBUF by
-    FMT, CONTROL = mode, CMD = op, and the result stored by FST in result_fmt. Returns (result's 8 bytes,
-    ERRCODE): ERRCODE is the command's ORed with the FST's that stores its result (FLD's round trip: the load's
-    and the store's); FLD's setup of A isn't counted."""
+    FMT, CONTROL = mode, CMD = op, and the result stored by FST in result_fmt. Returns (result's 8 bytes, the second
+    result's 8 bytes, ERRCODE, TEXT's 32 bytes). ERRCODE is the command's ORed with the FSTs' that store its results
+    (FLD's round trip: the load's and the store's); FLD's setup of A isn't counted.
+
+    - FATAN2: y is A (R[d]), x is B; the second result is the magnitude, R[d+1].
+    - FTOA: A is R[s]; TEXT is what it writes. ATOF: text is TEXT's input; the result is R[d].
+    - FTOA and ATOF in MBF mode with SINGLE are GW-BASIC's STR$ and VAL; in the other modes, ftoa() and atof().
+    - model: the transcendentals' function, transcendental() unless ref.card gives its own."""
+    model = model or transcendental
     a, b = bytes(a) + bytes(8), bytes(b) + bytes(8)
+    none = bytes(8)
     if op in (FXMUL, FXDIV, FXRECIP):
         x = int.from_bytes(a[0:4], "little", signed=True)
         y = int.from_bytes(a[4:8], "little", signed=True)
@@ -394,21 +558,40 @@ def execute(op, mode, fmt, a, b, result_fmt):
             r = fixed_div(x, y)
         else:
             r = _s32(fixed_recip(x))
-        return r.to_bytes(4, "little", signed=True) + bytes(4), 0
+        return r.to_bytes(4, "little", signed=True) + bytes(4), none, 0, bytes(32)
     if op == FLD:
         v, f1 = load(fmt, a, mode)
         out, f2 = store(result_fmt, v, mode)
-        return out, f1 | f2
+        return out, none, f1 | f2, bytes(32)
+    if op in (FTOA, ATOF):
+        if op == FTOA:
+            v, f1 = load(fmt, a, mode)
+            t = (gwtext.str_single(v) if mode == SINGLE else ftoa(v, mode)).encode("ascii")
+            return none, none, f1, t + bytes(32 - len(t))
+        try:
+            s = bytes(text).split(b"\0")[0].decode("ascii")
+            v, f1 = gwtext.val_single(s) if mode == SINGLE else atof(s, mode)
+        except (UnicodeDecodeError, gwtext.ModelError) as e:
+            raise ModelError(str(e)) from e
+        out, f2 = store(result_fmt, v, mode)
+        return out, none, f1 | f2, bytes(text) + bytes(32 - len(bytes(text)))
     ra, _ = load(fmt, a, mode)
     src, fb = load(fmt, b, mode)
     if op == FCMP:
-        return bytes([fcmp(ra, src)]) + bytes(7), fb
+        return bytes([fcmp(ra, src)]) + bytes(7), none, fb, bytes(32)
+    if op == FATAN2:
+        ang, mag, fr = model(op, src, mode, ra)
+        out, fs = store(result_fmt, ang, mode)
+        out2, fs2 = store(result_fmt, mag, mode)
+        return out, out2, fb | fr | fs | fs2, bytes(32)
     if op in (FADD, FSUB, FMUL, FDIV):
         fn = {FADD: fadd, FSUB: fsub, FMUL: fmul, FDIV: fdiv}[op]
         r, fr = fn(ra, src, mode)
     elif op in (FSQRT, FINT, FTRUNC):
         r, fr = {FSQRT: fsqrt, FINT: fint, FTRUNC: ftrunc}[op](src, mode)
+    elif op in TRANSCENDENTALS:
+        r, fr = model(op, src, mode)
     else:
-        raise ModelError(f"ref.exact has no operation {op:#04x} (AP3's set)")
+        raise ModelError(f"ref.exact has no operation {op:#04x}")
     out, fs = store(result_fmt, r, mode)
-    return out, fb | fr | fs
+    return out, none, fb | fr | fs, bytes(32)
