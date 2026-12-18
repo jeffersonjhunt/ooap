@@ -33,11 +33,13 @@ uses this one through versioned contracts, at a pinned release.
 and in the oocs wiki;
 [docs/plan.md](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md) was
 the plan until then. The card's design and spec are [docs/design.md](docs/design.md) and [docs/spec.md](docs/spec.md),
-moved from oo-2 with their history; of the four contracts in [contracts/](contracts/VERSIONS), three (host, vectors,
-gwbasic) are at 0.1 in `ooap-0.3`, and firmware's is drafted, not yet in a release. AP3 added the reference model's
+moved from oo-2 with their history; all four contracts in [contracts/](contracts/VERSIONS) (host,
+firmware, vectors, gwbasic) are at 0.1 in `ooap-0.4`, the first release with firmware's. AP3 added the reference model's
 basic operations (`ref/`, its rules in [docs/ref.md](docs/ref.md)), the first test vectors (`vectors/`), and the tools a
 consumer pins and vendors by (`tools/check_pin.py`, `tools/make_vendor.py`); AP5 added the transcendentals' reference
-and the constant ROM (`ref/card.py`, `tools/crom.py`); the release is `ooap-0.3` ([CHANGELOG.md](CHANGELOG.md)).
+and the constant ROM (`ref/card.py`, `tools/crom.py`); AP6 added the microword, the microassembler and simulator
+(`tools/microword.py`, `tools/uasm.py`, `tools/usim.py`), the kernel's skeleton (`ucode/`) and the first firmware image
+(`tools/make_fw.py`); the release is `ooap-0.4` ([CHANGELOG.md](CHANGELOG.md)).
 
 **Setting up and checking** (mpmath, the tools' one dependency, goes in an uncommitted virtualenv):
 
