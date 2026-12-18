@@ -91,15 +91,18 @@ by its format and the result stored by the record's result format.
   the transcendentals (the owner, 2026-12-06). MBF mode's FADD, FSUB, FMUL and FDIV records are GW-BASIC's steps
   (`ref.gw`), exact like the rest.
 - **AP5's additions:**
-  - FTOA and ATOF in `edge` and `basic`, in mode `mbf-single` with MBF32 alone: GW-BASIC's STR$ and VAL
-    (`ref.gwtext`). Exactness is 0, and TEXT is compared byte for byte up to its NUL. Every input text is 23
-    characters at most.
+  - FTOA and ATOF in `edge` and `basic`, exactness 0, TEXT compared byte for byte up to its NUL, every input text
+    23 characters at most:
+    - in mode `mbf-single` with MBF32, GW-BASIC's STR$ and VAL (`ref.gwtext`);
+    - ATOF in `mbf` and `ne` with MBF40 and `ne-single` with MBF32, and FTOA in `ne-single` with MBF32: the
+      correctly rounded read and the fewest digits (docs/ref.md). FTOA in `mbf` and `ne` waits on the owner.
   - The set `bound`: FSIN, FCOS, FTAN, FATAN, FATAN2, FEXP and FLN in every mode, chosen and seeded cases in one
     file. The format is MBF40, or MBF32 under SINGLE.
     - A record's result is the true value rounded once, and its exactness is 1. FTAN has 2 where |cos x| < 2^-8
-      (PROPOSED).
+      (the owner, 2026-12-18).
     - FATAN2's magnitude is RESULT2, exact.
-    - FSIN, FCOS and FTAN stay within |x| ≤ 2^20.
+    - FSIN, FCOS and FTAN stay within |x| ≤ 2^20, the hardest reductions included.
+  - The set `card`: `bound`'s operands answered by `ref.card`, exactness 0: the bits every build gives.
 - **A file's commit** is the commit it was made at. It keeps that commit while the model would make the same
   records, so contract (d)'s data, which name a vectors file by its CRC-32, stay tied to it.
 - **The self-check:** `tools/vecgen.py --check vectors` makes each file again with the commit it names, and
@@ -116,7 +119,8 @@ by its format and the result stored by the record's result format.
   - The cap is 4 MB, as decided at AP3.
   - Each file keeps the commit it was made at while its records don't change. A header's commit is now the
     commit its file was made at, not one commit for the whole set.
-  - PROPOSED: FTAN's 2 ulps where |cos x| < 2^-8.
+  - FTAN's 2 ulps where |cos x| < 2^-8, and the set `card` (the owner, 2026-12-18).
+  - FTOA and ATOF in the other modes, but FTOA's 32-bit modes.
   - The layout is unchanged, so the version stays 0.1.
 
 - **0.1, AP3 (2026-12-06):** the first files, from `ref.exact` and, for MBF mode's arithmetic, `ref.gw`. Decided by

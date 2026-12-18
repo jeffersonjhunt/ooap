@@ -461,6 +461,75 @@ def transcendental(op, b, mode, a=Fraction(0)):
     return fit(true_rounded(fn, (b,), bits), bits, ARITHMETIC_RULE)
 
 
+# --- FTOA and ATOF outside MBF mode with SINGLE (the owner, 2026-12-18) ------------------------------------------
+
+FTOA_DIGITS = {24: 10}      # the digits' most by the register's bits; 32 bits waits on the owner (docs/ref.md)
+
+
+def atof(text, mode):
+    """ATOF outside MBF mode with SINGLE: VAL's syntax (gwtext.scan), and the number it names correctly rounded to
+    the register, a tie by the mode's conversion rule, held to the range. Returns (value, flags)."""
+    neg, digits, e10 = gwtext.scan(text)
+    if digits == 0:
+        return Fraction(0), 0
+    bits = prec(mode)
+    size = len(str(digits)) + e10                  # digits * 10^e10 is in [10^(size-1), 10^size)
+    if size - 1 >= 39:
+        v = HUGE
+    elif size <= -46:
+        v = TINY / 2 ** 40
+    else:
+        v = digits * Fraction(10) ** e10
+    return fit(-v if neg else v, bits, conversion_rule(mode))
+
+
+def _digits(v, d):
+    """v > 0 to d significant decimal digits, the nearest, a tie to an even digit: (digits, the power of ten of the
+    first)."""
+    e = len(str(v.numerator // v.denominator)) - 1 if v >= 1 else -len(str(v.denominator // v.numerator))
+    if Fraction(10) ** e > v:
+        e -= 1
+    elif Fraction(10) ** (e + 1) <= v:
+        e += 1
+    q = v / Fraction(10) ** (e - d + 1)
+    n, rem = divmod(q.numerator, q.denominator)
+    if 2 * rem > q.denominator or (2 * rem == q.denominator and n & 1):
+        n += 1
+    if n == 10 ** d:
+        n, e = 10 ** (d - 1), e + 1
+    return n, e
+
+
+def layout(neg, digits, e, width):
+    """STR$'s layout for `width` digits: a space or '-'; fixed while the integer's digits, or the point's leading
+    zeros and the digits, fit in the width; E format, E+dd, otherwise. Trailing zeros go."""
+    s = str(digits).rstrip("0") or "0"
+    k = len(s)
+    if 0 <= e < width:
+        body = s + "0" * (e + 1 - k) if k <= e + 1 else s[:e + 1] + "." + s[e + 1:]
+    elif e < 0 and -e - 1 + k <= width:
+        body = "." + "0" * (-e - 1) + s
+    else:
+        body = s[0] + ("." + s[1:] if k > 1 else "") + "E" + ("-" if e < 0 else "+") + f"{abs(e):02d}"
+    return ("-" if neg else " ") + body
+
+
+def ftoa(v, mode):
+    """FTOA outside MBF mode with SINGLE: STR$'s layout with the fewest digits that ATOF reads back to v, at most
+    FTOA_DIGITS (the nearest at the most, if none does)."""
+    bits = prec(mode)
+    if bits not in FTOA_DIGITS:
+        raise ModelError(f"FTOA's digits for a {bits}-bit register wait on the owner (docs/ref.md)")
+    if v == 0:
+        return " 0"
+    width = FTOA_DIGITS[bits]
+    for d in range(1, width + 1):
+        n, e = _digits(abs(v), d)
+        if fit(n * Fraction(10) ** (e - d + 1), bits, conversion_rule(mode)) == (abs(v), 0):
+            break
+    return layout(v < 0, n, e, width)
+
+
 # --- A command, as a vectors record asks it ------------------------------------------------------------------------
 
 def execute(op, mode, fmt, a, b, result_fmt):
@@ -469,7 +538,7 @@ def execute(op, mode, fmt, a, b, result_fmt):
     return out, err
 
 
-def run(op, mode, fmt, a, b, result_fmt, text=b""):
+def run(op, mode, fmt, a, b, result_fmt, text=b"", model=None):
     """Run one command as contract (c) describes a record: A loaded into R[d] by FLD, B the source in OPBUF by
     FMT, CONTROL = mode, CMD = op, and the result stored by FST in result_fmt. Returns (result's 8 bytes, the second
     result's 8 bytes, ERRCODE, TEXT's 32 bytes). ERRCODE is the command's ORed with the FSTs' that store its results
@@ -477,8 +546,9 @@ def run(op, mode, fmt, a, b, result_fmt, text=b""):
 
     - FATAN2: y is A (R[d]), x is B; the second result is the magnitude, R[d+1].
     - FTOA: A is R[s]; TEXT is what it writes. ATOF: text is TEXT's input; the result is R[d].
-    - FTOA and ATOF are modelled in MBF mode with SINGLE alone, GW-BASIC's STR$ and VAL: in the other modes their
-      text is the owner's to decide (docs/ref.md), and this raises ModelError."""
+    - FTOA and ATOF in MBF mode with SINGLE are GW-BASIC's STR$ and VAL; in the other modes, ftoa() and atof().
+    - model: the transcendentals' function, transcendental() unless ref.card gives its own."""
+    model = model or transcendental
     a, b = bytes(a) + bytes(8), bytes(b) + bytes(8)
     none = bytes(8)
     if op in (FXMUL, FXDIV, FXRECIP):
@@ -496,15 +566,13 @@ def run(op, mode, fmt, a, b, result_fmt, text=b""):
         out, f2 = store(result_fmt, v, mode)
         return out, none, f1 | f2, bytes(32)
     if op in (FTOA, ATOF):
-        if mode != SINGLE:
-            raise ModelError(f"{OP_NAMES[op].upper()} outside MBF mode with SINGLE waits on the owner (docs/ref.md)")
         if op == FTOA:
             v, f1 = load(fmt, a, mode)
-            t = gwtext.str_single(v).encode("ascii")
+            t = (gwtext.str_single(v) if mode == SINGLE else ftoa(v, mode)).encode("ascii")
             return none, none, f1, t + bytes(32 - len(t))
         try:
             s = bytes(text).split(b"\0")[0].decode("ascii")
-            v, f1 = gwtext.val_single(s)
+            v, f1 = gwtext.val_single(s) if mode == SINGLE else atof(s, mode)
         except (UnicodeDecodeError, gwtext.ModelError) as e:
             raise ModelError(str(e)) from e
         out, f2 = store(result_fmt, v, mode)
@@ -514,7 +582,7 @@ def run(op, mode, fmt, a, b, result_fmt, text=b""):
     if op == FCMP:
         return bytes([fcmp(ra, src)]) + bytes(7), none, fb, bytes(32)
     if op == FATAN2:
-        ang, mag, fr = transcendental(op, src, mode, ra)
+        ang, mag, fr = model(op, src, mode, ra)
         out, fs = store(result_fmt, ang, mode)
         out2, fs2 = store(result_fmt, mag, mode)
         return out, out2, fb | fr | fs | fs2, bytes(32)
@@ -524,7 +592,7 @@ def run(op, mode, fmt, a, b, result_fmt, text=b""):
     elif op in (FSQRT, FINT, FTRUNC):
         r, fr = {FSQRT: fsqrt, FINT: fint, FTRUNC: ftrunc}[op](src, mode)
     elif op in TRANSCENDENTALS:
-        r, fr = transcendental(op, src, mode)
+        r, fr = model(op, src, mode)
     else:
         raise ModelError(f"ref.exact has no operation {op:#04x}")
     out, fs = store(result_fmt, r, mode)

@@ -5,9 +5,10 @@
     tools/vecgen.py --check VECDIR            regenerate it with the commit its files name, and compare byte for byte
 
 AP3's set: the basic operations of ref.exact. "edge" holds chosen cases, "basic" seeded random ones; a file is one
-operation, one mode and one operands' format. AP5 adds FTOA and ATOF in MBF mode with SINGLE (GW-BASIC's STR$ and
-VAL, in "edge" and "basic"), and the transcendentals' bounds against their true values ("bound": chosen and seeded
-cases in one file, exactness n). Without --commit the commit is the checkout's HEAD.
+operation, one mode and one operands' format. AP5 adds FTOA and ATOF (in MBF mode with SINGLE GW-BASIC's STR$ and
+VAL; in the others the shortest digits and the correctly rounded read; in "edge" and "basic"), the transcendentals'
+bounds against their true values ("bound": chosen and seeded cases in one file, exactness n), and the same operands
+answered bit for bit by ref.card ("card"). Without --commit the commit is the checkout's HEAD.
 
 A file keeps the commit that made it while its bytes would be the same: writing into a folder that holds the set
 already rewrites only the files whose records change, so the files contract (d)'s data answer (by their CRC-32)
@@ -27,6 +28,7 @@ from fractions import Fraction as F
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from ref import card  # noqa: E402
 from ref import exact as x  # noqa: E402
 
 MAGIC = b"OOAPVEC\0"
@@ -308,15 +310,16 @@ def dedupe(items):
 
 # --- The set ----------------------------------------------------------------------------------------------------------
 
-def records_for(op, mode, fmt, cases):
+def records_for(op, mode, fmt, cases, by_card=False):
     """cases: (A, B, result format), or (A, B, result format, text in). Each answered by ref.exact; a
-    transcendental's record is its bound: the true value rounded, within bound() ulps."""
+    transcendental's record is its bound: the true value rounded, within bound() ulps. by_card: by ref.card
+    instead, bit for bit."""
     out = []
     for case in cases:
         a, b, rfmt = case[:3]
         text = case[3] if len(case) > 3 else b""
-        result, result2, err, text_out = x.run(op, mode, fmt, a, b, rfmt, text)
-        exact = bound(op, mode, fmt, b) if op in x.TRANSCENDENTALS else 0
+        result, result2, err, text_out = (card.run if by_card else x.run)(op, mode, fmt, a, b, rfmt, text)
+        exact = bound(op, mode, fmt, b) if op in x.TRANSCENDENTALS and not by_card else 0
         out.append(pack_record(op, mode, fmt, a, b, result, err, rfmt, result2, exact, text_out.rstrip(b"\0")))
     return out
 
@@ -329,7 +332,8 @@ RANDOM_TRANS, RANDOM_FTOA, RANDOM_ATOF = 64, 128, 128
 
 
 def bound(op, mode, fmt, b):
-    """A record's ulps: 1 (the plan's section 5), and 2 for FTAN near a pole, taken as |cos x| < 2^-8 (PROPOSED)."""
+    """A record's ulps: 1 (the plan's section 5), and 2 for FTAN near a pole, |cos x| < 2^-8 (the owner,
+    2026-12-18)."""
     if op == x.FTAN:
         v, _ = x.load(fmt, pad8(b), mode)
         if abs(x.transcendental(x.FCOS, v, x.ROUND)[0]) < F(1, 256):
@@ -350,6 +354,8 @@ def trans_values(op, mode, rng):
     chosen = [F(0), F(1), F(-1), F(1, 2), F(-1, 2), F(2), F(3), F(10), F(-10), F(100), F(1, 2 ** 20), F(-1, 2 ** 20),
               F(1, 2 ** 100), x.TINY, F(2 ** 19), F(2 ** 20), F(-2 ** 20), pi / 2, -pi / 2, pi, pi / 4, 3 * pi / 2,
               F(355, 113), F(710, 113) / 2, F(13, 10)]
+    if op in TRIG:              # the operands nearest a multiple of pi/2 up to 2^20, 32 bits and 24 (docs/ref.md)
+        chosen += [F(4081396326, 2 ** 13), F(12818829, 2 ** 4), -F(4081396326, 2 ** 13)]
     if op == x.FEXP:
         chosen = [F(0), F(1), F(-1), F(1, 2), F(-1, 2), F(10), F(-10), F(88), F(-88), F(89), F(-89), F(100),
                   F(-100), F(2 ** 30), F(-2 ** 30), F(1, 2 ** 40), F(-1, 2 ** 40), x.TINY, x.max_value(bits),
@@ -485,6 +491,22 @@ def plan():
             cases = [(b"", b"", x.MBF32, t) for t in texts]
         files.append(("edge", op, x.SINGLE, x.MBF32, 0, cases[:n]))
         files.append(("basic", op, x.SINGLE, x.MBF32, seed, cases[n:]))
+    # AP5: ATOF in the other modes, correctly rounded; FTOA under nearest-even with SINGLE, the shortest digits.
+    # FTOA's 32-bit modes wait on the owner (docs/ref.md).
+    for op, mode in ((x.ATOF, 0), (x.ATOF, x.ROUND), (x.ATOF, x.ROUND | x.SINGLE), (x.FTOA, x.ROUND | x.SINGLE)):
+        fmt = trans_format(mode)
+        seed = SEED_BASE + (op << 16) + (mode << 8) + fmt
+        rng = random.Random(seed)
+        if op == x.FTOA:
+            vals = ftoa_values(rng)
+            n = len(vals) - RANDOM_FTOA
+            cases = [(x.encode(fmt, v)[:x.FORMAT_BYTES[fmt]], b"", fmt) for v in vals]
+        else:
+            texts = atof_texts(rng)
+            n = len(ATOF_EDGE)
+            cases = [(b"", b"", fmt, t) for t in texts]
+        files.append(("edge", op, mode, fmt, 0, cases[:n]))
+        files.append(("basic", op, mode, fmt, seed, cases[n:]))
     # AP5: the transcendentals' bounds against the true value
     for op in x.TRANSCENDENTALS:
         for mode in x.MODES:
@@ -494,13 +516,14 @@ def plan():
             cases = [(x.encode(fmt, a)[:x.FORMAT_BYTES[fmt]], x.encode(fmt, b)[:x.FORMAT_BYTES[fmt]], fmt)
                      for a, b in trans_values(op, mode, rng)]
             files.append(("bound", op, mode, fmt, seed, cases))
+            files.append(("card", op, mode, fmt, seed, cases))
     return files
 
 
 def build(entry, commit):
     """One planned file's bytes, made at commit."""
     set_name, op, mode, fmt, seed, cases = entry
-    recs = records_for(op, mode, fmt, cases)
+    recs = records_for(op, mode, fmt, cases, by_card=set_name == "card")
     return pack_header(op, mode, fmt, len(recs), seed, commit, set_name) + b"".join(recs)
 
 
@@ -558,10 +581,12 @@ def readme(listing, sums_hash):
         "- **`basic/`:** seeded random cases; each file's header holds its seed.",
         "- **`bound/`:** the transcendentals against their true values (exactness 1, and 2 for FTAN near a pole): "
         "chosen and seeded cases in one file, |x| <= 2^20 for FSIN, FCOS and FTAN, every result clear of the "
-        "range's edges. A build's own bits are held to `ref.card`'s files, which come with it.",
+        "range's edges.",
+        "- **`card/`:** the same operands as `bound/`, answered bit for bit by `ref.card`, the card's own "
+        "algorithms on the constant ROM (`tools/crom.py`): what every build gives.",
         "- **Exactness 0 everywhere else:** bit for bit against `ref.exact`, whose MBF mode takes FADD, FSUB, FMUL "
         "and FDIV from GW-BASIC's own steps (`ref.gw`), and FTOA and ATOF under SINGLE from GW-BASIC's STR$ and VAL "
-        "(`ref.gwtext`).",
+        "(`ref.gwtext`); FTOA and ATOF in the other modes are the shortest digits and the correctly rounded read.",
         "- **Error distributions** of the card's transcendentals are recorded here at each microcode release: none "
         "yet.",
         "- **The check:** `tools/vecgen.py --check vectors` makes the set again and compares it byte for byte "

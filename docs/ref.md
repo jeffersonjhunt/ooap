@@ -1,6 +1,7 @@
 # The reference model's rules
 
-**Status: AP3, decided (the owner, 2026-12-06); AP5's additions below, with what they leave for the owner.** These are the rules the reference model rounds by, written down
+**Status: AP3, decided (the owner, 2026-12-06); AP5's additions below, decided 2026-12-18, but FTOA's digits in
+the 32-bit modes.** These are the rules the reference model rounds by, written down
 as contract (a) says the model would ([contracts/host.md, "Rounding"](../contracts/host.md#rounding)). There are two
 paths:
 
@@ -46,16 +47,15 @@ the square root.
   rounds one way (Ziv's method). The result is rounded once, a half to even, at the register's width, and held to
   the range like any other result. FATAN2's magnitude is the exact square root, `math.isqrt`, as FSQRT's is.
 - **What they are for:** they measure the card's error. A `bound/` record holds the rounded true value and its
-  ulps. The card's own bits, `ref.card`'s, aren't modelled yet ([below](#left-for-the-owner-at-ap5)).
-- **The domains**, as the plan's section 5 says, with one PROPOSED addition:
+  ulps. The card's own bits are `ref.card`'s ([below](#refcard-and-the-constant-rom)).
+- **The domains**, as the plan's section 5 says, with one addition (the owner, 2026-12-18):
   - FEXP saturates to ±max with OVF and flushes to 0 with UNF. From |x| ≥ 89 the result is decided without
     mpmath.
-  - **PROPOSED:** FLN of 0 or less gives **0** with OPERR, as FSQRT of a negative does. The plan names only the
-    flag.
+  - FLN of 0 or less gives **0** with OPERR, as FSQRT of a negative does. The plan names only the flag.
   - FATAN2(0, 0) gives 0 with OPERR, and its magnitude is 0. atan2(0, x < 0) is π, because MBF has no −0.
 - **The bounds the vectors hold:**
   - 1 ulp. For FSIN, FCOS and FTAN that holds only for |x| ≤ 2^20, so their records stay within it.
-  - **PROPOSED:** FTAN's 2 ulps "near a pole" apply where |cos x| < 2^-8.
+  - FTAN's 2 ulps "near a pole" apply where |cos x| < 2^-8 (the owner, 2026-12-18).
   - No record lies near OVF's or UNF's threshold, so a result within its bound has the same flags.
 
 **FTOA and ATOF in MBF mode with SINGLE are GW-BASIC's STR$ and VAL:** `ref.gwtext`
@@ -93,26 +93,75 @@ the square root.
   - all 434 of the committed FTOA and ATOF records agree;
   - so do 12,737 seeded ones (8,737 singles, many next to a decimal boundary, and 4,000 texts);
   - both counted texts byte for byte, and values and flags with UNF allowed.
-  - This is a trial, not contract (d)'s data ([below](#left-for-the-owner-at-ap5)).
+  - This is a trial, not contract (d)'s data: those come from run816 on a branch of their own, at the owner's word
+    (2026-12-18).
   - One finding for oobasic: run816 stops on a VAL overflow, because GW-BASIC prints "Overflow" twice there (once
-    in `$FINE`, once in CSNG). The trial let it through.
-- **In the other modes** FTOA and ATOF raise ModelError: their text waits on the owner.
+    in `$FINE`, once in CSNG). The trial let it through; it is oobasic's issue 24.
 
-### Left for the owner at AP5
+### FTOA and ATOF in the other modes (the owner, 2026-12-18)
 
-- **`ref.card` and `crom.py`:** the CORDIC's word, its steps and the constant ROM's layout.
-  - The design's 32 circular steps on the 40-bit datapath can't hold 1 ulp. In a trial, 32 steps with 38
-    fraction bits were thousands of ulps off near small angles, and 40 steps were still hundreds.
-  - 34 steps on a 64-bit word, with one last multiply by the remaining angle, gave 0.01 ulp at 24 bits. At 32 bits
-    it gave 0.00 for angles down to 2^-12, and 1.5 near 2^-30.
-  - Small arguments need their own path (sin x = x below about 2^-16), and reducing |x| ≤ 2^20 needs π to about
-    90 bits.
-- **FTOA's text and ATOF's syntax outside MBF mode with SINGLE.** The plan fixes the rule: ATOF correctly rounded,
-  FTOA the shortest digits that read back the same. It doesn't fix the text: how many digits at most (ten for 32
-  bits), when to use E format, the leading space, the exponent's form, and whether ATOF takes D, ELSE and `&H`.
-- **Committing STR$ and VAL as contract (d)'s data.** Contract (d) says a new set is a run at the owner's word,
-  on a branch of its own. The OO-1's runner, oodos's run6502, is gone from oodos's `main`. OOBASIC's run816 takes
-  texts of up to 23 characters.
+`ref.exact.ftoa` and `ref.exact.atof`, for MBF mode without SINGLE and nearest-even mode with or without it:
+
+- **ATOF** reads VAL's syntax (`ref.gwtext.scan`: the same characters as VAL, read the same way) and rounds the
+  number it names once, correctly, to the register: a tie by the mode's conversion rule (away from zero in MBF mode,
+  to even in nearest-even), and past the range with OVF or UNF. It is not VAL's arithmetic: 16777217 is 16777216
+  under nearest-even with SINGLE, where VAL gives 16777218.
+- **FTOA** writes STR$'s layout with the fewest digits that ATOF, in the same mode, reads back to the same value:
+  - a space or '-' first;
+  - fixed while the integer's digits fit in the width, or, below 1, the point's leading zeros and the digits do;
+  - E format otherwise, E+dd, and trailing zeros go;
+  - the width and the digits' most: ten.
+  - At GW-BASIC's seven, this layout gives STR$'s text from STR$'s digits (`ref/test_trans.py`).
+- **Left for the owner:** FTOA in the two 32-bit modes (MBF mode without SINGLE, nearest-even without it).
+  - Ten digits are enough for every 24-bit value: under nearest-even with SINGLE every single reads back. 32 bits
+    need eleven: in a trial ten digits read back to a different value for 4,142 of 20,000 seeded 32-bit values.
+  - **Recommended: eleven digits at most in the 32-bit modes.** Ten stays the most at 24 bits, where nine are always
+    enough.
+  - Until then FTOA in those modes raises ModelError, and the vectors have no files for it.
+
+### `ref.card` and the constant ROM
+
+The owner's decisions of 2026-12-18, as recommended. `ref.card` ([ref/card.py](../ref/card.py)) is the card's own
+algorithms in integers, each constant read from the constant ROM's image, `tools/crom.py`'s. HLE, microcode and RTL
+match it bit for bit; `ref.exact` measures it.
+
+- **FSIN, FCOS, FTAN:**
+  - x = kπ/2 + r, reduced exactly with the ROM's π/2. A search of every multiple of π/2 up to 2^20 found that 82
+    fraction bits are needed for 1 ulp: the 32-bit operand nearest one is 4081396326·2^-13, about 2^-30.8 from
+    317175·π/2. The ROM holds 96 bits, which matches "about 90".
+  - 34 steps of circular CORDIC in rotation on a 64-bit word, 61 bits of fraction, then one multiply by the angle
+    left.
+  - Below |r| < 2^-16, sin r is r.
+  - FTAN divides sine by cosine, or minus cosine by sine in an odd quadrant: a correctly rounded quotient.
+  - Beyond 2^20 the same reduction applies, and the error is recorded, not bound.
+- **FATAN, FATAN2:**
+  - The point is turned to x > 0, by π when x < 0.
+  - Then 34 steps of circular CORDIC in vectoring, and the angle left added as y/x.
+  - Where one coordinate is under 2^-16 of the other the angle is y/x, or ±π/2 less x/y.
+  - FATAN(b) is FATAN2(b, 1).
+  - FATAN2's magnitude is the correctly rounded square root, as FSQRT gives.
+- **FEXP:**
+  - x = n ln 2 + r, exactly, with the ROM's ln 2 (96 bits).
+  - Hyperbolic CORDIC in rotation, with shifts 1-34 and 4 and 13 taken twice.
+  - e^r = (cosh + sinh)(1 + the angle left), times 2^n.
+- **FLN:**
+  - x = m·2^e, with m in [√2/2, √2].
+  - ln m = 2 atanh((m − 1)/(m + 1)) by hyperbolic CORDIC in vectoring, or 2(m − 1)/(m + 1) where |m − 1| < 2^-16.
+  - Then e ln 2 is added.
+- **Each result** is rounded once, a half to even, and held to the range. The domains are `ref.exact`'s.
+- **Measured:** 20,000 seeded operands an operation and mode, all within 1 ulp of the correctly rounded value, with
+  the same flags; the hardest reductions are bit for bit. The vectors' `card/` set
+  holds the card's bits for `bound/`'s operands, and `tools/test_vecgen.py` holds them within `bound/`'s ulps.
+- **The constant ROM** (`tools/crom.py`) has the design's 40-bit words, 1,044 of 8K used, each entry rounded to
+  nearest:
+  - the circular and hyperbolic tables and their gains, at 2^-61;
+  - π/2 and ln 2 to 96 bits;
+  - 256-entry, 16-bit seeds for 1/m and 1/√m (each within a part in 256);
+  - 10^0-10^19;
+  - GW-BASIC's MDPTEN, .1, $FOTB, $FOSTB and $FOITB for STR$ and VAL.
+  - A value wider than a word takes several, least significant first.
+  - **The layout is provisional** until the firmware contract fixes the `.MC` file's ROM at AP6. The seeds aren't
+    used yet: FDIV and FSQRT are correctly rounded, however the microcode reaches them.
 
 ## The rules
 

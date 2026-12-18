@@ -15,6 +15,7 @@ import unittest
 from fractions import Fraction as F
 
 from ref import exact as x
+from ref import gwtext
 
 HAVE_MPMATH = importlib.util.find_spec("mpmath") is not None
 NE, NE_S, MBF_S = x.ROUND, x.ROUND | x.SINGLE, x.SINGLE
@@ -90,12 +91,58 @@ class TrueValues(unittest.TestCase):
 
 
 class TextOutsideGwBasic(unittest.TestCase):
-    def test_ftoa_and_atof_wait_on_the_owner_outside_mbf_single(self):
-        for mode in (0, NE, NE_S):
+    """FTOA and ATOF outside MBF mode with SINGLE (the owner, 2026-12-18): STR$'s layout with the fewest digits
+    that read back, and VAL's syntax read correctly rounded."""
+
+    def test_ftoa_in_the_32_bit_modes_waits_on_the_owner(self):
+        for mode in (0, NE):
             with self.assertRaises(x.ModelError):
-                x.run(x.FTOA, mode, x.MBF32, x.encode(x.MBF32, 1)[:4], b"", x.MBF32)
-            with self.assertRaises(x.ModelError):
-                x.run(x.ATOF, mode, x.MBF32, b"", b"", x.MBF32, b"1")
+                x.run(x.FTOA, mode, x.MBF40, x.encode(x.MBF40, 1)[:5], b"", x.MBF40)
+
+    def test_the_fewest_digits_that_read_back(self):
+        single = lambda v: x.round_bits(F(v), 24, "even")          # noqa: E731
+        cases = {F(1, 3): " .33333334", F(-5, 2): "-2.5", F(16777216): " 16777216", F(1, 10 ** 8): " .00000001",
+                 F(10 ** 10): " 1E+10", F(12345678901): " 1.2345679E+10", F(1, 10 ** 12): " 1E-12",
+                 x.max_value(24): " 1.7014117E+38", x.TINY: " 2.938736E-39", F(0): " 0"}
+        for v, want in cases.items():
+            self.assertEqual(x.ftoa(single(v), NE_S), want, v)
+
+    def test_every_single_reads_back(self):
+        rng = random.Random(0xF7)
+        for _ in range(2000):
+            v = F(rng.getrandbits(23) | 1 << 23, 2 ** 24) * F(2) ** rng.randint(-127, 126)
+            v = -v if rng.getrandbits(1) else v
+            text = x.ftoa(v, NE_S)
+            self.assertEqual(x.atof(text, NE_S), (v, 0), text)
+            self.assertLessEqual(len(text.strip(" -").split("E")[0].replace(".", "").strip("0")), 10, text)
+
+    def test_the_layout_is_str_s(self):
+        # GW-BASIC's own digits laid out by layout() at seven digits give STR$'s text again.
+        rng = random.Random(0x57)
+        for _ in range(3000):
+            v = F(rng.getrandbits(23) | 1 << 23, 2 ** 24) * F(2) ** rng.randint(-127, 126)
+            want = gwtext.str_single(v)
+            mant, _, exp = want[1:].partition("E")
+            digits = mant.replace(".", "")
+            first = len(mant.split(".")[0]) - 1 if not mant.startswith(".") else -(len(digits) - len(digits.lstrip("0"))) - 1
+            e = int(exp) if exp else first
+            self.assertEqual(x.layout(want[0] == "-", int(digits), e, 7), want, want)
+
+    def test_atof_reads_vals_syntax_correctly_rounded(self):
+        self.assertEqual(x.atof(" 1.5E+3", NE), (F(1500), 0))
+        self.assertEqual(x.atof("1D2", NE), (F(100), 0))
+        self.assertEqual(x.atof("1ELSE", NE), (F(1), 0))
+        self.assertEqual(x.atof("1 2 3", NE), (F(123), 0))
+        self.assertEqual(x.atof("--1", NE), (F(0), 0))
+        # 2^24 + 1: a tie, to even under nearest-even, away in MBF mode; correctly rounded, unlike VAL's
+        self.assertEqual(x.atof("16777217", NE_S), (F(16777216), 0))
+        self.assertEqual(x.atof("4294967297", 0), (F(4294967298), 0))
+        self.assertEqual(x.atof("0.1", NE), (x.round_bits(F(1, 10), 32, "even"), 0))
+        self.assertEqual(x.atof("1E39", NE), (x.max_value(32), x.OVF))
+        self.assertEqual(x.atof("-1E99999", NE_S), (-x.max_value(24), x.OVF))
+        self.assertEqual(x.atof("1E-60", NE), (F(0), x.UNF))
+        with self.assertRaises(gwtext.ModelError):
+            x.atof("&H10", NE)
 
     def test_mbf_single_is_str_and_val(self):
         _, _, err, text = x.run(x.FTOA, MBF_S, x.MBF32, x.encode(x.MBF32, F(-5, 2))[:4], b"", x.MBF32)

@@ -132,8 +132,8 @@ The rest is as it was: FCMP and FSQRT aren't in this contract's table, and FTOA 
   - `ref.gwtext` models STR$ and VAL from Microsoft's source, and the vectors carry FTOA's and ATOF's records.
   - A trial with OOBASIC's run816 (oobasic `63aea4b`) agreed on all of them
     ([docs/ref.md](../docs/ref.md#what-ap5-adds-2026-12-18)).
-  - Committing STR$ and VAL as data waits on the owner's word, as this contract says, and on which runner makes
-    it: oodos's run6502 is gone from oodos's `main`.
+  - STR$ and VAL as data come from OOBASIC's run816 (oodos's run6502 is gone from oodos's `main`), on a branch of
+    their own, at the owner's word (the owner, 2026-12-18).
 
 - **0.1, AP4 (2026-12-07):** the first data, in `gwbasic/` (oodos `d4487f1`, against `ooap-0.1`'s vectors), and
   `ref.exact` checked against them bit for bit (`ref/test_gwbasic.py`). The six items "Ruled at AP4",

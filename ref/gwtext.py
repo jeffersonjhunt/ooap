@@ -380,6 +380,52 @@ def val(text):
     return (-acc if neg else acc), flags
 
 
+def scan(text):
+    """VAL's syntax alone, for ATOF outside MBF mode with SINGLE: the same characters read the same way as val()
+    reads them (CHRGTR's skipping, one sign, digits and one point, E or D with $CHKEL's ELSE and EQV, the exponent
+    saturating at 32767; '!', '%', '#' and the rest end the number), without GW-BASIC's double arithmetic. Returns
+    (negative, the digits as an integer, the power of ten they are scaled by)."""
+    for c in text:
+        if not " " <= c <= "~":
+            raise ModelError(f"VAL of a control character ({ord(c):#04x}) isn't modelled")
+    t = _Text(text)
+    c = t.chrgt()
+    if c == "&":
+        raise ModelError("VAL's &H and &O forms aren't modelled")
+    neg = c == "-"
+    if c not in "-+":
+        t.i -= 1
+    digits, di, point = 0, 0, False
+    while True:
+        c = t.chrgt()
+        if "0" <= c <= "9":
+            if point:
+                di += 1
+            digits = digits * 10 + int(c)
+            continue
+        if c == "." and not point:
+            point = True
+            continue
+        break
+    dx, eneg = 0, False
+    if c in "EeDd":
+        if c in "Ee":
+            save = t.i
+            nxt = t.chrgt()
+            t.i = save
+            if nxt in "LlQq":
+                c = ""
+        if c:
+            e = t.chrgt()
+            if e in "-+":
+                eneg = e == "-"
+                e = t.chrgt()
+            while "0" <= e <= "9":
+                dx = 32767 if dx >= 3276 else dx * 10 + int(e)
+                e = t.chrgt()
+    return neg, digits, (-dx if eneg else dx) - di
+
+
 def val_single(text):
     """ATOF in MBF mode with SINGLE: VAL's number made a single ($FS, $CSD). Returns (value, flags)."""
     v, flags = val(text)

@@ -8,6 +8,7 @@ import pathlib
 import struct
 import sys
 import tempfile
+from fractions import Fraction as F
 import unittest
 from unittest import mock
 
@@ -77,20 +78,40 @@ class TheSet(unittest.TestCase):
         for op in (x.FTOA, x.ATOF):
             for s in ("edge", "basic"):
                 self.assertIn(f"{s}/{vecgen.file_name(op, x.SINGLE, x.MBF32)}", names)
+        for op, mode in ((x.ATOF, 0), (x.ATOF, x.ROUND), (x.ATOF, x.ROUND | x.SINGLE), (x.FTOA, x.ROUND | x.SINGLE)):
+            for s in ("edge", "basic"):
+                self.assertIn(f"{s}/{vecgen.file_name(op, mode, vecgen.trans_format(mode))}", names)
         for op in x.TRANSCENDENTALS:
             for mode in x.MODES:
-                self.assertIn(f"bound/{vecgen.file_name(op, mode, vecgen.trans_format(mode))}", names)
+                for s in ("bound", "card"):
+                    self.assertIn(f"{s}/{vecgen.file_name(op, mode, vecgen.trans_format(mode))}", names)
 
     def test_records_read_back_and_agree_with_the_model(self):
-        for path in sorted(self.dir.rglob("*.vec"))[::17]:
+        for path in sorted(self.dir.rglob("*.vec"))[::17] + sorted((self.dir / "card").glob("*.vec"))[::7]:
             head, recs = vecgen.read_vec(path)
             self.assertEqual(head["source"], 1)
             self.assertEqual(head["count"], len(recs))
             for r in recs:
                 self.assertEqual((r["op"], r["mode"], r["fmt"]), (head["op"], head["mode"], head["fmt"]))
                 text = r["text"] if r["op"] == x.ATOF else b""
-                out, out2, err, text_out = x.run(r["op"], r["mode"], r["fmt"], r["a"], r["b"], r["result_fmt"], text)
+                run = vecgen.card.run if path.parent.name == "card" else x.run
+                out, out2, err, text_out = run(r["op"], r["mode"], r["fmt"], r["a"], r["b"], r["result_fmt"], text)
                 self.assertEqual((r["result"], r["result2"], r["errcode"], r["text"]), (out, out2, err, text_out))
+
+    def test_the_cards_bits_are_within_the_bounds(self):
+        for path in sorted((self.dir / "card").glob("*.vec")):
+            _, card = vecgen.read_vec(path)
+            _, bound = vecgen.read_vec(self.dir / "bound" / path.name)
+            self.assertEqual(len(card), len(bound), path.name)
+            for c, b in zip(card, bound):
+                self.assertEqual((c["a"], c["b"], c["errcode"], c["result2"]), (b["a"], b["b"], b["errcode"],
+                                                                                b["result2"]), path.name)
+                fmt = b["result_fmt"]
+                bits = 24 if b["mode"] & x.SINGLE else 32
+                got, want = x.decode(fmt, c["result"]), x.decode(fmt, b["result"])
+                if got != want:
+                    ulp = F(2) ** (x.floor_log2(max(abs(got), abs(want))) - bits + 1)
+                    self.assertLessEqual(abs(got - want) / ulp, b["exact"], path.name)
 
     def test_bound_records_hold_their_ulps(self):
         for path in sorted((self.dir / "bound").glob("*.vec")):
