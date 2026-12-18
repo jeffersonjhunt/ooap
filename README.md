@@ -34,8 +34,8 @@ GW6") and in the oocs wiki; [docs/plan.md](https://github.com/jeffersonjhunt/ooa
 spec are [docs/design.md](docs/design.md) and [docs/spec.md](docs/spec.md), moved from oo-2 with their history; the
 four contracts are drafts at 0.1 in [contracts/](contracts/VERSIONS). AP3 added the reference model's basic
 operations (`ref/`, its rules in [docs/ref.md](docs/ref.md)), the first test vectors (`vectors/`), and the tools a
-consumer pins and vendors by (`tools/check_pin.py`, `tools/make_vendor.py`); the release is `ooap-0.2`
-([CHANGELOG.md](CHANGELOG.md)).
+consumer pins and vendors by (`tools/check_pin.py`, `tools/make_vendor.py`); AP5 added the transcendentals'
+reference and the constant ROM (`ref/card.py`, `tools/crom.py`); the release is `ooap-0.3` ([CHANGELOG.md](CHANGELOG.md)).
 
 **Setting up and checking** (mpmath, the tools' one dependency, goes in an uncommitted virtualenv):
 
