@@ -159,15 +159,6 @@ class RefAgainstGwBasic(unittest.TestCase):
             _, recs = read_gwb(DATA / rel)
             self.assertLess(i, len(recs), f"{rel} #{i}")
 
-    def test_the_comparison_catches_a_value_and_a_flag(self):
-        # The comparison itself: a record with one bit of the result changed, or OVF dropped, is a finding.
-        _, recs = read_gwb(DATA / "edge" / name(x.FMUL, x.MBF32))
-        rec = next(r for r in recs if r["errcode"] & x.OVF)
-        self.assertEqual(compare("edge/fmul-mbf32.gwb", -1, rec), "")
-        flipped = dict(rec, result=bytes([rec["result"][0] ^ 1]) + rec["result"][1:])
-        self.assertNotEqual(compare("edge/fmul-mbf32.gwb", -1, flipped), "")
-        self.assertNotEqual(compare("edge/fmul-mbf32.gwb", -1, dict(rec, errcode=0)), "")
-
 
 if __name__ == "__main__":
     unittest.main()

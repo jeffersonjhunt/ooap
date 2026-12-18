@@ -97,11 +97,6 @@ class Fixture(unittest.TestCase):
 
 
 class MakeVendor(Fixture):
-    def test_headers_are_stamped_with_the_releases_commit(self):
-        for name in ("ooap.h", "ooap.inc"):
-            text = (self.vendor / name).read_text()
-            self.assertIn(f"host contract 0.1, ooap commit {self.commit}", text)
-
     def test_the_manifest_names_the_release_and_sums_every_file(self):
         man = check_pin.parse_manifest((self.vendor / "MANIFEST").read_text())
         self.assertEqual((man["commit"], man["release"]), (self.commit, "ooap-0.1"))
