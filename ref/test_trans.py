@@ -94,10 +94,17 @@ class TextOutsideGwBasic(unittest.TestCase):
     """FTOA and ATOF outside MBF mode with SINGLE (the owner, 2026-12-18): STR$'s layout with the fewest digits
     that read back, and VAL's syntax read correctly rounded."""
 
-    def test_ftoa_in_the_32_bit_modes_waits_on_the_owner(self):
+    def test_every_32_bit_value_reads_back(self):
+        rng = random.Random(0x32F7)
         for mode in (0, NE):
-            with self.assertRaises(x.ModelError):
-                x.run(x.FTOA, mode, x.MBF40, x.encode(x.MBF40, 1)[:5], b"", x.MBF40)
+            for _ in range(2000):
+                v = F(rng.getrandbits(31) | 1 << 31, 2 ** 32) * F(2) ** rng.randint(-127, 127)
+                v = -v if rng.getrandbits(1) else v
+                text = x.ftoa(v, mode)
+                self.assertEqual(x.atof(text, mode), (v, 0), text)
+                self.assertLessEqual(len(text.strip(" -").split("E")[0].replace(".", "").strip("0")), 11, text)
+        self.assertEqual(x.ftoa(F(4294967295), NE), " 4294967295")
+        self.assertEqual(x.ftoa(x.max_value(32), NE), " 1.7014118342E+38")
 
     def test_the_fewest_digits_that_read_back(self):
         single = lambda v: x.round_bits(F(v), 24, "even")          # noqa: E731

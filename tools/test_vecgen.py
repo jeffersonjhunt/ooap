@@ -78,7 +78,8 @@ class TheSet(unittest.TestCase):
         for op in (x.FTOA, x.ATOF):
             for s in ("edge", "basic"):
                 self.assertIn(f"{s}/{vecgen.file_name(op, x.SINGLE, x.MBF32)}", names)
-        for op, mode in ((x.ATOF, 0), (x.ATOF, x.ROUND), (x.ATOF, x.ROUND | x.SINGLE), (x.FTOA, x.ROUND | x.SINGLE)):
+        for op, mode in ((x.ATOF, 0), (x.ATOF, x.ROUND), (x.ATOF, x.ROUND | x.SINGLE), (x.FTOA, x.ROUND | x.SINGLE),
+                         (x.FTOA, 0), (x.FTOA, x.ROUND)):
             for s in ("edge", "basic"):
                 self.assertIn(f"{s}/{vecgen.file_name(op, mode, vecgen.trans_format(mode))}", names)
         for op in x.TRANSCENDENTALS:

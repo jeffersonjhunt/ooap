@@ -1,7 +1,6 @@
 # The reference model's rules
 
-**Status: AP3, decided (the owner, 2026-12-06); AP5's additions below, decided 2026-12-18, but FTOA's digits in
-the 32-bit modes.** These are the rules the reference model rounds by, written down
+**Status: AP3, decided (the owner, 2026-12-06); AP5's additions below, decided (the owner, 2026-12-18).** These are the rules the reference model rounds by, written down
 as contract (a) says the model would ([contracts/host.md, "Rounding"](../contracts/host.md#rounding)). There are two
 paths:
 
@@ -110,14 +109,10 @@ the square root.
   - a space or '-' first;
   - fixed while the integer's digits fit in the width, or, below 1, the point's leading zeros and the digits do;
   - E format otherwise, E+dd, and trailing zeros go;
-  - the width and the digits' most: ten.
+  - the width and the digits' most: ten at 24 bits, eleven at 32 (the owner, 2026-12-18). Nine are always enough
+    at 24 bits; 32 bits can need eleven (ten don't read back for about a fifth of 32-bit values).
   - At GW-BASIC's seven, this layout gives STR$'s text from STR$'s digits (`ref/test_trans.py`).
-- **Left for the owner:** FTOA in the two 32-bit modes (MBF mode without SINGLE, nearest-even without it).
-  - Ten digits are enough for every 24-bit value: under nearest-even with SINGLE every single reads back. 32 bits
-    need eleven: in a trial ten digits read back to a different value for 4,142 of 20,000 seeded 32-bit values.
-  - **Recommended: eleven digits at most in the 32-bit modes.** Ten stays the most at 24 bits, where nine are always
-    enough.
-  - Until then FTOA in those modes raises ModelError, and the vectors have no files for it.
+  - Measured: every one of 20,000 seeded values a mode reads back, in each of the three modes.
 
 ### `ref.card` and the constant ROM
 

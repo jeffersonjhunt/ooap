@@ -463,7 +463,7 @@ def transcendental(op, b, mode, a=Fraction(0)):
 
 # --- FTOA and ATOF outside MBF mode with SINGLE (the owner, 2026-12-18) ------------------------------------------
 
-FTOA_DIGITS = {24: 10}      # the digits' most by the register's bits; 32 bits waits on the owner (docs/ref.md)
+FTOA_DIGITS = {24: 10, 32: 11}  # the digits' most by the register's bits (the owner, 2026-12-18): enough for all
 
 
 def atof(text, mode):
@@ -518,8 +518,6 @@ def ftoa(v, mode):
     """FTOA outside MBF mode with SINGLE: STR$'s layout with the fewest digits that ATOF reads back to v, at most
     FTOA_DIGITS (the nearest at the most, if none does)."""
     bits = prec(mode)
-    if bits not in FTOA_DIGITS:
-        raise ModelError(f"FTOA's digits for a {bits}-bit register wait on the owner (docs/ref.md)")
     if v == 0:
         return " 0"
     width = FTOA_DIGITS[bits]

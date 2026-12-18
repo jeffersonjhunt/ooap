@@ -12,8 +12,8 @@ on its tag's Gitea release.
 - `vecgen.py` keeps each file's commit while its records are unchanged.
 - `tools/crom.py`, the constant ROM, and `ref.card`, the card's transcendentals on it (CORDIC, as the owner decided
   on 2026-12-18), with the vectors' `card/` set: within 1 ulp of the true value.
-- FTOA and ATOF in the other modes: the fewest digits and the correctly rounded read, by VAL's syntax. Not yet: FTOA
-  in the 32-bit modes, whose most digits wait on the owner (docs/ref.md).
+- FTOA and ATOF in the other modes: the fewest digits that read back (at most 10 at 24 bits, 11 at 32) and the
+  correctly rounded read, by VAL's syntax.
 
 ## 0.2 (2026-12-08, tag `ooap-0.2`)
 

@@ -394,9 +394,10 @@ def trans_values(op, mode, rng):
     return out
 
 
-def ftoa_values(rng):
-    """Singles whose STR$ tests $FOUT: every power of ten, the fixed and E formats' boundaries, the digits' .5,
-    trailing zeros, the range's ends; then seeded ones across the range and within 2^+-30."""
+def ftoa_values(rng, bits=24):
+    """Values whose text tests FTOA: every power of ten, the fixed and E formats' boundaries, the digits' .5,
+    trailing zeros, the range's ends; then seeded ones across the range and within 2^+-30. Singles, or with
+    bits=32 the 32-bit register's values, with some that take all eleven digits."""
     vals = [F(0), F(1), F(-1), F(5, 2), F(-5, 2), F(1, 3), F(2, 3), F(-1, 3), F(1, 10), F(1, 100), F(15, 1000),
             F(1234567), F(12345678), F(9999999), F(10 ** 7), F(999999), F(1000000), F(16777215), F(16777216),
             F(9999999, 10), F(9999995, 10 ** 13), F(1, 10 ** 7), F(1, 10 ** 8), F(15, 10 ** 9), F(123456789, 10 ** 12),
@@ -404,10 +405,13 @@ def ftoa_values(rng):
             F(99999995, 10 ** 8), F(9999999, 10 ** 14), F(999999949, 1000), x.max_value(24), -x.max_value(24),
             x.TINY, -x.TINY, F(65536), F(-32768), F(1, 16), F(5, 4)]
     vals += [F(10) ** k for k in range(-38, 39)]
-    out = [x.round_bits(v, 24, "even") for v in vals]
+    if bits == 32:
+        vals += [x.max_value(32), -x.max_value(32), F(4294967295), F(2 ** 32 + 4), F(12345678901), F(10 ** 10 + 2),
+                 F(1, 3) * 10 ** 10, F(2, 3) * 10 ** 10]
+    out = [x.round_bits(v, bits, "even") for v in vals]
     for _ in range(RANDOM_FTOA):
         power = rng.randint(-30, 30) if rng.random() < 0.75 else rng.randint(-127, 127)
-        v = F(rng.getrandbits(23) | 1 << 23, 2 ** 24) * F(2) ** power
+        v = F(rng.getrandbits(bits - 1) | 1 << (bits - 1), 2 ** bits) * F(2) ** power
         out.append(-v if rng.getrandbits(1) else v)
     return dedupe(out)
 
@@ -491,14 +495,14 @@ def plan():
             cases = [(b"", b"", x.MBF32, t) for t in texts]
         files.append(("edge", op, x.SINGLE, x.MBF32, 0, cases[:n]))
         files.append(("basic", op, x.SINGLE, x.MBF32, seed, cases[n:]))
-    # AP5: ATOF in the other modes, correctly rounded; FTOA under nearest-even with SINGLE, the shortest digits.
-    # FTOA's 32-bit modes wait on the owner (docs/ref.md).
-    for op, mode in ((x.ATOF, 0), (x.ATOF, x.ROUND), (x.ATOF, x.ROUND | x.SINGLE), (x.FTOA, x.ROUND | x.SINGLE)):
+    # AP5: ATOF in the other modes, correctly rounded; FTOA in them, the fewest digits that read back
+    for op, mode in ((x.ATOF, 0), (x.ATOF, x.ROUND), (x.ATOF, x.ROUND | x.SINGLE), (x.FTOA, x.ROUND | x.SINGLE),
+                     (x.FTOA, 0), (x.FTOA, x.ROUND)):
         fmt = trans_format(mode)
         seed = SEED_BASE + (op << 16) + (mode << 8) + fmt
         rng = random.Random(seed)
         if op == x.FTOA:
-            vals = ftoa_values(rng)
+            vals = ftoa_values(rng, x.prec(mode))
             n = len(vals) - RANDOM_FTOA
             cases = [(x.encode(fmt, v)[:x.FORMAT_BYTES[fmt]], b"", fmt) for v in vals]
         else:
