@@ -4,17 +4,21 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 
 - **`edge/`:** chosen cases: ties in each mode, alignment past 24, 32 and 40 bits, total cancellation, the range's edges, zero, divide by zero, IEEE32's specials, every integer format's limits, and the fixed-point clamp on both sides; STR$'s formats and VAL's syntax.
 - **`basic/`:** seeded random cases; each file's header holds its seed.
-- **`bound/`:** the transcendentals against their true values (exactness 1, and 2 for FTAN near a pole): chosen and seeded cases in one file, |x| <= 2^20 for FSIN, FCOS and FTAN, every result clear of the range's edges. A build's own bits are held to `ref.card`'s files, which come with it.
-- **Exactness 0 everywhere else:** bit for bit against `ref.exact`, whose MBF mode takes FADD, FSUB, FMUL and FDIV from GW-BASIC's own steps (`ref.gw`), and FTOA and ATOF under SINGLE from GW-BASIC's STR$ and VAL (`ref.gwtext`).
+- **`bound/`:** the transcendentals against their true values (exactness 1, and 2 for FTAN near a pole): chosen and seeded cases in one file, |x| <= 2^20 for FSIN, FCOS and FTAN, every result clear of the range's edges.
+- **`card/`:** the same operands as `bound/`, answered bit for bit by `ref.card`, the card's own algorithms on the constant ROM (`tools/crom.py`): what every build gives.
+- **Exactness 0 everywhere else:** bit for bit against `ref.exact`, whose MBF mode takes FADD, FSUB, FMUL and FDIV from GW-BASIC's own steps (`ref.gw`), and FTOA and ATOF under SINGLE from GW-BASIC's STR$ and VAL (`ref.gwtext`); FTOA and ATOF in the other modes are the shortest digits and the correctly rounded read.
 - **Error distributions** of the card's transcendentals are recorded here at each microcode release: none yet.
 - **The check:** `tools/vecgen.py --check vectors` makes the set again and compares it byte for byte (`tools/check.sh` runs it).
 
-294 files, 20611 records, 2016288 bytes, made at `5a4c4586488c`, `8e7f71872b58`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
-`2433f67100fce2ce41807ea7d56cb66192556090efe58341481c9f8b9618a00d`.
+330 files, 24090 records, 2354880 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `8e7f71872b58`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
+`04d04c9708f8b6b5ad01f0e84297b5a7e31bf02d65efeed8212e4be5a75cc350`.
 
 | File | Records | Made at | sha256 |
 |---|---:|---|---|
+| `basic/atof-mbf-mbf40.vec` | 126 | `2ba1093a7e59` | `5fd369c75511336c0f1e1c0a9790be5b0875971ed4755cc25e2ddba387715b24` |
 | `basic/atof-mbf-single-mbf32.vec` | 128 | `5a4c4586488c` | `c73f44a896f695e00f472ea039b3fcacf40a6d1c2e51df972b15c1c2ee34932e` |
+| `basic/atof-ne-mbf40.vec` | 127 | `2ba1093a7e59` | `b7820136f86016c42b0ec3f12765942d06820d6f02774591d9b8f3b58494be3e` |
+| `basic/atof-ne-single-mbf32.vec` | 128 | `2ba1093a7e59` | `f2296282d7c17a8310d462653e8eae71e3382b99eb8d16fd6796a61c13e099ff` |
 | `basic/fadd-mbf-ieee32.vec` | 96 | `8e7f71872b58` | `85a6774e735454b7eaa75cbda67fc182afec4e3bc87665c2c34eebcd70efe4fe` |
 | `basic/fadd-mbf-mbf32.vec` | 96 | `8e7f71872b58` | `52f5cbb4a5e612c9917c2c51d10a2ab4823fa7bae191436b10b2c19a1264bb86` |
 | `basic/fadd-mbf-mbf40.vec` | 96 | `8e7f71872b58` | `7c1a0724ca7952a1585e54cb6e729ae48f11c37ce9b93014b0b4f350ab460f91` |
@@ -132,6 +136,7 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `basic/fsub-ne-single-mbf32.vec` | 96 | `8e7f71872b58` | `c5d4a105b01c6ddc8c668d9598b4a7f17b1f7cba2195b7dd46cae33300996a45` |
 | `basic/fsub-ne-single-mbf40.vec` | 96 | `8e7f71872b58` | `9f42e704942309a9e284ca497ac6504e138046e31e0432af03b62de87f5da40c` |
 | `basic/ftoa-mbf-single-mbf32.vec` | 128 | `5a4c4586488c` | `c134faa2151e6559c654156274a0a61234b7b55e03cd662244a3c2f90dd1f33d` |
+| `basic/ftoa-ne-single-mbf32.vec` | 128 | `2ba1093a7e59` | `46cf5ae485d3952850421e076e6d8c2be54d4b6fb89fbaf01f651cc005f919aa` |
 | `basic/ftrunc-mbf-ieee32.vec` | 32 | `8e7f71872b58` | `44f9e37eff8fe0fb83b5195e316399da238b5149972d98cea36ffdba6db9c4ac` |
 | `basic/ftrunc-mbf-mbf32.vec` | 32 | `8e7f71872b58` | `8c33ff437800383a5dabcf32bf4be97df34cd8cc6570478a4b1453f307ebed80` |
 | `basic/ftrunc-mbf-mbf40.vec` | 32 | `8e7f71872b58` | `95e57121c0e751dcb3a2da98cec5ef3230292e6add50330c15b7281966c609d2` |
@@ -155,10 +160,10 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `bound/fatan2-mbf-single-mbf32.vec` | 121 | `5a4c4586488c` | `75e0d0d39da677aea1fe12d440c21e075f4c1cf781dfc9c0294591df2ac2da53` |
 | `bound/fatan2-ne-mbf40.vec` | 121 | `5a4c4586488c` | `f7347ac62ef658ef7d217a2dfca3e94b57a71bef31125bb43d74832945cef687` |
 | `bound/fatan2-ne-single-mbf32.vec` | 121 | `5a4c4586488c` | `ddeff91100be576fd332670269fa5cfb7d442da5dd939c6f545693fd513dd0b6` |
-| `bound/fcos-mbf-mbf40.vec` | 89 | `5a4c4586488c` | `f36013dff19be3d6fcfe0f37f577b26b7ef4ca98605759d6d4f38e76589f6073` |
-| `bound/fcos-mbf-single-mbf32.vec` | 89 | `5a4c4586488c` | `ea766e324ed0f69880744e22f65e2cb6aa19abe995027e1cd04708ae9a45399c` |
-| `bound/fcos-ne-mbf40.vec` | 89 | `5a4c4586488c` | `cfa3614f3126c216aef76ab92bd89632433b56795bdd823195fd22c708bcb95c` |
-| `bound/fcos-ne-single-mbf32.vec` | 89 | `5a4c4586488c` | `f830956b7596aa79049c1566be7f70805f6219282a164281a2a937fa46970298` |
+| `bound/fcos-mbf-mbf40.vec` | 92 | `2ba1093a7e59` | `1b37dbc00d727a69844ee56a8b97b3bbaede2c668c87b0a8e96825700e9575c5` |
+| `bound/fcos-mbf-single-mbf32.vec` | 92 | `2ba1093a7e59` | `65e58e48288183db9e85da5bb8af3d162b154bc3068d0eda4055bb7b1842c0fc` |
+| `bound/fcos-ne-mbf40.vec` | 92 | `2ba1093a7e59` | `dabf747acaa645c9208c166a915c5ad043e5546e4602dba34fc0a440caa7250f` |
+| `bound/fcos-ne-single-mbf32.vec` | 92 | `2ba1093a7e59` | `79387ce0e9328e8bd853419cf89ad7efe693e2679bd8adf62fcdb60a7fa7895c` |
 | `bound/fexp-mbf-mbf40.vec` | 86 | `5a4c4586488c` | `ab5a1a3c10c6ef6374d592b8627a8e3e4b7f528d9ba6fec99380a82843bd8517` |
 | `bound/fexp-mbf-single-mbf32.vec` | 86 | `5a4c4586488c` | `930f7e8b1e9657a4aae1d307506dd56617d0ab393d9898bc3567f85be3a2b6ab` |
 | `bound/fexp-ne-mbf40.vec` | 86 | `5a4c4586488c` | `f1731377d4ae99c0a49198b289f2a6379dbcc3ec89273234fd707e3a05528aaa` |
@@ -167,15 +172,46 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `bound/fln-mbf-single-mbf32.vec` | 80 | `5a4c4586488c` | `f94b2d90bf5bc19dc3e1297ca4871c77b96c71380c18d2a1d76c21be7f4f2bd5` |
 | `bound/fln-ne-mbf40.vec` | 80 | `5a4c4586488c` | `036d542b8161c0a2b625ef1f672170918d24ea47ac4b120ff5a05381fc598fe8` |
 | `bound/fln-ne-single-mbf32.vec` | 80 | `5a4c4586488c` | `178bd1133432ef7223fe04b104b2ea99473b6623735de388d6aa5764f1531fa7` |
-| `bound/fsin-mbf-mbf40.vec` | 89 | `5a4c4586488c` | `5370b70e02ada8aa9b39092181bfcecb5736a3334332a362179eafb1c26079ec` |
-| `bound/fsin-mbf-single-mbf32.vec` | 89 | `5a4c4586488c` | `5bede29637a3b0d21bdcce925d4aee2b4969685fe03e6470e9d8150cce3d497c` |
-| `bound/fsin-ne-mbf40.vec` | 89 | `5a4c4586488c` | `a1d4d01dc47b3eb735dfb3a39151795579cc7e5b32bc3e226d2d183325b777ec` |
-| `bound/fsin-ne-single-mbf32.vec` | 89 | `5a4c4586488c` | `c1445beb24fb3f5ad4f885ba5079f82d1a706f851f83d58f64105953e9e9361e` |
-| `bound/ftan-mbf-mbf40.vec` | 89 | `5a4c4586488c` | `71d917e1f59b538879532b39b91a2650d06ec6d6ca9fc77a1235c6ae6919eb41` |
-| `bound/ftan-mbf-single-mbf32.vec` | 89 | `5a4c4586488c` | `4bfd223e2f4020de995d44585113cc23b31489fa2d9d17f979726bc929a50261` |
-| `bound/ftan-ne-mbf40.vec` | 89 | `5a4c4586488c` | `98c5778647310595133322de13c1cb280af5cdd7e1c2ebf39bcfa3d9bff4e423` |
-| `bound/ftan-ne-single-mbf32.vec` | 89 | `5a4c4586488c` | `33b67624e7174b6482beee7b22a329c40e8982794194159478f90c176e2819ed` |
+| `bound/fsin-mbf-mbf40.vec` | 92 | `2ba1093a7e59` | `862e58ee27e4a83af0d91caeea13bd6dfd16ca22cc92ff19cd4263a5c90302d0` |
+| `bound/fsin-mbf-single-mbf32.vec` | 92 | `2ba1093a7e59` | `0b949470e0ec05c8dbb11781b60776dbb8380cc1d6a5b4998bb3ff84af0c70ea` |
+| `bound/fsin-ne-mbf40.vec` | 92 | `2ba1093a7e59` | `629612343d0b2c0dabe47a7befeb1304c2e0664ce2c5d216d0568a14de8c91f6` |
+| `bound/fsin-ne-single-mbf32.vec` | 92 | `2ba1093a7e59` | `892faf19ef8f384eca7c21f6635c7a9f78dd631f440fe4c4da688410ece0a8b9` |
+| `bound/ftan-mbf-mbf40.vec` | 92 | `2ba1093a7e59` | `77bc728457c699dbd7191216658ce1f19a66aab70c4b2b4b66bf0a523b9a9b59` |
+| `bound/ftan-mbf-single-mbf32.vec` | 92 | `2ba1093a7e59` | `1d39f887efd4135cadf53c8bce174c264db136c96a5834eb243fb2034c86bab5` |
+| `bound/ftan-ne-mbf40.vec` | 92 | `2ba1093a7e59` | `820845bc66587ff839b63e65f0728b7771a3f71aa1e1e27c1d0258643c637011` |
+| `bound/ftan-ne-single-mbf32.vec` | 92 | `2ba1093a7e59` | `fcff7e8d8c735ba8c00664c23a72a8d7e3cfc6d60d1c6f663624113b0064d2b0` |
+| `card/fatan-mbf-mbf40.vec` | 93 | `2ba1093a7e59` | `7687f5066a1ebc2bdf3089c13e19f61b670a366f9b7a05cb2113219b222764b8` |
+| `card/fatan-mbf-single-mbf32.vec` | 93 | `2ba1093a7e59` | `5347a5b7e449c96e6873af8da43aa822e7d22e39cb69250e8f19ef0e2598b783` |
+| `card/fatan-ne-mbf40.vec` | 93 | `2ba1093a7e59` | `7eeaf6fe94fa73ac00cf70fd85d8f94db4dcddaaa9880f9a596a88969c84fe4b` |
+| `card/fatan-ne-single-mbf32.vec` | 93 | `2ba1093a7e59` | `74ee3ccc772c1c10eb94d73534dab7310399e3680e73752bd34a2137796cb177` |
+| `card/fatan2-mbf-mbf40.vec` | 121 | `2ba1093a7e59` | `e8031a3df26668855d4fc9d9ac8a0890ff64396199f063b59e6f0c9083b19773` |
+| `card/fatan2-mbf-single-mbf32.vec` | 121 | `2ba1093a7e59` | `cf20fd9019e6563c297cf03c1f613cc942768f70cd3b1d0c78bd692facdb7e97` |
+| `card/fatan2-ne-mbf40.vec` | 121 | `2ba1093a7e59` | `e309ccf1593428acde2ad2a6f81499aaf22f95852f6ce4b6ee9f784599654d4f` |
+| `card/fatan2-ne-single-mbf32.vec` | 121 | `2ba1093a7e59` | `de9cd502f6187822ee202f9094b0fa8ec83e6ffb9962ff7b9c2c1c47add2f44e` |
+| `card/fcos-mbf-mbf40.vec` | 92 | `2ba1093a7e59` | `38bdc3810bd1bfb491c91ca1d0c208f86f30cd361452170ce6b94bbf000e0a82` |
+| `card/fcos-mbf-single-mbf32.vec` | 92 | `2ba1093a7e59` | `60f5b87b17d2524033ff759cb5398f554e9ebea93b142455d352e71e13c9a50a` |
+| `card/fcos-ne-mbf40.vec` | 92 | `2ba1093a7e59` | `3aca24d5a95346bc5ae8f5ff4bb1bdd88bb37eeb36eec0ffcef498dd3fc4b4a1` |
+| `card/fcos-ne-single-mbf32.vec` | 92 | `2ba1093a7e59` | `8834450d2168699576b585c4eb88fd7538aa32f0452ceb79d0e30101baa70fe8` |
+| `card/fexp-mbf-mbf40.vec` | 86 | `2ba1093a7e59` | `e86ae1d064e92556e4e42ff647dd136e5f2735c3e6b686f00d4080c98446dce6` |
+| `card/fexp-mbf-single-mbf32.vec` | 86 | `2ba1093a7e59` | `4c0ba04955625364953d60f4ee553ad45f6ff020901d93a1072c694e7310008d` |
+| `card/fexp-ne-mbf40.vec` | 86 | `2ba1093a7e59` | `a1a8897c4c52c5eb26e01e7faf8b638cb6ff5cc6ad1b79297cf17bc4f6d92c17` |
+| `card/fexp-ne-single-mbf32.vec` | 86 | `2ba1093a7e59` | `b3656f626950100b8ab5d25eb2c2ac0fc5956912e68ffb8a32d4d642cd2477df` |
+| `card/fln-mbf-mbf40.vec` | 80 | `2ba1093a7e59` | `71ca69c4957d43240d8701020e2e0191b429c418efb2d0bf0449f94841315e67` |
+| `card/fln-mbf-single-mbf32.vec` | 80 | `2ba1093a7e59` | `9da27217bcc7072d35a450224af332957ddb066d0463db2193b1619504bad038` |
+| `card/fln-ne-mbf40.vec` | 80 | `2ba1093a7e59` | `82a10613cb7938a9e6ca54f2e1961a0680c882fe8e72e3ee8e05273cf76140d6` |
+| `card/fln-ne-single-mbf32.vec` | 80 | `2ba1093a7e59` | `0f853a586764051ee52322836007893ae82210107a92e73c0e1bc39776d68292` |
+| `card/fsin-mbf-mbf40.vec` | 92 | `2ba1093a7e59` | `1725ea98fb9630fe624f9613529e96848ef090b423e95644e9510c510204d722` |
+| `card/fsin-mbf-single-mbf32.vec` | 92 | `2ba1093a7e59` | `c185bd24226054d3b59d6b80102b7760d723ec3a79cd14dd244f5f2904537e0b` |
+| `card/fsin-ne-mbf40.vec` | 92 | `2ba1093a7e59` | `ab131277f305c7198a2b856a1e636ba001e1842b3885182639a7b69a5cc3d3c0` |
+| `card/fsin-ne-single-mbf32.vec` | 92 | `2ba1093a7e59` | `f812195c9140df63d57077f7a5edecef4c76f8f94743425563a70d7ebc9dc86a` |
+| `card/ftan-mbf-mbf40.vec` | 92 | `2ba1093a7e59` | `15b9849d95174bea225334e5e28bba3d50fc76239f6eefcd2215cedecd4d2c42` |
+| `card/ftan-mbf-single-mbf32.vec` | 92 | `2ba1093a7e59` | `82e760fb55182d770fa4450e63592602bd9277c403b03f6603f543b809f6bff9` |
+| `card/ftan-ne-mbf40.vec` | 92 | `2ba1093a7e59` | `5da01be2882b9f81666998bb2bb58225e9d99a6e396d85cfae05cd90229d9f57` |
+| `card/ftan-ne-single-mbf32.vec` | 92 | `2ba1093a7e59` | `d2cb86e85b4d41dd91deea689efd3128659a45c72ab747443841e60ed0949647` |
+| `edge/atof-mbf-mbf40.vec` | 66 | `2ba1093a7e59` | `7f0438ea14ee2c0eea2d39251543c53d2a48150d6cb69097bb6b8e30a42d7053` |
 | `edge/atof-mbf-single-mbf32.vec` | 66 | `5a4c4586488c` | `faa2e615afcc9947fee70b67a068fbbb08d08716a98f0655b1284f9867533547` |
+| `edge/atof-ne-mbf40.vec` | 66 | `2ba1093a7e59` | `26ab79378af41720416a3cc6873bff454fbe9a5f013a37014630ac32418b15bb` |
+| `edge/atof-ne-single-mbf32.vec` | 66 | `2ba1093a7e59` | `650372e1ef16af483588a90c19c524086a8061f70b0dfe89716e9c87646f7438` |
 | `edge/fadd-mbf-ieee32.vec` | 82 | `8e7f71872b58` | `d28df04132c86cc2efa40cd28baf394226f27fc63cc164e5c2f892b3124883a0` |
 | `edge/fadd-mbf-mbf32.vec` | 70 | `8e7f71872b58` | `845c36335bd4d3d0c722a2ee0b07a070e9495dfa3e8582fc96af8f639ca336bb` |
 | `edge/fadd-mbf-mbf40.vec` | 71 | `8e7f71872b58` | `e653921f84a8d4713010a6dea6d7a60159828e719c6f45b1a13f955c0cd47235` |
@@ -293,6 +329,7 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `edge/fsub-ne-single-mbf32.vec` | 70 | `8e7f71872b58` | `0bb9627761b350f829ea83cda4799199860d7b77cc5158f434cdc7e9b4607ecd` |
 | `edge/fsub-ne-single-mbf40.vec` | 71 | `8e7f71872b58` | `de844e1527a2c490a67c4764de8067eb7d1bc13c9cc5ea066cb1377322cb4cbe` |
 | `edge/ftoa-mbf-single-mbf32.vec` | 112 | `5a4c4586488c` | `275855369afa8f12d8857c766a6cf50e74e153c05d0db1600a6819beeb079e22` |
+| `edge/ftoa-ne-single-mbf32.vec` | 112 | `2ba1093a7e59` | `18b50de901052b3533774b19af02f2403b03055cb7577f54f21a9ed38f923406` |
 | `edge/ftrunc-mbf-ieee32.vec` | 40 | `8e7f71872b58` | `2e4706ca71c09603f441015cd6c16a68f3e00dd7dc6d04a640101342cfae4112` |
 | `edge/ftrunc-mbf-mbf32.vec` | 34 | `8e7f71872b58` | `c11aaea2ed34426c8b3acf74a9438cf3f28a21e7a06f70ca787303552130d3fb` |
 | `edge/ftrunc-mbf-mbf40.vec` | 37 | `8e7f71872b58` | `48a5f6a4e8c6db3db92a4e050783ab04cd050d932577712815c18b8f41a97afc` |
