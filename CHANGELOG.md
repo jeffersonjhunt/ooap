@@ -3,7 +3,11 @@
 ooap's releases, newest first. Each release's full notes (its contracts' versions and how a consumer takes it) are
 on its tag's Gitea release.
 
-## Unreleased (AP5, for `ooap-0.3`)
+## 0.3 (2026-12-18, tag `ooap-0.3`)
+
+0.2 with AP5: the transcendentals' reference, the constant ROM and number text in every mode. Contracts: host 0.1,
+vectors 0.1 (the layout unchanged; new files under `bound/`, `card/` and FTOA/ATOF), gwbasic 0.1.
+
 
 - The transcendentals' true values in `ref.exact` (mpmath), and their vectors with bounds (`vectors/bound/`).
 - `ref.gwtext`: GW-BASIC's STR$ and VAL for a single, from Microsoft's source, and the vectors' FTOA and ATOF

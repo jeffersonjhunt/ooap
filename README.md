@@ -34,10 +34,10 @@ and in the oocs wiki;
 [docs/plan.md](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md) was
 the plan until then. The card's design and spec are [docs/design.md](docs/design.md) and [docs/spec.md](docs/spec.md),
 moved from oo-2 with their history; of the four contracts in [contracts/](contracts/VERSIONS), three (host, vectors,
-gwbasic) are at 0.1 in `ooap-0.2`, and firmware's is drafted, not yet in a release. AP3 added the reference model's
+gwbasic) are at 0.1 in `ooap-0.3`, and firmware's is drafted, not yet in a release. AP3 added the reference model's
 basic operations (`ref/`, its rules in [docs/ref.md](docs/ref.md)), the first test vectors (`vectors/`), and the tools a
-consumer pins and vendors by (`tools/check_pin.py`, `tools/make_vendor.py`); the release is `ooap-0.2`
-([CHANGELOG.md](CHANGELOG.md)).
+consumer pins and vendors by (`tools/check_pin.py`, `tools/make_vendor.py`); AP5 added the transcendentals' reference
+and the constant ROM (`ref/card.py`, `tools/crom.py`); the release is `ooap-0.3` ([CHANGELOG.md](CHANGELOG.md)).
 
 **Setting up and checking** (mpmath, the tools' one dependency, goes in an uncommitted virtualenv):
 
