@@ -3,6 +3,20 @@
 ooap's releases, newest first. Each release's full notes (its contracts' versions and how a consumer takes it) are
 on its tag's Gitea release.
 
+## Unreleased (AP6, for `ooap-0.4`)
+
+- Firmware contract (b) 0.1 made real: the first image, by `tools/make_fw.py` (`ap-<major>.<minor>.<build>.fw`), and
+  `tools/mcfile.py`, which writes and loads the `.MC` file and the `OOFW` image as the contract says. The constant
+  ROM's layout is fixed: `crom.py`'s tables, at their addresses, five bytes a word.
+- The microword's codes (`tools/microword.py`, which writes `microword.h`; what they do is `docs/microword.md`),
+  with PROPOSED items for the owner, among them bits 2-1 as RSEL, the register addresses from REGSEL.
+- `tools/uasm.py`, the microassembler: labels, macros, includes, the mapping entries, banks, the pipeline's and the
+  register split's checks, a listing, and errors with file and line.
+- `tools/usim.py`, the microcode simulator, with the trace (`docs/trace.md`).
+- The kernel's skeleton, `ucode/`: reset, the idle loop, the dispatch for scalar commands and jobs, the no-routine
+  trap, BADOP, NOP and the job SYNC.
+- `make_vendor.py`'s part `microword`: `microword.h`, for ooe-6502's microcode engine (APE4).
+
 ## Unreleased (AP5, for `ooap-0.3`)
 
 - The transcendentals' true values in `ref.exact` (mpmath), and their vectors with bounds (`vectors/bound/`).

@@ -110,6 +110,19 @@ class MakeVendor(Fixture):
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["MANIFEST", "ooap.h", "ooap.inc"])
         self.passes(pin_text(self.commit), vendored=out)
 
+    def test_the_microword_header(self):
+        repo = self.root / "with-microword"
+        (repo / "tools").mkdir(parents=True)
+        shutil.copy(ROOT / "tools" / "microword.py", repo / "tools" / "microword.py")
+        commit = make_repo(repo)
+        out = self.root / "microword-only"
+        make_vendor.make(repo, "ooap-0.1", ["microword"], out)
+        h = (out / "microword.h").read_text()
+        self.assertIn(f"ooap commit {commit}", h)
+        self.assertIn("#define OOAP_UW_SEQ_SHIFT 68", h)
+        man = check_pin.parse_manifest((out / "MANIFEST").read_text())
+        self.assertEqual(sorted(man["files"]), ["microword.h"])
+
     def test_refuses_a_tree_away_from_its_tag(self):
         repo = self.root / "moved"
         make_repo(repo)

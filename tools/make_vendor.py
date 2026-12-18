@@ -9,6 +9,7 @@ new or empty. It gets, of what the release has:
 - headers: ooap.inc and ooap.h, made by gen_host.py from the tree's contracts/host.toml with the release's commit;
 - vectors: vectors/, the small set, as committed;
 - gwbasic: gwbasic/, contract (d)'s data (from AP4);
+- microword: microword.h, the microword's fields and codes, made by the tree's microword.py (from AP6);
 
 and MANIFEST: the commit, the release, each contract's version from contracts/VERSIONS, and every file's sha256.
 check_pin.py holds the folder to it (docs/plan.md, section 4). The standard library only.
@@ -26,7 +27,7 @@ import check_pin  # noqa: E402
 import gen_host  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PARTS = ("headers", "vectors", "gwbasic")
+PARTS = ("headers", "vectors", "gwbasic", "microword")
 
 
 class VendorError(Exception):
@@ -64,7 +65,7 @@ def make(tree, release, parts, outdir):
     except check_pin.PinError as e:
         raise VendorError(str(e)) from None
     available = {"headers": (tree / "contracts" / "host.toml").is_file(), "vectors": (tree / "vectors").is_dir(),
-                 "gwbasic": (tree / "gwbasic").is_dir()}
+                 "gwbasic": (tree / "gwbasic").is_dir(), "microword": (tree / "tools" / "microword.py").is_file()}
     if parts is None:
         parts = [p for p in PARTS if available[p]]
     for p in parts:
@@ -80,6 +81,11 @@ def make(tree, release, parts, outdir):
             raise VendorError(f"host.toml: {e}") from None
         (outdir / "ooap.inc").write_text(gen_host.make_inc(contract, groups, commit))
         (outdir / "ooap.h").write_text(gen_host.make_h(contract, groups, commit))
+    if "microword" in parts:
+        r = subprocess.run([sys.executable, "-I", str(tree / "tools" / "microword.py"), "--header",
+                            str(outdir / "microword.h"), "--commit", commit], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise VendorError(f"microword.py: {r.stderr.strip() or 'failed'}")
     for p in ("vectors", "gwbasic"):
         if p in parts:
             shutil.copytree(tree / p, outdir / p)

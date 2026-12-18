@@ -1,0 +1,672 @@
+#!/usr/bin/env python3
+"""usim.py: the OO-AP's microcode simulator, slow and exact, with the trace (AP6; the plan's question 15).
+
+    tools/usim.py IMAGE [--cmd $00] [--regsel $10] [--fmt 6] [--opbuf HEX] [--job OP --count N]
+                        [--trace FILE] [--cycles N]
+
+IMAGE is an OOFW firmware image or a bank-0 `.MC` file, loaded as contracts/firmware.md says (mcfile.py). It powers
+the card on, gives it the scalar command or the job, runs until the command's DONE or the job's REPLY, and prints
+what the host would see. The trace (docs/trace.md) is one line a microcycle.
+
+It runs the datapath of docs/spec.md, section 8, with the codes of docs/microword.md: the Am2910's sequencer and its
+5-deep stack, 13 Am2901 slices as a 40-bit mantissa group and a 12-bit exponent group, the sign unit, the aligner,
+the leading-zero counter, the multiplier, the constant ROM, the crossbar, vector memory and its address units, and
+the host's side (the scalar unit's registers, and a job's arguments as the front end hands them over). It is written
+from those documents, never from a datasheet, and is independent of ooe-6502's engine: two engines that agree are a
+check. The standard library only.
+"""
+
+import argparse
+import pathlib
+import sys
+from dataclasses import dataclass, field
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import mcfile  # noqa: E402
+import microword as uw  # noqa: E402
+
+M_BITS, E_BITS = 40, 12
+M_MASK, E_MASK = (1 << M_BITS) - 1, (1 << E_BITS) - 1
+STACK_DEPTH = 5
+VMEM_SLOTS = 32768
+TEXT_BYTES = 32
+FMT_INT32HI = 8         # the crossbar's own format: OPBUF's bytes 4-7 as an INT32 (the fixed-point commands)
+TRACE_HEADER = "# ooap trace 1\n#    cycle upc  microword          d          ed  mf         ef  flags\n"
+FLAG_LETTERS = "ZNCVLEXS"
+
+# STATUS's and ERRCODE's bits (contracts/host.md)
+ST_BUSY, ST_DONE, ST_ERR, ST_IRQ, ST_JOBS, ST_IDLE, ST_HALTED, ST_UCODE = (1 << b for b in (7, 6, 5, 4, 3, 2, 1, 0))
+JOB_ERRORS = ((0, 0x40), (1, 0x41), (2, 0x42), (3, 0x43))      # ERRCODE bit -> the job's class error
+NO_EXCEPTION = 0xFFFF
+
+
+def _code_names(table):
+    return {v: k for k, v in table.items()}
+
+
+SEQ_NAMES, COND_NAMES, DSRC_NAMES = _code_names(uw.SEQ), _code_names(uw.COND), _code_names(uw.DSRC)
+ALIGN_NAMES, VMEM_NAMES, HOST_NAMES = _code_names(uw.ALIGN), _code_names(uw.VMEM), _code_names(uw.HOST)
+SGN_NAMES = _code_names(uw.SGN)
+CARRY_CODES = {v[0]: (v[1], v[2]) for v in uw.CARRY.values()}
+
+
+def sext(v, bits):
+    v &= (1 << bits) - 1
+    return v - (1 << bits) if v >> (bits - 1) else v
+
+
+def lzc(v):
+    """Leading zeros of a 40-bit value: 0-40."""
+    return M_BITS - (v & M_MASK).bit_length()
+
+
+# -- the crossbar: memory's byte lanes to and from the sign, the exponent and the mantissa (docs/microword.md) ------
+
+def unpack(fmt, b):
+    """A value's bytes in a format (FMT's codes, and FMT_INT32HI) to (mantissa, exponent, sign): the mantissa 40
+    bits with its leading 1 at bit 39 for a float, the exponent 12 bits two's complement, so the value is
+    -1^sign x mantissa x 2^(exponent - 40)."""
+    b = bytes(b) + bytes(8 - len(b))
+    if fmt == 0:        # MBF40
+        if b[0] == 0:
+            return 0, 0, 0
+        m = ((b[1] | 0x80) << 24) | (b[2] << 16) | (b[3] << 8) | b[4]
+        return m << 8, (b[0] - 128) & E_MASK, b[1] >> 7
+    if fmt == 1:        # IEEE32
+        v = int.from_bytes(b[:4], "little")
+        e = (v >> 23) & 0xFF
+        if e == 0:
+            return 0, 0, 0
+        return (((1 << 23) | (v & 0x7FFFFF)) << 16), (e - 126) & E_MASK, v >> 31
+    if fmt in (2, 3, 4, 5, FMT_INT32HI):
+        n, lo = {2: (1, 0), 3: (2, 0), 4: (4, 0), 5: (4, 0), FMT_INT32HI: (4, 4)}[fmt]
+        v = int.from_bytes(b[lo:lo + n], "little", signed=True)
+        return abs(v), (24 if fmt == 5 else 40), int(v < 0)
+    if fmt == 6:        # MBF32
+        if b[3] == 0:
+            return 0, 0, 0
+        m = ((b[2] | 0x80) << 16) | (b[1] << 8) | b[0]
+        return m << 16, (b[3] - 128) & E_MASK, b[2] >> 7
+    if fmt == 7:        # MBF64: the 56 bits' top 40, the rest ORed into bit 0
+        if b[7] == 0:
+            return 0, 0, 0
+        m = ((b[6] | 0x80) << 48) | int.from_bytes(b[:6], "little")
+        return (m >> 16) | int(bool(m & 0xFFFF)), (b[7] - 128) & E_MASK, b[6] >> 7
+    return 0, 0, 0
+
+
+def pack(fmt, mant, exp, sign, buf):
+    """The Y bus (mantissa, exponent) and a sign into buf's bytes by the format: only the format's bytes change.
+    The microcode has rounded and ranged the value; the crossbar only places bits."""
+    e = sext(exp, E_BITS)
+    zero = mant & M_MASK == 0
+    if fmt == 0:
+        m = (mant >> 8) & 0xFFFFFFFF
+        buf[0:5] = bytes(5) if zero else bytes([(e + 128) & 0xFF, (sign << 7) | ((m >> 24) & 0x7F), (m >> 16) & 0xFF,
+                                                (m >> 8) & 0xFF, m & 0xFF])
+    elif fmt == 1:
+        v = 0 if zero else (sign << 31) | (((e + 126) & 0xFF) << 23) | ((mant >> 16) & 0x7FFFFF)
+        buf[0:4] = v.to_bytes(4, "little")
+    elif fmt in (2, 3, 4, 5, FMT_INT32HI):
+        n, lo = {2: (1, 0), 3: (2, 0), 4: (4, 0), 5: (4, 0), FMT_INT32HI: (4, 4)}[fmt]
+        v = mant & 0xFFFFFFFF
+        v = -v if sign else v
+        buf[lo:lo + n] = (v & ((1 << (8 * n)) - 1)).to_bytes(n, "little")
+    elif fmt == 6:
+        m = (mant >> 16) & 0xFFFFFF
+        buf[0:4] = bytes(4) if zero else bytes([m & 0xFF, (m >> 8) & 0xFF, (sign << 7) | ((m >> 16) & 0x7F),
+                                                (e + 128) & 0xFF])
+    elif fmt == 7:
+        m = ((mant >> 8) & 0xFFFFFFFF) << 24
+        buf[0:8] = bytes(8) if zero else (m & ((1 << 48) - 1)).to_bytes(6, "little") + bytes(
+            [(sign << 7) | ((m >> 48) & 0x7F), (e + 128) & 0xFF])
+
+
+# -- the Am2901 group ------------------------------------------------------------------------------------------------
+
+class Slices:
+    """A group of Am2901 slices as one ALU, `bits` wide: a 16-word two-port register file, Q, the source and function
+    selects, and the destinations with the RAM and Q shifters (spec, section 8; docs/microword.md)."""
+
+    def __init__(self, bits):
+        self.bits, self.mask = bits, (1 << bits) - 1
+        self.ram = [0] * 16
+        self.q = 0
+
+    def compute(self, i, a, b, d, cin, fill_of):
+        """One microcycle's combinational work. fill_of(cout, f_msb) gives the shift fill. Returns the result and
+        the writes to commit at the cycle's end; nothing is changed yet."""
+        dest, func, src = (i >> 6) & 7, (i >> 3) & 7, i & 7
+        av, bv, q, m = self.ram[a], self.ram[b], self.q, self.mask
+        r, s = ((av, q), (av, bv), (0, q), (0, bv), (0, av), (d, av), (d, q), (d, 0))[src]
+        r, s = r & m, s & m
+        top = 1 << (self.bits - 1)
+        if func <= 2:
+            x, y = {0: (r, s), 1: (~r & m, s), 2: (r, ~s & m)}[func]
+            total = x + y + cin
+            f = total & m
+            cout = total >> self.bits
+            carry_in_msb = ((x & (m >> 1)) + (y & (m >> 1)) + cin) >> (self.bits - 1)
+            ovr = cout ^ carry_in_msb
+        else:
+            f = (r | s, r & s, ~r & s, r ^ s, ~(r ^ s))[func - 3] & m
+            cout = ovr = 0      # docs/microword.md: a logic function gives C and V 0
+        fill = fill_of(cout, f >> (self.bits - 1))
+        y = av if dest == 2 else f
+        ram = qn = None
+        out_bit = None
+        if dest == 0:                       # QREG
+            qn = f
+        elif dest in (2, 3):                # RAMA, RAMF
+            ram = f
+        elif dest == 4:                     # RAMQD: RAM and Q one double-length register, shifted down
+            ram = (fill << (self.bits - 1)) | (f >> 1)
+            qn = ((f & 1) << (self.bits - 1)) | (q >> 1)
+        elif dest == 5:                     # RAMD
+            ram = (fill << (self.bits - 1)) | (f >> 1)
+            out_bit = f & 1
+        elif dest == 6:                     # RAMQU: shifted up, Q's top into RAM's bottom
+            ram = ((f << 1) & m) | (q >> (self.bits - 1))
+            qn = ((q << 1) & m) | fill
+        elif dest == 7:                     # RAMU
+            ram = ((f << 1) & m) | fill
+        return {"f": f, "y": y, "cout": cout, "ovr": ovr, "ram": ram, "q": qn, "b": b, "out_bit": out_bit,
+                "written": ram if ram is not None else f, "top": top}
+
+    def commit(self, r):
+        if r["ram"] is not None:
+            self.ram[r["b"]] = r["ram"]
+        if r["q"] is not None:
+            self.q = r["q"]
+
+
+# -- the Am2910 ------------------------------------------------------------------------------------------------------
+
+class Sequencer:
+    """The Am2910's sixteen instructions: the microprogram counter, the register/counter, the 5-deep stack with its
+    full and empty behaviour, and beside it the bank bit for each address it holds (spec, section 8)."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.stack = []          # [(bank, address)], the top last
+        self.r = 0               # the register/counter, 12 bits
+        self.r_bank = 0
+
+    def push(self, entry):
+        if len(self.stack) == STACK_DEPTH:
+            self.stack[-1] = entry          # full: the top is written over, and the pointer stays
+        else:
+            self.stack.append(entry)
+
+    def pop(self):
+        if self.stack:
+            self.stack.pop()
+
+    def top(self):
+        return self.stack[-1] if self.stack else (0, 0)     # empty: reads address 0 in bank 0 (docs/microword.md)
+
+    def next(self, seq, cc, d, upc, mapped, vector):
+        """The next (bank, address). d is (bank, NEXT); upc is (bank, the address + 1); mapped and vector are the
+        mapping RAM's (bank, address) for JMAP and CJV. cc: the condition passes."""
+        name = SEQ_NAMES[seq]
+        r_zero = self.r == 0
+        if name == "JZ":
+            self.stack = []
+            return (0, 0)
+        if name == "CJS":
+            if cc:
+                self.push(upc)
+                return d
+            return upc
+        if name == "JMAP":
+            return mapped
+        if name == "CJP":
+            return d if cc else upc
+        if name == "PUSH":
+            self.push(upc)
+            if cc:
+                self.r, self.r_bank = d[1], d[0]
+            return upc
+        if name == "JSRP":
+            self.push(upc)
+            return d if cc else (self.r_bank, self.r)
+        if name == "CJV":
+            return vector if cc else upc
+        if name == "JRP":
+            return d if cc else (self.r_bank, self.r)
+        if name == "RFCT":
+            if not r_zero:
+                self.r = (self.r - 1) & 0xFFF
+                return self.top()
+            self.pop()
+            return upc
+        if name == "RPCT":
+            if not r_zero:
+                self.r = (self.r - 1) & 0xFFF
+                return d
+            return upc
+        if name == "CRTN":
+            if cc:
+                t = self.top()
+                self.pop()
+                return t
+            return upc
+        if name == "CJPP":
+            if cc:
+                self.pop()
+                return d
+            return upc
+        if name == "LDCT":
+            self.r, self.r_bank = d[1], d[0]
+            return upc
+        if name == "LOOP":
+            if cc:
+                self.pop()
+                return upc
+            return self.top()
+        if name == "CONT":
+            return upc
+        # TWB
+        if cc:
+            self.pop()
+            if not r_zero:
+                self.r = (self.r - 1) & 0xFFF
+            return upc
+        if not r_zero:
+            self.r = (self.r - 1) & 0xFFF
+            return self.top()
+        self.pop()
+        return d
+
+
+# -- vector memory's address units -----------------------------------------------------------------------------------
+
+@dataclass
+class Pointer:
+    """An address unit: the element's index (the slot, or slot x 2 + half with PACKED) and its stride."""
+    index: int = 0
+    stride: int = 0
+
+    def slot_half(self, packed):
+        return (self.index >> 1, self.index & 1) if packed else (self.index, 0)
+
+    def step(self, packed):
+        self.index = (self.index + self.stride) & ((1 << (16 if packed else 15)) - 1)
+
+
+@dataclass
+class Job:
+    op: int
+    count: int
+    flags: int = 0
+    scalar: int = 0
+    param: int = 0
+    fmt: int = 0
+    done: int = 0
+    first: int = NO_EXCEPTION
+    status: int = 0
+
+
+@dataclass
+class Card:
+    """The card: the store an image loads, the datapath, and the host's side of the scalar unit and the jobs."""
+    image: object = None
+    trace: object = None            # a file to write the trace to, or None
+    store: mcfile.Store = field(default_factory=mcfile.Store)
+
+    def __post_init__(self):
+        self.vmem = bytearray(8 * VMEM_SLOTS)
+        self.replies = []
+        self.cycle = 0
+        if self.image is not None:
+            self.power_on(self.image)
+
+    # -- the host's side ---------------------------------------------------------------------------------------------
+
+    def power_on(self, image):
+        """Power-on and FWRESTART: the image marked to boot loaded, vector memory emptied, everything reset."""
+        if isinstance(image, (bytes, bytearray)):
+            image = mcfile.parse_fw(image) if bytes(image[:4]) == mcfile.FW_MAGIC else mcfile.parse_mc(image, 0)
+        self.store.boot(image)
+        self.vmem[:] = bytes(len(self.vmem))
+        self.mant, self.exp = Slices(M_BITS), Slices(E_BITS)
+        self.signs = [0] * 16
+        self.seq = Sequencer()
+        self.control = 0x02
+        self.ubrk = 0
+        self.opbuf = bytearray(8)
+        self.text = bytearray(TEXT_BYTES)
+        self.reset()
+        if self.trace:
+            self.trace.write(TRACE_HEADER)
+
+    def reset(self):
+        """CONTROL's RESET, as /RESET and DP_CTRL's RESET reset the scalar unit: STATUS, ERRCODE, any command, the
+        pipeline and the sequencer; the registers, vector memory and the stores are kept."""
+        self.status = ST_UCODE | ST_IDLE if self.store.ucode else ST_IDLE
+        self.errcode = 0
+        self.cmd = self.regsel = self.fmt = 0
+        self.host_pending = self.halted = self.halt_request = False
+        self.job, self.job_pending = None, False
+        self.flags = dict.fromkeys(("Z", "N", "C", "V", "NORM", "ENEG", "EZERO"), 0)
+        self.sticky = 0
+        self.y_latch = self.e_latch = 0
+        self.ma = self.mb = 0
+        self.vm_latch = bytes(8)
+        self.rom_index = 0
+        self.fmt_latch = 0
+        self.text_ptr = 0
+        self.count = 0
+        self.ptr = {"A": Pointer(), "B": Pointer(), "D": Pointer()}
+        self.seq.reset()
+        self.upc = 0
+        self.cmd_cycle = None
+
+    def command(self, cmd, regsel=None, fmt=None, opbuf=None):
+        """The host writes OPBUF, FMT and REGSEL, then CMD: BUSY at once, ERRCODE and DONE cleared."""
+        if opbuf is not None:
+            self.opbuf[:len(opbuf)] = opbuf
+        if regsel is not None:
+            self.regsel = regsel & 0xFF
+        if fmt is not None:
+            self.fmt = fmt & 0xFF
+        self.cmd = cmd & 0xFF
+        self.errcode = 0
+        self.status = (self.status | ST_BUSY) & ~(ST_DONE | ST_ERR)
+        self.host_pending = True
+        self.fmt_latch = self.fmt & 0xF
+        self.text_ptr = 0
+        self.cmd_cycle = self.cycle
+
+    def submit_job(self, op, count, a=(0, 1), b=(0, 1), d=(0, 1), flags=0, scalar=0, param=0, fmt=0):
+        """A JOB the front end has taken and checked: its pointers (the operands' first elements, as indices into
+        vector memory, and their strides), its count and its arguments. Returns False, with the REPLY queued, where
+        the routine isn't loaded (E_NOUCODE)."""
+        if 0x100 + op not in self.store.named:
+            self.replies.append((op, 0x45, 0, NO_EXCEPTION))
+            return False
+        self.job = Job(op, count, flags, scalar, param, fmt)
+        for name, (index, stride) in zip("ABD", (a, b, d)):
+            self.ptr[name] = Pointer(index, sext(stride, 8))
+        self.count = count & 0xFFFF
+        self.job_pending = True
+        self.status = (self.status | ST_JOBS) & ~ST_IDLE
+        return True
+
+    @property
+    def packed(self):
+        return bool(self.job and self.job.flags & 0x10)
+
+    # -- one microcycle ----------------------------------------------------------------------------------------------
+
+    def cond(self, code):
+        name = COND_NAMES[code]
+        if name == "ALWAYS":
+            return True
+        if name == "NEVER":
+            return False
+        if name in self.flags:
+            return bool(self.flags[name])
+        return bool({"STICKY": self.sticky, "CZERO": self.count == 0, "HOST": self.host_pending,
+                     "JOB": self.job_pending, "Q0": self.mant.q & 1, "HALF": self.ptr["A"].index & 1 and self.packed,
+                     "HALT": self.halt_request}[name])
+
+    def regs(self, f):
+        """The A and B addresses: the microword's, or REGSEL's s and d while a scalar command runs, and the job's
+        scalar register otherwise (RSEL)."""
+        if self.status & ST_BUSY:
+            s, d = self.regsel & 0x0F, self.regsel >> 4
+        else:
+            s = d = self.job.scalar if self.job else 0
+        return (s if f["RSEL"] & 1 else f["A"]), (d if f["RSEL"] & 2 else f["B"])
+
+    def dbus(self, f, imm):
+        """(mantissa D, exponent D, the crossbar's sign, the aligner's sticky bits)."""
+        src = DSRC_NAMES[f["DSRC"]]
+        if src == "VMEM":
+            return (*unpack(self.fmt_latch, self.vm_latch), 0)
+        if src == "OPBUF":
+            return (*unpack(self.fmt_latch, self.opbuf), 0)
+        if src == "ZERO":
+            v = 0
+        elif src == "CROM":
+            a = (imm + self.rom_index) & 0x1FFF
+            v = self.store.crom[a] if a < len(self.store.crom) else 0
+        elif src == "PROD":
+            i, j = divmod(f["MSEL"], uw.MSEL_BYTES)
+            p = ((self.ma >> (8 + 8 * i)) & 0xFF) * ((self.mb >> (8 + 8 * j)) & 0xFF)
+            v = (p << (8 * max(0, i + j - 3))) & M_MASK
+        elif src == "ALIGN":
+            v, lost = self.aligner(ALIGN_NAMES.get(f["ALIGN"], "PASS"), imm)
+            return v, v & E_MASK, 0, lost
+        elif src == "IMM":
+            v = imm
+        else:   # LZC
+            v = lzc(self.y_latch)
+        return v, v & E_MASK, 0, 0
+
+    def aligner(self, mode, imm):
+        """The Y latch shifted by whole bytes; a right shift's bytes out are ORed into sticky."""
+        y = self.y_latch
+        if mode == "RIMM":
+            n = imm & 7
+        elif mode == "REXP":
+            e = sext(self.e_latch, E_BITS)
+            n = 0 if e <= 0 else min(e >> 3, 5)
+        elif mode == "LIMM":
+            return (y << (8 * (imm & 7))) & M_MASK, 0
+        elif mode == "LLZC":
+            return (y << (8 * min(lzc(y) >> 3, 5))) & M_MASK, 0
+        else:
+            return y, 0
+        n = min(n, 5)
+        return y >> (8 * n), int(bool(y & ((1 << (8 * n)) - 1)))
+
+    def step(self):
+        """Run one microword. Returns False when the card is halted and nothing ran."""
+        if self.halted:
+            return False
+        upc = self.upc
+        word = self.store.cstore[upc]
+        f = uw.decode(word)
+        if f["BRK"] or (self.ubrk & 0x8000 and (self.ubrk & 0x1FFF) == upc):
+            self.halted = True
+            self.status |= ST_HALTED
+            return False
+        imm = f["NEXT"]
+        a, b = self.regs(f)
+        d, ed, xsign, lost = self.dbus(f, imm)
+
+        # the slices: the carry-in and the fills from CARRY
+        cin_src, fill_src = CARRY_CODES[f["CARRY"]]
+        cin = {"0": 0, "1": 1, "C": self.flags["C"]}[cin_src]
+
+        def fill_of(cout, msb):
+            return {"0": 0, "1": 1, "STICKY": self.sticky, "COUT": cout, "SIGN": msb}[fill_src]
+
+        mr = self.mant.compute(f["MI"], a, b, d, cin, fill_of)
+        er = self.exp.compute(f["EI"], a, b, ed, cin, fill_of)
+
+        # the sign unit (MSEL, when D isn't the product)
+        sgn = SGN_NAMES.get(f["MSEL"]) if DSRC_NAMES[f["DSRC"]] != "PROD" else None
+        sa, sb = self.signs[a], self.signs[b]
+        new_sign = {"COPY": sa, "NEG": sa ^ 1, "CLR": 0, "SET": 1, "XOR": sa ^ sb, "XBAR": xsign, "INV": sb ^ 1,
+                    "N": mr["f"] >> (M_BITS - 1)}.get(sgn)
+
+        # the host's side
+        host = f["HOST"] & 7
+        hname = HOST_NAMES[host]
+        if hname == "OPBUF":
+            pack(self.fmt_latch, mr["y"], er["y"], sa, self.opbuf)
+        elif hname == "TEXT":
+            self.text[self.text_ptr] = mr["y"] & 0xFF
+            self.text_ptr = (self.text_ptr + 1) % TEXT_BYTES
+        elif hname == "ERR":
+            bits = mr["y"] & 0xFF
+            if self.status & ST_BUSY:
+                self.errcode |= bits
+                if bits:
+                    self.status |= ST_ERR
+            elif self.job and self.job.first == NO_EXCEPTION:
+                for bit, code in JOB_ERRORS:
+                    if bits >> bit & 1:
+                        self.job.first, self.job.status = self.job.done, code
+                        break
+
+        # vector memory and the address units
+        vname = VMEM_NAMES.get(f["VMEM"], "NONE")
+        vm_latch = None
+        if vname[:2] in ("RD", "WR"):
+            p = self.ptr[vname[2]]
+            slot, half = p.slot_half(self.packed)
+            base = 8 * (slot % VMEM_SLOTS)
+            if vname.startswith("RD"):
+                raw = self.vmem[base:base + 8]
+                vm_latch = bytes(raw[4 * half:4 * half + 4]) + bytes(4) if self.packed else bytes(raw)
+            else:
+                buf = bytearray(8)
+                pack(self.fmt_latch, mr["y"], er["y"], sa, buf)
+                if self.packed:
+                    self.vmem[base + 4 * half:base + 4 * half + 4] = buf[:4]
+                else:
+                    self.vmem[base:base + 8] = buf
+            if vname.endswith("+"):
+                p.step(self.packed)
+
+        # the sequencer, on the conditions as the last cycle left them
+        cc = self.cond(f["COND"])
+        bank = upc >> 12
+        upc_next = (bank, ((upc & 0xFFF) + 1) & 0xFFF)
+        mapped = self.store.mapping[0x100 + self.job.op] if self.job else mcfile.NO_ROUTINE
+        vector = self.store.mapping[self.cmd]
+        seq_name = SEQ_NAMES[f["SEQ"]]
+        fmt_start = None
+        nb, na = self.seq.next(f["SEQ"], cc, (f["BANK"], imm), upc_next, (mapped >> 12, mapped & 0xFFF),
+                               (vector >> 12, vector & 0xFFF))
+        if seq_name == "JMAP":
+            self.job_pending = False
+            if self.job:
+                fmt_start = self.job.fmt
+        if seq_name == "CJV" and cc:
+            self.host_pending = False
+
+        # the cycle's end: the registers, the flags and the latches
+        self.mant.commit(mr)
+        self.exp.commit(er)
+        if new_sign is not None:
+            self.signs[b] = new_sign
+        if f["HOST"] & uw.HOST_FLAGS:
+            n = mr["f"] >> (M_BITS - 1)
+            if sgn == "TSTA":
+                n = sa
+            elif sgn == "TSTX":
+                n = sa ^ sb
+            self.flags.update(Z=int(mr["f"] == 0), N=n, C=mr["cout"], V=mr["ovr"],
+                              NORM=mr["written"] >> (M_BITS - 1), ENEG=er["f"] >> (E_BITS - 1),
+                              EZERO=int(er["f"] == 0))
+        sticky = 0 if hname == "CLRSTK" else self.sticky
+        sticky |= lost | (mr["out_bit"] or 0)
+        self.sticky = sticky
+        aname = ALIGN_NAMES.get(f["ALIGN"])
+        if aname == "LDMA":
+            self.ma = mr["y"]
+        elif aname == "LDMB":
+            self.mb = mr["y"]
+        if vm_latch is not None:
+            self.vm_latch = vm_latch
+        if vname == "LDROM":
+            self.rom_index = mr["y"] & 0x1FFF
+        elif vname == "LDFMT":
+            self.fmt_latch = mr["y"] & 0xF
+        if fmt_start is not None:
+            self.fmt_latch = fmt_start
+        if hname == "ENDEL":
+            self.count = (self.count - 1) & 0xFFFF
+            if self.job:
+                self.job.done += 1
+        self.y_latch, self.e_latch = mr["y"], er["y"]
+
+        if self.trace:
+            fl = [self.flags["Z"], self.flags["N"], self.flags["C"], self.flags["V"], self.flags["NORM"],
+                  self.flags["ENEG"], self.flags["EZERO"], self.sticky]
+            flags = "".join(c if v else "." for c, v in zip(FLAG_LETTERS, fl))
+            self.trace.write(f"{self.cycle:>10} {upc:04X} {word:018X} {d:010X} {ed:03X} {mr['f']:010X} "
+                             f"{er['f']:03X} {flags}\n")
+        self.cycle += 1
+        self.upc = (nb << 12) | na
+
+        # DONE and a job's end come at this cycle's end
+        if hname == "DONE" and self.status & ST_BUSY:
+            self.status = (self.status & ~ST_BUSY) | ST_DONE | ST_IRQ
+            self.busy_cycles = self.cycle - self.cmd_cycle
+        elif hname == "JOBEND" and self.job:
+            j = self.job
+            self.replies.append((j.op, j.status, j.count if j.status < 0x44 else 0, j.first))
+            self.job = None
+            self.status = (self.status & ~ST_JOBS) | ST_IDLE
+        return True
+
+    def run(self, until, max_cycles=100000):
+        """Run until until(card) is true, the card halts, or max_cycles pass. Returns the cycles run."""
+        start = self.cycle
+        while not until(self) and self.cycle - start < max_cycles:
+            if not self.step():
+                break
+        return self.cycle - start
+
+    def scalar(self, cmd, regsel=None, fmt=None, opbuf=None, max_cycles=100000):
+        """Write a scalar command and run until its DONE. Returns BUSY's length in microcycles, or None."""
+        self.command(cmd, regsel, fmt, opbuf)
+        self.run(lambda c: not c.status & ST_BUSY, max_cycles)
+        return None if self.status & ST_BUSY else self.busy_cycles
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("image", type=pathlib.Path)
+    ap.add_argument("--cmd", help="a scalar command, CMD's byte")
+    ap.add_argument("--regsel", default="0")
+    ap.add_argument("--fmt", default="0")
+    ap.add_argument("--opbuf", default="", help="OPBUF's bytes in hex")
+    ap.add_argument("--job", help="a job operation")
+    ap.add_argument("--count", default="1")
+    ap.add_argument("--trace", type=pathlib.Path)
+    ap.add_argument("--cycles", type=int, default=100000, help="give up after this many microcycles")
+    args = ap.parse_args(argv)
+
+    def num(s):
+        return int(s[1:], 16) if s.startswith("$") else int(s, 0)
+
+    try:
+        image = args.image.read_bytes()
+        trace = open(args.trace, "w") if args.trace else None
+        card = Card(image, trace)
+    except (OSError, mcfile.LoadError) as e:
+        print(f"usim.py: {args.image}: {e}", file=sys.stderr)
+        return 1
+    rc = 0
+    if args.cmd is not None:
+        cycles = card.scalar(num(args.cmd), num(args.regsel), num(args.fmt), bytes.fromhex(args.opbuf),
+                             args.cycles)
+        if cycles is None:
+            print(f"usim.py: no DONE in {args.cycles} microcycles", file=sys.stderr)
+            rc = 1
+        print(f"STATUS ${card.status:02X}  ERRCODE ${card.errcode:02X}  OPBUF {card.opbuf.hex()}  "
+              f"BUSY {cycles} microcycles")
+    if args.job is not None:
+        if card.submit_job(num(args.job), num(args.count)):
+            card.run(lambda c: c.job is None, args.cycles)
+        if card.job is not None:
+            print(f"usim.py: no REPLY in {args.cycles} microcycles", file=sys.stderr)
+            rc = 1
+        for op, status, done, first in card.replies:
+            print(f"REPLY op ${op:02X} status ${status:02X} done {done} first ${first:04X}")
+    if trace:
+        trace.close()
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -17,7 +17,8 @@ What it holds (docs/ref.md, "ref.card"; the owner's decisions of 2026-12-18):
   $FOITB and .1), as `ref.gwtext` holds them.
 
 Every entry is its value rounded to nearest. `ref.card` reads its constants from this image, so the image is what it
-computes with. The layout is provisional until the firmware contract (AP6) fixes the `.MC` file's ROM.
+computes with. The layout is contract (b)'s since AP6 (contracts/firmware.md, "The constant ROM's layout"): a new
+table goes after these, never between them, and the bytes (`to_bytes`) are the `.MC` file's.
 """
 
 import argparse

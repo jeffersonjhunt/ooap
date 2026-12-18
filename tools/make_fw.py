@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""make_fw.py: build the OO-AP's firmware image from the microcode and the constant ROM (AP6; contract (b)).
+
+    tools/make_fw.py --build N (--release ooap-X.Y | --dev) [--source ucode/bank0.uc] [--mc FILE] [--listing FILE]
+                     OUTDIR
+
+It assembles bank 0 (uasm.py, with crom.py's ROM), wraps the `.MC` in the device protocol's OOFW header, and writes
+OUTDIR/ap-<major>.<minor>.<build>.fw, the version the host contract's in contracts/VERSIONS (the plan's question
+16). A release image is built from a tagged commit with no changes to tracked files (--release); --dev builds from
+the tree as it is, for tests and work in progress, and is never released. It loads the image back as a card would
+(mcfile.py) before it writes it. --mc writes the bare `.MC` too: what a consumer vendors as `ap.mc`.
+"""
+
+import argparse
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import check_pin  # noqa: E402
+import make_vendor  # noqa: E402
+import mcfile  # noqa: E402
+import uasm  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SOURCE = ROOT / "ucode" / "bank0.uc"
+
+
+def host_version(tree=ROOT):
+    """The host contract's (major, minor), from contracts/VERSIONS."""
+    v = check_pin.parse_versions((pathlib.Path(tree) / "contracts" / "VERSIONS").read_text())["host"]
+    if v is None:
+        raise ValueError("contracts/VERSIONS names no host version")
+    return v
+
+
+def build(build_no, source=SOURCE, tree=ROOT):
+    """(image bytes, the assembly's Result, (major, minor))."""
+    version = host_version(tree)
+    r = uasm.assemble(source)
+    image = mcfile.pack_fw(r.mc, version, build_no)
+    fw = mcfile.parse_fw(image)
+    if (fw.mc.words, fw.mc.mapping, fw.mc.crom) != (r.mc.words, r.mc.mapping, r.mc.crom):
+        raise mcfile.LoadError("the image doesn't load back as it was built")
+    return image, r, version
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--build", type=int, required=True, help="the build number, 0-65535")
+    how = ap.add_mutually_exclusive_group(required=True)
+    how.add_argument("--release", help="the tag this tree must be at, ooap-<major>.<minor>")
+    how.add_argument("--dev", action="store_true", help="build from the tree as it is: never a release")
+    ap.add_argument("--source", type=pathlib.Path, default=SOURCE)
+    ap.add_argument("--mc", type=pathlib.Path, help="write the bare .MC here too")
+    ap.add_argument("--listing", type=pathlib.Path)
+    ap.add_argument("outdir", type=pathlib.Path)
+    args = ap.parse_args(argv)
+    try:
+        if args.release:
+            make_vendor.release_commit(ROOT, args.release)
+        image, r, (major, minor) = build(args.build, args.source)
+    except uasm.AsmError as e:
+        for msg in e.errors:
+            print(msg, file=sys.stderr)
+        return 1
+    except (OSError, ValueError, make_vendor.VendorError, mcfile.LoadError, check_pin.PinError) as e:
+        print(f"make_fw.py: {e}", file=sys.stderr)
+        return 1
+    args.outdir.mkdir(parents=True, exist_ok=True)
+    out = args.outdir / f"ap-{major}.{minor}.{args.build}.fw"
+    out.write_bytes(image)
+    if args.mc:
+        args.mc.write_bytes(mcfile.pack_mc(r.mc))
+    if args.listing:
+        args.listing.write_text(r.listing)
+    print(f"make_fw.py: {out}: host {major}.{minor} build {args.build}, {len(r.mc.words)} words, "
+          f"{len(r.mc.mapping)} mapping entries, {len(r.mc.crom)} bytes of constant ROM"
+          + ("" if args.release else " (--dev: not a release)"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
