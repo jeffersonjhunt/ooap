@@ -74,7 +74,7 @@ The file is exactly that long: nothing follows the CRC.
   ascending order of index, each index once. An entry's microaddress is in the file's own bank. **PROPOSED:** bank
   0's file may name any index but `$180-$1BF`; an overlay's names only `$180-$1BF` (job operations `$80-$BF`), and
   anything else makes it refused.
-- **An entry not named** holds `$0001`, the kernel's no-routine trap (**PROPOSED**): a scalar command that reaches
+- **An entry not named** holds `$0001`, the kernel's no-routine trap (decided, 2026-12-18): a scalar command that reaches
   it ends with NOUCODE. The front end refuses a job whose entry wasn't named with `E_NOUCODE`, before it runs, so a
   job never reaches the trap. The resident microcode keeps `$0000` for its reset and `$0001` for the trap.
 - **The constant ROM** is 40,960 bytes at most, the discrete build's five 8K×8 parts: words of 40 bits, five bytes
@@ -157,6 +157,6 @@ A model may take a file from disk too, but the state it gives must be what the s
   the image the microcode only; the mapping entries each bank may name.
 - **0.1, AP6 (2026-12-18):** made real by the first image (`make_fw.py`, `mcfile.py`, `uasm.py`): the constant ROM's
   bytes (5 a word, little-endian) and its tables' layout, `crom.py`'s, fixed; the mapping entries in order, each
-  once, in the file's bank; the file exactly its length; the loading steps written down. PROPOSED: an entry not
+  once, in the file's bank; the file exactly its length; the loading steps written down. Decided: an entry not
   named holds `$0001`, the kernel's no-routine trap. No field of the image or the `.MC` changed, so the version
   stays 0.1.

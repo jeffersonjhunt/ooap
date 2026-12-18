@@ -9,7 +9,7 @@ on its tag's Gitea release.
   `tools/mcfile.py`, which writes and loads the `.MC` file and the `OOFW` image as the contract says. The constant
   ROM's layout is fixed: `crom.py`'s tables, at their addresses, five bytes a word.
 - The microword's codes (`tools/microword.py`, which writes `microword.h`; what they do is `docs/microword.md`),
-  with PROPOSED items for the owner, among them bits 2-1 as RSEL, the register addresses from REGSEL.
+  with the choices the spec left open, decided by the owner on 2026-12-18, among them bits 2-1 as RSEL, the register addresses from REGSEL.
 - `tools/uasm.py`, the microassembler: labels, macros, includes, the mapping entries, banks, the pipeline's and the
   register split's checks, a listing, and errors with file and line.
 - `tools/usim.py`, the microcode simulator, with the trace (`docs/trace.md`).
