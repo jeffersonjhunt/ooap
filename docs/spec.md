@@ -248,9 +248,10 @@ operations"](../contracts/host.md#job-operations).
 **Elements and offsets** (the plan's question 11):
 
 - **An element** is one slot (8 bytes), or with FLAGS's PACKED one 4-byte half of a slot: the slot's bytes 0-3 are
-  half 0, bytes 4-7 half 1.
+  half 0, bytes 4-7 half 1. It holds a value in JOB's FMT (+21, AP7, host 0.2), at its start.
 - **An offset** (AOFF, BOFF, DOFF) names the first element: bits 0-14 its slot in the handle, and bit 15 its half
-  when PACKED is set. Without PACKED, bit 15 must be 0 (`E_PARAM`).
+  when PACKED is set. Without PACKED, bit 15 must be 0 (`E_BADJOB`, as contract (a) has it; this said `E_PARAM`
+  until AP7).
 - **Strides count elements,** signed, -128 to 127; 0 repeats one element. With PACKED an element's index is
   slot × 2 + half, and a stride steps that index: a stride of 1 walks a packed GW-BASIC single array densely.
 
@@ -263,7 +264,8 @@ operations"](../contracts/host.md#job-operations).
 2. **The mode:** CONTROL's ROUND and SINGLE as they are when the job starts are the job's to its end (the plan's
    question 9). A CONTROL write while it runs changes the scalar unit and the jobs after it.
 3. **The loop:** element by element, in index order, each result written as it is made. Reductions (VSUM, VDOT,
-   VMAX and VMIN) and FFT passes are exact in that order; the order is part of the result.
+   VMAX and VMIN) and FFT passes are exact in that order; the order is part of the result. Each operation's steps,
+   and what ACC and COMPLEX do, are [docs/ref.md, "Jobs"](ref.md#jobs-ap7-2026-12-18), which `ref.jobs` runs.
 4. **An exception** (OVF, UNF, DZ or OPERR) doesn't end the job (the plan's question 8, (b)): the element gets the
    saturated or flushed result the scalar unit would give, and the job runs on. The card keeps the first exception
    and its element.
@@ -464,3 +466,5 @@ the OO-2 as oo-2's `hw/design.md` has them.
 - **2026-12-18, AP6:** the codes of DSRC, ALIGN, CARRY, MSEL, VMEM and HOST, and the datapath's behaviour the spec
   left open, in [microword.md](microword.md); the trace's format in [trace.md](trace.md). PROPOSED: bits 2-1 RSEL
   (they were reserved), and the rest that microword.md marks.
+- **2026-12-18, AP7:** section 7's offsets: the half bit without PACKED is `E_BADJOB`, as contract (a) said (this
+  said `E_PARAM`); JOB's FMT; the operations' steps in docs/ref.md's "Jobs".

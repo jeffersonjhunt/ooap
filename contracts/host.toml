@@ -12,7 +12,7 @@
 [contract]
 name = "host"
 major = 0
-minor = 1
+minor = 2
 prefix = "OOAP_"
 
 [[group]]
@@ -454,9 +454,13 @@ name = "J_PARAM"
 value = 20
 doc = "the operation's own"
 [[group.item]]
+name = "J_FMT"
+value = 21
+doc = "the elements' format, OOAP_FMT_* (host 0.2)"
+[[group.item]]
 name = "J_LEN"
 value = 24
-doc = "JOB's LEN; +21-23 reserved, 0"
+doc = "JOB's LEN; +22-23 reserved, 0"
 [[group.item]]
 name = "JF_ACC"
 value = 0x02

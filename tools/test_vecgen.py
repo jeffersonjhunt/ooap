@@ -88,7 +88,8 @@ class TheSet(unittest.TestCase):
                     self.assertIn(f"{s}/{vecgen.file_name(op, mode, vecgen.trans_format(mode))}", names)
 
     def test_records_read_back_and_agree_with_the_model(self):
-        for path in sorted(self.dir.rglob("*.vec"))[::17] + sorted((self.dir / "card").glob("*.vec"))[::7]:
+        scalar = sorted(p for p in self.dir.rglob("*.vec") if p.parent.name != "job")
+        for path in scalar[::17] + sorted((self.dir / "card").glob("*.vec"))[::7]:
             head, recs = vecgen.read_vec(path)
             self.assertEqual(head["source"], 1)
             self.assertEqual(head["count"], len(recs))
@@ -128,6 +129,28 @@ class TheSet(unittest.TestCase):
             got = [r["result"][:4].hex() for r in recs if r["a"][:4].hex() == "3ebb4f81" and
                    r["b"][:4].hex() == "6cb22081"]
             self.assertEqual(got, [want])
+
+    def test_job_records_read_back_and_agree_with_the_model(self):
+        # every job file: a build allocates each handle, writes its bytes before, sets R0-R7 and CONTROL, sends
+        # the JOB, and compares the REPLY, R0-R7 and every handle's bytes after
+        files = sorted((self.dir / "job").glob("*.vec"))
+        self.assertTrue(files)
+        for path in files:
+            head, recs = vecgen.read_vec(path)
+            self.assertEqual((head["major"], head["minor"], head["fmt"], head["count"]), (0, 2, 0xFF, len(recs)))
+            for r in recs:
+                if head["op"] != vecgen.JOB_SEVERAL:
+                    self.assertEqual((r["op"], r["mode"]), (head["op"], head["mode"]), path.name)
+                after = {h: bytearray(b) for h, b in r["before"].items()}
+                reply, regs = vecgen.J.run(r["job"], r["mode"], r["regs"], after)
+                self.assertEqual((r["status"], r["done"], r["first"], r["regs_after"]),
+                                 (reply.status, reply.done, reply.first, regs), path.name)
+                self.assertEqual(r["after"], {h: bytes(b) for h, b in after.items()}, path.name)
+
+    def test_job_files_cover_every_operation(self):
+        names = {p.name for p in (self.dir / "job").glob("*.vec")}
+        for op in vecgen.J.SHAPES:
+            self.assertIn(vecgen.job_file_name(vecgen.JOB_OP + op, 0), names)
 
     def test_within_the_contracts_four_megabytes(self):
         total = sum(p.stat().st_size for p in self.dir.rglob("*") if p.is_file())

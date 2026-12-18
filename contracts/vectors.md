@@ -1,6 +1,6 @@
 # Contract (c): the test vectors
 
-**Version 0.1, draft (AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
+**Version 0.2, draft (AP7, 2026-12-18; 0.1 at AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
 below; from `ooap-1.0` it only grows ([the plan, section 3](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#3-the-contracts)). The first vectors
 are made at AP3, by `vecgen.py` from the reference model.
 
@@ -11,8 +11,8 @@ asks of a build, and where the files live.
 ## What 0.1 covers
 
 **Scalar operations:** every scalar command, loads and stores in each format, with both rounding modes, with and
-without SINGLE. **PROPOSED:** job vectors (arrays, strides, PACKED, reductions in element order) are vectors 0.2, an
-addition at AP7, with records of their own; 0.1 has none.
+without SINGLE. **Jobs** (0.2, AP7): every job operation `$01-$7F`, element by element, with strides, PACKED,
+ACC, COMPLEX, exceptions and the refusals, in records of their own ([below](#job-files-02)).
 
 ## A file
 
@@ -73,6 +73,53 @@ by its format and the result stored by the record's result format.
 - **Cycle counts** are checked only by the builds the plan holds to them (the microcode engine against the RTL);
   the HLE checks them against its bound for the operation, never exactly.
 
+## Job files (0.2)
+
+**Decided (AP7, the owner, 2026-12-18):** 0.2 adds job files beside 0.1's scalar files, whose layout, and whose headers, are unchanged:
+a reader of 0.2 reads both. A job file is the same 128-byte header and then job records, each carrying its own
+length, since a job's handles differ in size.
+
+**The header's differences:**
+
+- +9, the minor, is 2;
+- +12-13, a record's length, is 0: each record gives its own;
+- +16-17, the operation, is `$100` plus the job operation; `$1FF` for the file of refusals, `refused-mbf.vec`,
+  whose records each name their own;
+- +19, the operands' format, is `$FF`: each record names its own;
+- +72-103, the set, is `job`.
+
+**A job record**
+
+| Bytes | What |
+|---|---|
+| +0-1 | the operation, `$100` plus JOB's OP |
+| +2 | the mode: CONTROL's ROUND and SINGLE, set before the JOB is sent |
+| +3 | the elements' format, JOB's +21 |
+| +4-7 | the record's length in bytes |
+| +8-31 | the JOB's 24 bytes, as the command ring holds them after the protocol's header |
+| +32-71 | R0-R7 before the job, each in MBF40 (5 bytes), which holds any register's value exactly |
+| +72-111 | R0-R7 after it, the same |
+| +112 | the REPLY's status: 0, `E_OVF`-`E_OPERR`, `E_BADJOB`, `E_NOUCODE`, or the protocol's `E_HANDLE` (3) or `E_RANGE` (13) |
+| +113 | the handles that follow, *n* |
+| +114-115 | the REPLY's +0-1: the elements done |
+| +116-117 | its +2-3: the first exception's element, `$FFFF` with none |
+| +118-119 | reserved, 0 |
+| +120-123 | the expected microcycles, 0 when not fixed |
+| +124-127 | reserved, 0 |
+| +128 on | *n* handles, in ascending order: +0-1 its name (the host's, MEM_ALLOC's), +2-3 its size in slots, +4-7 reserved 0, then its bytes before the job (size × 8), then its bytes after it |
+
+- **What a build does with a record:** MEM_ALLOC each handle by its name and size, MEM_WRITE its bytes before; set
+  R0-R7 by FLD from MBF40 with CONTROL at the record's mode (the values are of the mode's width, so the loads are
+  exact); send the JOB without QUIET; wait for its REPLY; then compare the REPLY's status and results, R0-R7 (by
+  FST to MBF40), and every handle's bytes (MEM_READ) with the record's after. A handle the JOB names that the record
+  doesn't list doesn't exist: the build leaves it free, and the record expects `E_HANDLE`. A refused job's after is
+  its before.
+- **Exactness** is 0 for every job record: each element is bit for bit `ref.jobs`'s, the transcendentals
+  `ref.card`'s.
+- **Names:** `job/<operation>-<mode>.vec`, the operation by its contract (a) name in lower case: `job/vadd-ne.vec`.
+  The fixed-point jobs and SYNC have mode `mbf` alone, which they ignore. The refusals of operations and their
+  arguments are in each operation's `mbf` file, and those of no one operation in `job/refused-mbf.vec`.
+
 ## Where they live
 
 - **The small set** is committed in this repository's `vectors/`, 4 MB at most in all (2 MB until AP5): the chosen edge cases (0,
@@ -103,6 +150,11 @@ by its format and the result stored by the record's result format.
     - FATAN2's magnitude is RESULT2, exact.
     - FSIN, FCOS and FTAN stay within |x| ≤ 2^20, the hardest reductions included.
   - The set `card`: `bound`'s operands answered by `ref.card`, exactness 0: the bits every build gives.
+- **AP7's additions:** the set `job`, one file an operation and mode: a plain run, PACKED with half offsets and
+  strides of 2 and −2, a result overlapping its operand one element on (with ACC where the operation takes it),
+  COMPLEX where it does, the edges and their exceptions, and each operation's own cases (a sum whose order changes
+  its bits, VMAX's ties, VGATHER's indices out of range, MATMUL's and MAT4's shapes, the FFT's three passes, BITREV in
+  place, FTOA's and ATOF's texts). Handles are a few slots, so the set stays small.
 - **A file's commit** is the commit it was made at. It keeps that commit while the model would make the same
   records, so contract (d)'s data, which name a vectors file by its CRC-32, stay tied to it.
 - **The self-check:** `tools/vecgen.py --check vectors` makes each file again with the commit it names, and
@@ -113,6 +165,10 @@ by its format and the result stored by the record's result format.
 - **Consumers** take the small set in their vendored folder (`make_vendor.py`, AP3) and the sweeps by their sums.
 
 ## Change log
+
+- **0.2, AP7 (2026-12-18), decided by the owner:** job files: the header's record length 0 and format `$FF`, the job record
+  with the JOB, R0-R7 before and after, the REPLY, and each handle's bytes before and after; the set `job`. The
+  scalar files are unchanged, their headers still 0.1's, so contract (d)'s CRCs of them hold.
 
 - **0.1, AP5 (2026-12-18):**
   - FTOA's and ATOF's records, and the set `bound` for the transcendentals.
