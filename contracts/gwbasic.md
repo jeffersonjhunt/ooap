@@ -5,10 +5,11 @@ below; from `ooap-1.0` it only grows ([the plan, section 3](https://github.com/j
 from oodos at APD1 and are committed here at AP4 (2026-12-07): [`gwbasic/`](../gwbasic/README.md). AP4's
 proposals were ruled on by the owner on 2026-12-07, all six as proposed: [below](#ruled-at-ap4-the-owner-2026-12-07).
 
-The OO-AP's MBF mode with SINGLE promises GW-BASIC's own answers, bit for bit. These data are those answers:
-GW-BASIC's results for the vectors' operands, computed by oodos 1.x's GW-BASIC (the OO-1's translation of
-Microsoft's GW-BASIC, `oodos/gwbasic/` in the oodos repository) on the emulated 6502. ooap's reference model is held
-to them, and so, through the vectors, is every build.
+The OO-AP's MBF mode with SINGLE promises GW-BASIC's own answers, bit for bit. These data are those answers: GW-BASIC's
+results for the vectors' operands, computed, for the first data, by oodos 1.x's GW-BASIC (the OO-1's translation of
+Microsoft's GW-BASIC, then `oodos/gwbasic/` in the oodos repository, now oobasic's) on the emulated 6502; a new set is
+OOBASIC's, the same translation carried to the 65816, in the oobasic repository. ooap's reference model is held to them,
+and so, through the vectors, is every build.
 
 ## What they cover
 
@@ -29,13 +30,15 @@ transcendentals are CORDIC's, not GW-BASIC's (the plan's question 10).
 
 ## How they are made
 
-- **By oodos's GW-BASIC test runner** (`oodos/gwbasic/test/run6502.cpp`), in a mode APD1 adds: it reads a vectors
-  file of contract (c)'s format and writes a file of this contract's format with the same records in the same
-  order, each answered by GW-BASIC's own routines (`res/math1.s` and its neighbours, `p1/fout.s` for STR$,
+- **By a GW-BASIC test runner.** The first data were made by oodos's (`oodos/gwbasic/test/run6502.cpp`, in a mode APD1
+  added); oodos's GW-BASIC has since gone to the oobasic repository, and a new set is made there, by `make ooap-data
+  OOAP=<an ooap checkout> OUT=<a folder>` (`test/ooap_data.py`, which runs `test/run816.cpp --ooap-operands`). Either
+  runner reads a vectors file of contract (c)'s format and writes a file of this contract's format with the same records
+  in the same order, each answered by GW-BASIC's own routines (`res/math1.s` and its neighbours, `p1/fout.s` for STR$,
   `p1/fin.s` for VAL).
 - **The operands are the vectors'**: the small set's MBF32 and MBF64 files for these operations, chosen by AP3.
-- **It is data, not a build step.** Nothing here builds from oodos. A new set is made by a run in oodos, at the
-  owner's word, and committed here by a branch of its own (AP4 is the first).
+- **It is data, not a build step.** Nothing here builds from oodos or oobasic. A new set is made by a run in
+  oobasic, at the owner's word, and committed here by a branch of its own (AP4 is the first).
 
 ## The file
 
