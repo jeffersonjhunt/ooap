@@ -3,6 +3,26 @@
 ooap's releases, newest first. Each release's full notes (its contracts' versions and how a consumer takes it) are
 on its tag's Gitea release.
 
+## Unreleased
+
+AP8 group 1 (ooap issue 16): bank 0's kernel and primitives, the first microcode past the skeleton. Contracts
+unchanged: host 0.2, firmware 0.1, vectors 0.2, gwbasic 0.1.
+
+- `ucode/kernel.uc`: a command's and a job's arguments (`args`, `jargs`), the scalar command served between a
+  job's elements with the job's state put back (`jnext`, `jrest`), and the REPLY (`jend`).
+- `ucode/prim.uc` (`$0100`): normalize, round in both modes at 24 or 32 bits, the range's saturation (OVF) and
+  flush (UNF), the shift to an exponent, and the integer store (truncated, saturated with OPERR). Written once and
+  shared by scalar routines and jobs.
+- `ucode/sfloat.uc` (`$0300`): FLD and FST, every format, by the mode. The image's microcode revision is 1.
+- Decided by the owner (2026-12-19): format 9, the argument latch, carries FMT and the mode (ROUND, SINGLE) in its
+  exponent, and while a scalar command runs its REGSEL and CMD; a job's routine keeps nothing in R8-R11 across an
+  element's end, and may use them within one (spec section 8, docs/microword.md). The microword freezes with this
+  kernel.
+- `tools/usim.py`: formats 9 (the argument latch) and 10 (a byte at the text pointer); CONTROL's mode taken at CMD's
+  write and a job's start; `--vectors`, which runs contract (c)'s scalar and job records as a host would and
+  reports any that differ. Every `fld-*` file in `edge` and `basic` and `job/sync-mbf.vec` pass bit for bit.
+- `tools/uasm.py`: `.context job` no longer refuses writes to R8-R11.
+
 ## 0.5 (2026-12-18, tag `ooap-0.5`)
 
 0.4 with AP7: the job operations' reference and their vectors. Contracts: host 0.2 (JOB's FMT), firmware 0.1,

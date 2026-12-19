@@ -355,8 +355,15 @@ COND reads the last cycle's (the pipeline register's one-cycle delay). The model
 this description and hand-worked cases, never from a datasheet's tables.
 
 **The register file's split** (the plan's question 6): R0-R7 are the host's; R8-R11 the scalar unit's scratch;
-R12-R15 the jobs' scratch. A routine run by a scalar command never writes R12-R15, and a job's never writes R8-R11,
-so a scalar command can run between a job's elements. `uasm.py` checks the split.
+R12-R15 the jobs' scratch. A routine run by a scalar command never writes R12-R15, and a job's keeps nothing in
+R8-R11 across an element's end (relaxed by the owner, 2026-12-19: it may use them within an element), so a scalar
+command can run between a job's elements and the primitives are written once, shared. `uasm.py` checks the scalar
+side.
+
+**The mode and the arguments:** no COND or DSRC code reads CONTROL, so the microcode learns the mode (ROUND and
+SINGLE, as at CMD's write or a job's start), a scalar command's FMT, and a job's arguments through the crossbar's
+format 9, the argument latch ([microword.md](microword.md#a-jobs-arguments-the-format-latch-between-elements-and-text-ap7);
+the owner, 2026-12-19).
 
 **The other units:** DSRC selects D: `0` zero · `1` the vector memory latch · `2` OPBUF · `3` the constant ROM at
 IMM · `4` the multiplier's product (placed by MSEL) · `5` the aligner's output · `6` IMM · `7` the LZC count (to the
@@ -468,3 +475,5 @@ the OO-2 as oo-2's `hw/design.md` has them.
   (they were reserved), and the rest that microword.md marks.
 - **2026-12-18, AP7:** section 7's offsets: the half bit without PACKED is `E_BADJOB`, as contract (a) said (this
   said `E_PARAM`); JOB's FMT; the operations' steps in docs/ref.md's "Jobs".
+- **2026-12-19, AP8's kernel (ooap issue 16), decided by the owner:** section 8's split relaxed (a job's routine
+  keeps nothing in R8-R11 across an element's end); the mode reaches the microcode through format 9's exponent.

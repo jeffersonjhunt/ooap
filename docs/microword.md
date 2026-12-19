@@ -1,14 +1,15 @@
 # The microword's codes
 
-**Status: AP6 (2026-12-18), for the owner's review.** What each field of the 72-bit microword does, code by code.
+**Status: AP6 (2026-12-18); AP8's kernel (2026-12-19, ooap issue 16).** What each field of the 72-bit microword does, code by code.
 [The spec's section 8](spec.md#8-the-microcode-engine) gives the fields, their bits, and the codes of SEQ, COND and
 the slices; this page gives the rest, which section 8 left to AP6, and the datapath's behaviour that a build needs
 to run the microcode bit for bit. `tools/microword.py` holds the numbers (and writes `microword.h`); `tools/usim.py`
 runs them; ooe-6502's engine and the RTL are written from this page and the spec, never from the Python.
 
-Everything marked **decided** is a choice the spec left open, made here and accepted by the owner on 2026-12-18; AP8 may still revise any of them before the microword freezes.
-The microword freezes when AP8's kernel runs (the plan's question 4): until then AP8 may change any of this, each
-change here and in `microword.py` together.
+Everything marked **decided** is a choice the spec left open, made here and accepted by the owner on 2026-12-18
+(AP6 and AP7) and 2026-12-19 (AP8's kernel). The microword freezes when AP8's kernel runs (the plan's question 4):
+AP8 group 1 (ooap issue 16) is that kernel, running under `usim.py` over the vectors. From its merge, a change to
+anything here goes to the owner first, with why, and into [design.md's change log](design.md#change-log).
 
 ## One microcycle
 
@@ -32,9 +33,12 @@ the same word changes (a flag it latches, sticky, Q0, the element count).
   *d*, 3 both; 0 takes both from the microword. While a scalar command runs (BUSY), *s* and *d* are REGSEL's
   nibbles; otherwise both are the running job's SCALAR (JOB's +19). Without it a routine couldn't reach R[d] and R[s]
   short of a copy for each register. Bit 0 stays reserved, 0.
-- **The split** (spec, section 8): a scalar routine never writes R12-R15, a job's never R8-R11. `uasm.py` checks every
-  word under `.context scalar`, `job` or `common` (neither) for a write by either group or the sign unit to a register
-  the microword names; a write through RSEL goes to R0-R7, the host's.
+- **The split** (spec, section 8; relaxed by the owner, 2026-12-19): a scalar routine never writes R12-R15; a job's
+  routine keeps nothing in R8-R11 across an element's end, where a scalar command may be served, and may use them
+  within an element, so the primitives are written once and shared. `uasm.py` checks every word under `.context
+  scalar` (not R12-R15) or `common` (neither) for a write by either group or the sign unit to a register the
+  microword names; `job` has no check of its own, since an element's end is the routine's to keep to. A write
+  through RSEL goes to R0-R7, the host's.
 
 ## The slices
 
@@ -99,7 +103,8 @@ the sign, exponent and mantissa, by the format latch: FMT's codes, and 8, its ow
   exponent unbiased (MBF's byte less 128; IEEE's field less 126, so IEEE's infinities and NaNs give 129); a zero (an
   MBF exponent byte 0, an IEEE exponent field 0) gives 0, exponent 0, sign 0. MBF64's 56 bits give their top 40,
   the other 16 ORed into bit 0. An integer gives its magnitude, exponent 40, and its sign; FIXED the same with
-  exponent 24. Formats 9-15 give 0 (AP7 proposes 9 and 10, [below](#a-jobs-arguments-the-format-latch-between-elements-and-text-ap7)).
+  exponent 24. Format 9 gives the argument latch and 10 a byte ([below](#a-jobs-arguments-the-format-latch-between-elements-and-text-ap7));
+  11-15 give 0.
 - **Storing** (HOST OPBUF, VMEM's writes): the mantissa's Y, the exponent's Y and R[A]'s sign, placed by the same
   rules backwards; a mantissa of 0 writes the format's zero. MBF32 and IEEE32 take bits 38-16, MBF40 38-8, MBF64
   38-8 then zeros; an integer the mantissa's low bits, negated with the sign. Only the format's bytes change. The
@@ -205,19 +210,39 @@ JRP, RPCT, CJPP, LDCT, TWB): `uasm.py` refuses IMM in their words.
 - **The register/counter** is 12 bits, loaded from NEXT (LDCT, PUSH on pass) with BANK kept beside it.
 - **BRK** halts the card before the word runs, as UBRK's match does (STATUS's HALTED).
 
-## The kernel's skeleton
+## The kernel and the primitives
 
-`ucode/kernel.uc` (AP6): `$0000` the reset, `$0001` the no-routine trap (NOUCODE, then DONE), the idle loop, which
-calls a scalar command's routine by CJS and CJV (it returns by CRTN with DONE) and goes to a job's by JMAP (it ends
-with JOBEND back to the loop), BADOP for every CMD contracts/host.md doesn't have, NOP, and the job SYNC. A scalar
-command between a job's elements is the same call, from the job's loop (AP8).
+`ucode/kernel.uc`: the skeleton (AP6): `$0000` the reset, `$0001` the no-routine trap (NOUCODE, then DONE), the idle
+loop, which calls a scalar command's routine by CJS and CJV (it returns by CRTN with DONE) and goes to a job's by JMAP
+(it ends with JOBEND back to the loop), BADOP for every CMD contracts/host.md doesn't have, NOP, and the job SYNC.
+AP8 (ooap issue 16) adds:
+
+- **`args`**, a scalar routine's first call: the argument latch (format 9) into R8, the mode word, and sticky clear.
+  The format latch is left at 9, so a routine reads OPBUF by FMT before it, and sets the format it writes OPBUF in
+  (LDFMT from IMM) before that write.
+- **`jargs`**, a job routine's first call: the argument latch into R12, then **`jrest`**: R8 from R12, the format
+  latch from R12's FMT byte, sticky clear.
+- **`jnext`**, called by a job's loop at each element's end: a waiting scalar command is served by the idle loop's
+  own call, then `jrest` puts back what the job keeps. **`jend`**: JOBEND, the REPLY with the first exception HOST
+  ERR kept.
+
+**The registers the routines share** (`kernel.uc`'s names): R8 (RM) the mode word, the argument latch as read,
+FMT and the mode in its exponent; R9 (RW) the working value; R10 and R11 (RT, RK) temporaries.
+
+**The primitives** (`ucode/prim.uc`, `$0100`) work on RW, with the precision (SINGLE: 24 bits, else 32) and the rule
+(ROUND: to even, else away from zero) from RM's exponent: `norm` (by the LZC and the aligner, then a bit at a time),
+`round` (under SINGLE a byte right first, so the guard is always bit 7; sticky folded into bit 0; a carry out of
+the top seen as a mantissa of 0 after the cut), `range` (saturate with OVF, flush with UNF), `zero`, `max`, `denorm`
+(right until the exponent is R11's, bytes then bits, into sticky) and `toint` (truncate to an integer of R10's
+exponent bits, saturating with OPERR). A caller that rounds a store to 24 bits sets SINGLE in RM first. FLD and FST
+(`ucode/sfloat.uc`, `$0300`) are their first callers.
 
 ## A job's arguments, the format latch between elements, and text (AP7)
 
-**Decided (AP7) by the owner on 2026-12-18, open to revision before AP8 freezes the microword;** AP6 left these three for AP7 to settle with the jobs' reference
-([docs/ref.md, "Jobs"](ref.md#jobs-ap7-2026-12-18)). Nothing here changes `microword.py`'s fields or codes: each
-uses the format latch's free codes 9-15, which load 0 today. AP8 builds them, in `microword.py` and `usim.py`
-together, before the freeze.
+**Decided (AP7) by the owner on 2026-12-18; the first revised by the owner on 2026-12-19 (AP8).** AP6 left these
+three for AP7 to settle with the jobs' reference ([docs/ref.md, "Jobs"](ref.md#jobs-ap7-2026-12-18)). Nothing here
+changes `microword.py`'s fields or codes: each uses one of the format latch's free codes 9-15. AP8 built them in
+`usim.py` (ooap issue 16).
 
 **1. How a job's FLAGS and PARAM reach the microcode.**
 
@@ -225,11 +250,19 @@ together, before the freeze.
   PACKED's halves), the element counter (COUNT), the format latch (JOB's FMT; for VCONV, PARAM's low nibble), and
   a **job argument latch** holding OP, FLAGS, SCALAR, PARAM and FMT. Then "job pending", and JMAP. SCALAR already
   reaches the slices through RSEL (above).
-- **How the microcode reads the latch:** format code **9, JOBARG**. With the format latch at 9, DSRC OPBUF takes the
-  job argument latch instead of OPBUF, as an integer: D's bytes 0-4 are FLAGS, PARAM, SCALAR, FMT and OP, the
-  exponent 40, the sign 0. A routine that needs them starts with LDFMT 9, one word that writes D into R12 (the
-  jobs' scratch), and LDFMT back from R12's FMT byte; ACC and COMPLEX are then tests of R12 (AND with IMM, Z). A
-  routine that needs none of them reads nothing.
+- **How the microcode reads the latch:** format code **9, ARGS** (it was JOBARG). With the format latch at 9, DSRC
+  OPBUF takes the argument latch instead of OPBUF, as an integer, the sign 0:
+  - **the exponent group's D** (revised by the owner, 2026-12-19; it was 40) is FMT in bits 0-3, CONTROL's ROUND
+    in bit 4 and SINGLE in bit 7: the format and the mode as they were at CMD's write, or at the job's start. So
+    the microcode can learn the mode at all (no COND or DSRC code reads CONTROL), and a scalar command's FMT;
+  - **the mantissa's D**, while a scalar command runs (BUSY): byte 2 REGSEL and byte 4 CMD, the rest 0;
+    otherwise the job's: bytes 0-4 FLAGS, PARAM, SCALAR, FMT and OP. RSEL's rule picks which (BUSY the command's,
+    else the job's), so a command served between a job's elements never disturbs the job's latch.
+
+  A routine that needs them reads them once: a job's with LDFMT 9, one word that writes D into R12 (the jobs'
+  scratch), and LDFMT back from R12's FMT byte (`jargs`); ACC and COMPLEX are then tests of R12 (AND with IMM, Z).
+  A scalar routine's into R8 (`args`); the mode and FMT are tests of its exponent (AND with IMM, the exponent
+  zero). A routine that needs none of them reads nothing.
 - **Why this way:** DSRC's eight codes and COND's sixteen are all used; the discrete build's Am2901s can't be
   written from outside the slices, so the front end can't put the arguments in R12 itself; and choosing a routine
   for each combination of the flags through the mapping RAM would take an entry for each operation and
@@ -259,12 +292,17 @@ together, before the freeze.
 - **The text pointer** goes to 0 at each CMD (HOST TEXT's, as now), and at a job's start to its offset's byte in
   the slot (4 for a packed half 1). The job's routine steps the address unit (RDA+, WRD+) each time the pointer
   passes a slot's end.
+- **As built (AP8, `usim.py`):** with the format latch at 10 a VMEM read latches the whole slot, PACKED or not, so
+  byte (pointer mod 8) is the slot's own; the pointer at a job's start takes pointer A's half. Both are for the
+  text group (FTOA and ATOF, AP8's group 7) to confirm: the job's FTOA writes through pointer D, and a scalar
+  command served between its elements sets the pointer to 0.
 - So the scalar ATOF reads TEXT, the job's ATOF reads vector memory, and the job's FTOA writes it, with one routine
   each way: only the format latch and the DSRC code differ. HOST TEXT stays the scalar FTOA's write. The front end
   copying TEXT to and from vector memory, the alternative, would share TEXT between a job and the scalar commands
   served inside it.
 
-## Open for AP8, before the freeze
+## Open after the freeze
 
-- **The three above,** once the owner has decided them.
+- **The text pointer at a job's start** and a byte read under PACKED (above), for the text group to confirm with
+  the owner.
 - **The microcycle counts** of everything here are the microcode's to measure (spec, section 3).
