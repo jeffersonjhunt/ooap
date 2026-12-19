@@ -7,8 +7,8 @@ This is the one source of the encodings (docs/spec.md, section 8): the microasse
 through the header it writes, the emulator's engine and later the RTL's package all read it. What each code does is
 docs/microword.md; this file holds the numbers. The standard library only.
 
-The microword freezes when AP8's kernel runs (the plan's question 4). Until then a change here is a change to
-docs/microword.md too.
+The microword froze when AP8's kernel ran (the plan's question 4; ooap issue 16): a change here now goes to the
+owner first, and is a change to docs/microword.md too.
 """
 
 import argparse

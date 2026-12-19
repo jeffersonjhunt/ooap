@@ -3,10 +3,12 @@
 
     tools/usim.py IMAGE [--cmd $00] [--regsel $10] [--fmt 6] [--opbuf HEX] [--job OP --count N]
                         [--trace FILE] [--cycles N]
+    tools/usim.py IMAGE --vectors VEC...
 
 IMAGE is an OOFW firmware image or a bank-0 `.MC` file, loaded as contracts/firmware.md says (mcfile.py). It powers
 the card on, gives it the scalar command or the job, runs until the command's DONE or the job's REPLY, and prints
-what the host would see. The trace (docs/trace.md) is one line a microcycle.
+what the host would see. The trace (docs/trace.md) is one line a microcycle. With --vectors it runs contract (c)'s
+records instead, each as contracts/vectors.md says a build runs it, and reports those that differ.
 
 It runs the datapath of docs/spec.md, section 8, with the codes of docs/microword.md: the Am2910's sequencer and its
 5-deep stack, 13 Am2901 slices as a 40-bit mantissa group and a 12-bit exponent group, the sign unit, the aligner,
@@ -18,6 +20,7 @@ check. The standard library only.
 
 import argparse
 import pathlib
+import struct
 import sys
 from dataclasses import dataclass, field
 
@@ -31,6 +34,9 @@ STACK_DEPTH = 5
 VMEM_SLOTS = 32768
 TEXT_BYTES = 32
 FMT_INT32HI = 8         # the crossbar's own format: OPBUF's bytes 4-7 as an INT32 (the fixed-point commands)
+FMT_ARGS = 9            # the argument latch: the running command's or job's arguments (docs/microword.md)
+FMT_BYTE = 10           # one byte of TEXT or of a slot, at the text pointer (docs/microword.md)
+MODE_BITS = 0x90        # CONTROL's ROUND (bit 4) and SINGLE (bit 7): the mode
 TRACE_HEADER = "# ooap trace 1\n#    cycle upc  microword          d          ed  mf         ef  flags\n"
 FLAG_LETTERS = "ZNCVLEXS"
 
@@ -304,6 +310,7 @@ class Job:
     scalar: int = 0
     param: int = 0
     fmt: int = 0
+    mode: int = 0           # CONTROL's ROUND and SINGLE at the job's start
     done: int = 0
     first: int = NO_EXCEPTION
     status: int = 0
@@ -348,6 +355,7 @@ class Card:
         self.status = ST_UCODE | ST_IDLE if self.store.ucode else ST_IDLE
         self.errcode = 0
         self.cmd = self.regsel = self.fmt = 0
+        self.cmd_fmt = self.cmd_mode = 0
         self.host_pending = self.halted = self.halt_request = False
         self.job, self.job_pending = None, False
         self.flags = dict.fromkeys(("Z", "N", "C", "V", "NORM", "ENEG", "EZERO"), 0)
@@ -373,6 +381,7 @@ class Card:
         if fmt is not None:
             self.fmt = fmt & 0xFF
         self.cmd = cmd & 0xFF
+        self.cmd_fmt, self.cmd_mode = self.fmt & 0xF, self.control & MODE_BITS
         self.errcode = 0
         self.status = (self.status | ST_BUSY) & ~(ST_DONE | ST_ERR)
         self.host_pending = True
@@ -387,9 +396,10 @@ class Card:
         if 0x100 + op not in self.store.named:
             self.replies.append((op, 0x45, 0, NO_EXCEPTION))
             return False
-        self.job = Job(op, count, flags, scalar, param, fmt)
+        self.job = Job(op, count, flags, scalar, param, fmt, self.control & MODE_BITS)
         for name, (index, stride) in zip("ABD", (a, b, d)):
             self.ptr[name] = Pointer(index, sext(stride, 8))
+        self.text_ptr = 4 * (self.ptr["A"].index & 1) if self.packed else 0
         self.count = count & 0xFFFF
         self.job_pending = True
         self.status = (self.status | ST_JOBS) & ~ST_IDLE
@@ -422,9 +432,25 @@ class Card:
             s = d = self.job.scalar if self.job else 0
         return (s if f["RSEL"] & 1 else f["A"]), (d if f["RSEL"] & 2 else f["B"])
 
+    def args(self):
+        """The argument latch, format 9 (docs/microword.md): (mantissa D, exponent D). The exponent is FMT and the
+        mode (ROUND, SINGLE), as at CMD's write or the job's start; RSEL's rule picks the command's or the job's."""
+        if self.status & ST_BUSY:
+            return (self.regsel << 16) | (self.cmd << 32), self.cmd_fmt | self.cmd_mode
+        if self.job:
+            j = self.job
+            m = j.flags | (j.param << 8) | (j.scalar << 16) | ((j.fmt & 0xFF) << 24) | (j.op << 32)
+            return m, (j.fmt & 0xF) | j.mode
+        return 0, 0
+
     def dbus(self, f, imm):
         """(mantissa D, exponent D, the crossbar's sign, the aligner's sticky bits)."""
         src = DSRC_NAMES[f["DSRC"]]
+        if src in ("VMEM", "OPBUF") and self.fmt_latch == FMT_BYTE:
+            b = self.text[self.text_ptr] if src == "OPBUF" else self.vm_latch[self.text_ptr % 8]
+            return b, 40, 0, 0
+        if src == "OPBUF" and self.fmt_latch == FMT_ARGS:
+            return (*self.args(), 0, 0)
         if src == "VMEM":
             return (*unpack(self.fmt_latch, self.vm_latch), 0)
         if src == "OPBUF":
@@ -498,11 +524,12 @@ class Card:
         # the host's side
         host = f["HOST"] & 7
         hname = HOST_NAMES[host]
+        text_steps = int(DSRC_NAMES[f["DSRC"]] in ("VMEM", "OPBUF") and self.fmt_latch == FMT_BYTE)
         if hname == "OPBUF":
             pack(self.fmt_latch, mr["y"], er["y"], sa, self.opbuf)
         elif hname == "TEXT":
             self.text[self.text_ptr] = mr["y"] & 0xFF
-            self.text_ptr = (self.text_ptr + 1) % TEXT_BYTES
+            text_steps += 1
         elif hname == "ERR":
             bits = mr["y"] & 0xFF
             if self.status & ST_BUSY:
@@ -524,7 +551,11 @@ class Card:
             base = 8 * (slot % VMEM_SLOTS)
             if vname.startswith("RD"):
                 raw = self.vmem[base:base + 8]
-                vm_latch = bytes(raw[4 * half:4 * half + 4]) + bytes(4) if self.packed else bytes(raw)
+                packed = self.packed and self.fmt_latch != FMT_BYTE     # a byte read latches the whole slot
+                vm_latch = bytes(raw[4 * half:4 * half + 4]) + bytes(4) if packed else bytes(raw)
+            elif self.fmt_latch == FMT_BYTE:
+                self.vmem[base + self.text_ptr % 8] = mr["y"] & 0xFF
+                text_steps += 1
             else:
                 buf = bytearray(8)
                 pack(self.fmt_latch, mr["y"], er["y"], sa, buf)
@@ -587,6 +618,7 @@ class Card:
             if self.job:
                 self.job.done += 1
         self.y_latch, self.e_latch = mr["y"], er["y"]
+        self.text_ptr = (self.text_ptr + text_steps) % TEXT_BYTES
 
         if self.trace:
             fl = [self.flags["Z"], self.flags["N"], self.flags["C"], self.flags["V"], self.flags["NORM"],
@@ -623,6 +655,160 @@ class Card:
         return None if self.status & ST_BUSY else self.busy_cycles
 
 
+# -- the test vectors (contracts/vectors.md), run as a host runs them ------------------------------------------------
+
+VEC_MAGIC = b"OOAPVEC\0"
+VEC_HEADER = 128
+FLD, FST, FCMP, FATAN2, FTOA, ATOF = 0x01, 0x02, 0x0C, 0x1C, 0x30, 0x31
+FIXED_OPS = (0x20, 0x21, 0x22)
+FMT_MBF40 = 0
+FRONT_END_REFUSALS = (0x03, 0x0D, 0x44)     # E_HANDLE, E_RANGE, E_BADJOB: the front end's checks, not the microcode's
+
+
+class VectorError(Exception):
+    pass
+
+
+def read_vectors(path):
+    """A vectors file's records: dicts of the fields a run needs, scalar or job (contracts/vectors.md)."""
+    data = pathlib.Path(path).read_bytes()
+    if data[:8] != VEC_MAGIC or len(data) < VEC_HEADER:
+        raise VectorError(f"{path}: not a vectors file")
+    hlen, rlen = struct.unpack_from("<HH", data, 10)
+    count = struct.unpack_from("<I", data, 20)[0]
+    recs, at = [], hlen
+    for _ in range(count):
+        if rlen == 0:
+            n = struct.unpack_from("<I", data, at + 4)[0]
+            r = data[at:at + n]
+            rec = {"job": True, "op": struct.unpack_from("<H", r, 0)[0], "mode": r[2], "args": r[8:32],
+                   "regs": [r[32 + 5 * i:37 + 5 * i] for i in range(8)],
+                   "regs_after": [r[72 + 5 * i:77 + 5 * i] for i in range(8)], "status": r[112],
+                   "done": struct.unpack_from("<H", r, 114)[0], "first": struct.unpack_from("<H", r, 116)[0],
+                   "handles": []}
+            h = 128
+            for _ in range(r[113]):
+                name, slots = struct.unpack_from("<HH", r, h)
+                rec["handles"].append((name, r[h + 8:h + 8 + 8 * slots], r[h + 8 + 8 * slots:h + 8 + 16 * slots]))
+                h += 8 + 16 * slots
+        else:
+            n = rlen
+            r = data[at:at + n]
+            rec = {"job": False, "op": struct.unpack_from("<H", r, 0)[0], "mode": r[2], "fmt": r[3], "a": r[4:12],
+                   "b": r[12:20], "result": r[20:28], "result2": r[28:36], "errcode": r[36], "exact": r[37],
+                   "result_fmt": r[38], "text": r[48:80]}
+        recs.append(rec)
+        at += n
+    if at != len(data):
+        raise VectorError(f"{path}: its lengths don't agree")
+    return recs
+
+
+def _scalar(card, cmd, **kw):
+    if card.scalar(cmd, **kw) is None:
+        raise VectorError(f"CMD ${cmd:02X}: no DONE")
+    return card.errcode
+
+
+def run_scalar_record(card, rec):
+    """A scalar record as contracts/vectors.md says a build runs it: A into R[d] by FLD, B in OPBUF by FMT, CONTROL
+    the mode, CMD, then the result stored by FST. Returns (result, second result, ERRCODE, TEXT) as the card gave
+    them, in the record's shapes."""
+    card.control = 0x02 | rec["mode"]
+    op, fmt, d = rec["op"], rec["fmt"], 0
+    none = bytes(8)
+    if op in FIXED_OPS:
+        err = _scalar(card, op, opbuf=rec["a"])
+        return bytes(card.opbuf[:4]) + bytes(4), none, err, bytes(32)
+    if op == FLD:
+        err = _scalar(card, FLD, regsel=d << 4, fmt=fmt, opbuf=rec["a"])
+    elif op == ATOF:
+        card.text[:] = rec["text"]
+        err = _scalar(card, ATOF, regsel=d << 4)
+    else:
+        _scalar(card, FLD, regsel=d << 4, fmt=fmt, opbuf=rec["a"])
+        err = _scalar(card, op, regsel=(d << 4) | d, fmt=fmt, opbuf=rec["b"])
+        if op == FCMP:
+            return bytes(card.opbuf[:1]) + bytes(7), none, err, bytes(32)
+        if op == FTOA:
+            return none, none, err, bytes(card.text)
+    err |= _scalar(card, FST, regsel=d, fmt=rec["result_fmt"], opbuf=bytes(8))
+    out, out2 = bytes(card.opbuf), none
+    if op == FATAN2:
+        err |= _scalar(card, FST, regsel=d + 1, fmt=rec["result_fmt"], opbuf=bytes(8))
+        out2 = bytes(card.opbuf)
+    return out, out2, err, bytes(card.text) if op == ATOF else bytes(32)
+
+
+def run_job_record(card, rec):
+    """A job record: its handles placed in vector memory one after another from slot 0, R0-R7 loaded by FLD from
+    MBF40 in the record's mode, the JOB run to its REPLY, then R0-R7 stored by FST to MBF40. Returns (the REPLY's
+    status, done, first, R0-R7's bytes, the handles' bytes)."""
+    card.control = 0x02 | rec["mode"]
+    (op, flags, count, ha, aoff, hb, boff, hd, doff, stra, strb, strd, scalar, param, fmt,
+     _) = struct.unpack("<BBHHHHHHHbbbBBBH", rec["args"])
+    base, slot = {}, 0
+    for name, before, _after in rec["handles"]:
+        base[name] = slot
+        card.vmem[8 * slot:8 * slot + len(before)] = before
+        slot += len(before) // 8
+    for i, r in enumerate(rec["regs"]):
+        _scalar(card, FLD, regsel=i << 4, fmt=FMT_MBF40, opbuf=bytes(r) + bytes(3))
+    packed = bool(flags & 0x10)
+
+    def index(handle, off):
+        s = base.get(handle, 0) + (off & 0x7FFF)
+        return 2 * s + (off >> 15) if packed else s
+
+    card.replies.clear()
+    if card.submit_job(op, count, (index(ha, aoff), stra & 0xFF), (index(hb, boff), strb & 0xFF),
+                       (index(hd, doff), strd & 0xFF), flags, scalar, param, fmt):
+        card.run(lambda c: c.job is None, 1 << 24)
+    if card.job is not None or len(card.replies) != 1:
+        raise VectorError(f"job ${op:02X}: no REPLY")
+    _, status, done, first = card.replies[0]
+    regs = []
+    for i in range(8):
+        _scalar(card, FST, regsel=i, fmt=FMT_MBF40, opbuf=bytes(8))
+        regs.append(bytes(card.opbuf[:5]))
+    mem = [bytes(card.vmem[8 * base[n]:8 * base[n] + len(b)]) for n, b, _ in rec["handles"]]
+    return status, done, first, regs, mem
+
+
+def run_vectors(image, path):
+    """Run a vectors file's records on a card booted from image, each on a fresh card. Returns (records run, the
+    failures as (record number, what differed), records skipped): a record within n ulps (exactness n) and a job
+    refused by the front end's own checks are skipped, as neither is the microcode's to answer bit for bit."""
+    recs, failures, skipped = read_vectors(path), [], 0
+    for k, rec in enumerate(recs):
+        if (rec["job"] and rec["status"] in FRONT_END_REFUSALS) or (not rec["job"] and rec["exact"]):
+            skipped += 1
+            continue
+        card = Card(image)
+        try:
+            if rec["job"]:
+                got = run_job_record(card, rec)
+                want = (rec["status"], rec["done"], rec["first"], [bytes(r) for r in rec["regs_after"]],
+                        [bytes(a) for _, _, a in rec["handles"]])
+            else:
+                got = run_scalar_record(card, rec)
+                want = (rec["result"], rec["result2"], rec["errcode"], bytes(rec["text"]))
+                if rec["op"] not in (FTOA, ATOF):
+                    got, want = got[:3], want[:3]
+        except VectorError as e:
+            failures.append((k, str(e)))
+            continue
+        if got != want:
+            failures.append((k, f"got {_show(got)}, want {_show(want)}"))
+    return len(recs) - skipped, failures, skipped
+
+
+def _show(t):
+    return "(" + ", ".join(v.hex() if isinstance(v, (bytes, bytearray)) else
+                           ("[" + " ".join(x.hex() for x in v) + "]" if isinstance(v, list) else f"{v:#x}")
+                           for v in t) + ")"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("image", type=pathlib.Path)
@@ -634,7 +820,29 @@ def main(argv=None):
     ap.add_argument("--count", default="1")
     ap.add_argument("--trace", type=pathlib.Path)
     ap.add_argument("--cycles", type=int, default=100000, help="give up after this many microcycles")
+    ap.add_argument("--vectors", type=pathlib.Path, nargs="+", metavar="VEC",
+                    help="run these vectors files' records instead, each against its expected result")
     args = ap.parse_args(argv)
+    if args.vectors:
+        try:
+            image = args.image.read_bytes()
+            Card(image)
+        except (OSError, mcfile.LoadError) as e:
+            print(f"usim.py: {args.image}: {e}", file=sys.stderr)
+            return 1
+        total = bad = 0
+        for path in args.vectors:
+            try:
+                n, failures, skipped = run_vectors(image, path)
+            except (OSError, VectorError) as e:
+                print(f"usim.py: {path}: {e}", file=sys.stderr)
+                return 1
+            total, bad = total + n, bad + len(failures)
+            print(f"{path}: {n - len(failures)} of {n} records bit for bit" + (f", {skipped} skipped" if skipped else ""))
+            for k, what in failures[:5]:
+                print(f"  record {k}: {what}")
+        print(f"usim.py: {total - bad} of {total} records passed")
+        return 1 if bad else 0
 
     def num(s):
         return int(s[1:], 16) if s.startswith("$") else int(s, 0)

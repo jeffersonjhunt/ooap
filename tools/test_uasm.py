@@ -195,13 +195,15 @@ class Refused(Case):
             mi=RAMF,OR,ZA b=R12
         """, line=3, has="never writes R12")
         self.refused("""
-            .context job
+            .context common
             sgn=SET b=9
         """, line=3, has="never writes R9")
         self.asm("""
             .context scalar
             mi=RAMF,OR,ZA b=R11
             mi=NOP,OR,ZA a=R12 b=R12
+            .context job
+            mi=RAMF,OR,ZA b=R9
         """)
 
     def test_banks_and_the_mapping(self):

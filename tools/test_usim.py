@@ -1,6 +1,7 @@
 """usim.py's tests: the slices and the sequencer on hand-worked cases written from docs/spec.md's section 8 and
-docs/microword.md; the crossbar against ref.exact; small programs through the datapath; and the kernel's skeleton
-run end to end, its trace the one docs/trace.md shows.
+docs/microword.md; the crossbar against ref.exact; small programs through the datapath; the kernel run end to end,
+its trace the one docs/trace.md shows, and a scalar command served between a job's elements; and bank 0's microcode
+over the vectors that cover it, bit for bit (AP8: the FLD files and the job SYNC).
 
     python3 -m unittest discover -s tools
 
@@ -27,6 +28,9 @@ from ref import exact  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 KERNEL = ROOT / "ucode" / "kernel.uc"
+UCODE = ROOT / "ucode"
+# the vectors bank 0's routines cover so far (AP8 group 1): FLD's round trips run the primitives
+COVERED = sorted((ROOT / "vectors").glob("*/fld-*.vec")) + [ROOT / "vectors" / "job" / "sync-mbf.vec"]
 try:
     import mpmath  # noqa: F401
     HAVE_MPMATH = True
@@ -283,6 +287,21 @@ class Programs(unittest.TestCase):
         self.assertEqual((c.mant.ram[2], c.sticky), (0x0000001234, 1))
         self.assertEqual(c.mant.ram[3], 27)           # 0x1234 has 27 leading zeros in 40 bits
 
+    def test_a_byte_at_the_text_pointer(self):
+        to = uw.slice_i("RAMF", "OR", "DZ")
+        words = [uw.encode({"DSRC": uw.DSRC["IMM"], "NEXT": usim.FMT_BYTE, "MI": uw.slice_i("NOP", "OR", "DZ"),
+                            "VMEM": uw.VMEM["LDFMT"]}),
+                 uw.encode({"DSRC": uw.DSRC["OPBUF"], "B": 1, "MI": to}),
+                 uw.encode({"DSRC": uw.DSRC["OPBUF"], "B": 2, "MI": to}),
+                 uw.encode({"A": 1, "MI": uw.slice_i("NOP", "OR", "ZA"), "VMEM": uw.VMEM["WRA"]})]
+        c = self.card(words)
+        c.text[:3] = b"AB7"
+        for _ in words:
+            c.step()
+        self.assertEqual((c.mant.ram[1], c.mant.ram[2]), (0x41, 0x42))
+        self.assertEqual(bytes(c.vmem[:8]), bytes([0, 0, 0x41, 0, 0, 0, 0, 0]))   # the slot's byte 2 alone
+        self.assertEqual(c.text_ptr, 3)
+
     def test_a_packed_job_with_strides(self):
         c = self.card()
         xs = [Fraction(i * 3 - 7, 4) for i in range(8)]
@@ -296,6 +315,66 @@ class Programs(unittest.TestCase):
         got = [exact.decode(exact.MBF32, c.vmem[8 * 200 + 4 * k:8 * 200 + 4 * k + 4]) for k in (1, 2, 3)]
         self.assertEqual(got, [xs[1], xs[3], xs[5]])
         self.assertEqual(bytes(c.vmem[8 * 200:8 * 200 + 4]), bytes(4))
+
+
+SERVED = """
+    .bank 0
+    .include "{ucode}/kernel.uc"
+    .include "{ucode}/prim.uc"
+    .include "{ucode}/sfloat.uc"
+    .context job
+; a copy, D = A, that reads its arguments and lets a scalar command in between its elements
+copy:   seq=CJS next=jargs
+cloop:  vmem=RDA+
+        dsrc=VMEM b=R13 mi=RAMF,OR,DZ ei=RAMF,OR,DZ sgn=XBAR
+        a=R13 mi=NOP,OR,ZA ei=NOP,OR,ZA vmem=WRD+ host=ENDEL
+        a=RJ b=R14 mi=RAMF,OR,ZA ei=RAMF,OR,ZA
+        seq=CJS next=jnext
+        seq=CJP cond=CZERO next=jend
+        seq=CJP next=cloop
+    .mapjob $01 copy
+"""
+
+
+class Kernel(unittest.TestCase):
+    def test_a_command_served_between_a_jobs_elements(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = pathlib.Path(tmp) / "served.uc"
+            src.write_text(textwrap.dedent(SERVED.format(ucode=UCODE)))
+            mc = uasm.assemble(src, crom=False).mc
+        c = usim.Card(mc)
+        c.control = 0x02 | 0x90         # nearest-even, SINGLE: the job's mode
+        xs = [Fraction(i * 5 - 9, 8) for i in range(6)]
+        for i, v in enumerate(xs):
+            c.vmem[8 * (10 + i):8 * (10 + i) + 8] = exact.encode(exact.MBF32, v)
+        self.assertTrue(c.submit_job(0x01, 6, a=(10, 1), d=(20, 1), scalar=5, param=0x33, fmt=exact.MBF32))
+        c.run(lambda k: k.job.done == 2, 1000)
+        c.control = 0x02                # MBF mode, and MBF40, for the command alone
+        r3_bytes = exact.encode(exact.MBF40, Fraction(-0x87654321, 2 ** 20))    # 32 bits: SINGLE would round it
+        c.command(0x01, regsel=0x30, fmt=exact.MBF40, opbuf=r3_bytes)
+        c.run(lambda k: not k.status & usim.ST_BUSY, 1000)
+        self.assertIsNotNone(c.job, "served between the elements, not after the job")
+        c.run(lambda k: k.job is None, 5000)
+        self.assertEqual(c.replies, [(0x01, 0, 6, usim.NO_EXCEPTION)])
+        got = [exact.decode(exact.MBF32, c.vmem[8 * (20 + i):8 * (20 + i) + 4]) for i in range(6)]
+        self.assertEqual(got, xs)       # the job's format put back after the command's
+        self.assertEqual(c.errcode, 0)
+        r3 = (c.mant.ram[3], usim.sext(c.exp.ram[3], 12), c.signs[3])
+        self.assertEqual(r3, usim.unpack(exact.MBF40, r3_bytes))     # the command's own mode, not the job's
+        # the job's arguments, as format 9 gave them: FLAGS, PARAM, SCALAR, FMT, OP; FMT and the mode
+        self.assertEqual((c.mant.ram[14], c.exp.ram[14]), (0x0106053300, exact.MBF32 | 0x90))
+
+
+@unittest.skipUnless(HAVE_MPMATH, "no mpmath")
+class Vectors(unittest.TestCase):
+    def test_bank_0_over_the_vectors_it_covers(self):
+        import make_fw
+        image = make_fw.build(1)[0]
+        for path in COVERED:
+            with self.subTest(path.relative_to(ROOT).as_posix()):
+                n, failures, skipped = usim.run_vectors(image, path)
+                self.assertEqual((failures[:3], skipped), ([], 0))
+                self.assertTrue(n)
 
 
 @unittest.skipUnless(HAVE_MPMATH, "no mpmath")

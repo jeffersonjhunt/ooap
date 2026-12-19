@@ -40,7 +40,9 @@ consumer pins and vendors by (`tools/check_pin.py`, `tools/make_vendor.py`); AP5
 and the constant ROM (`ref/card.py`, `tools/crom.py`); AP6 added the microword, the microassembler and simulator
 (`tools/microword.py`, `tools/uasm.py`, `tools/usim.py`), the kernel's skeleton (`ucode/`) and the first firmware image
 (`tools/make_fw.py`); AP7 adds the job operations' reference (`ref/jobs.py`) and the job vectors (`vectors/job/`),
-with host and vectors 0.2; the release is `ooap-0.5` ([CHANGELOG.md](CHANGELOG.md)).
+with host and vectors 0.2; the release is `ooap-0.5` ([CHANGELOG.md](CHANGELOG.md)). AP8 writes bank 0's
+microcode a group at a time: its first, the kernel and the primitives with FLD and FST, runs under `usim.py --vectors`
+over the FLD vectors bit for bit (unreleased).
 
 **Setting up and checking** (mpmath, the tools' one dependency, goes in an uncommitted virtualenv):
 

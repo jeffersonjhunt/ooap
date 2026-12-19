@@ -13,7 +13,8 @@ The source, a line at a time (`;` starts a comment):
     .revision 3                 the microcode's revision, the .MC's byte 8 (VER's low nibble reads its low nibble)
     .org $100                   the next word's address in the bank, $000-$FFF
     .context scalar             what the words after it may write (the register file's split, spec section 8):
-                                scalar (not R12-R15), job (not R8-R11), common (neither), any (the default)
+                                scalar (not R12-R15), job (any: it keeps nothing in R8-R11 across an element's
+                                end, which no assembler can see), common (neither), any (the default)
     .equ NAME expr              a constant
     .include "file"             another source file, by its path from this one
     .map $43 label              the mapping RAM's entry for scalar CMD $43; `.map $80-$FF label` names a range
@@ -471,8 +472,8 @@ class Assembler:
                              "word (the pipeline register's delay)")
 
         # the register file's split
-        forbidden = {"scalar": uw.JOB_SCRATCH, "job": uw.SCALAR_SCRATCH,
-                     "common": range(8, 16)}.get(context, range(0))
+        # a job's routine may use R8-R11 within an element, as the shared primitives do (the owner, 2026-12-19)
+        forbidden = {"scalar": uw.JOB_SCRATCH, "common": range(8, 16)}.get(context, range(0))
         if not rsel & 2 and f["B"] in forbidden:
             writes = [g for g in ("MI", "EI") if uw.slice_parts(f[g])[0] in uw.DEST_WRITES_RAM]
             if sgn in uw.SGN_WRITES:
