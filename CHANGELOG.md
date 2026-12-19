@@ -3,6 +3,23 @@
 ooap's releases, newest first. Each release's full notes (its contracts' versions and how a consumer takes it) are
 on its tag's Gitea release.
 
+## 0.5 (2026-12-18, tag `ooap-0.5`)
+
+0.4 with AP7: the job operations' reference and their vectors. Contracts: host 0.2 (JOB's FMT), firmware 0.1,
+vectors 0.2 (the job records), gwbasic 0.1.
+
+- `ref/jobs.py`: every job operation, `$01-$7F`, in element order on the scalar reference: the checks first
+  (`E_BADJOB`, `E_NOUCODE`, `E_HANDLE`, `E_RANGE`; a refused job writes nothing), then each element read, worked
+  and written before the next; strides, PACKED's halves, ACC, COMPLEX and the REPLY. The rules are docs/ref.md's
+  "Jobs".
+- Host contract (a) 0.2: JOB's byte +21, reserved in 0.1, is FMT, the elements' format; a 0.1 host's 0 is MBF40.
+- Vectors contract (c) 0.2: job files in `vectors/job/` (121 files), a record holding the JOB, R0-R7 before and
+  after, the REPLY and each handle's bytes before and after. The 0.1 scalar files are unchanged.
+- docs/microword.md answers AP6's three questions: a job-argument latch read through format code 9, the format
+  latch restored by the job's loop after a served command, and a byte path (format code 10) for text; open to
+  revision before AP8 freezes the microword.
+- spec.md says `E_BADJOB`, as host.md does, for a half offset without PACKED.
+
 ## 0.4 (2026-12-18, tag `ooap-0.4`)
 
 0.3 with AP6: the microword, the microassembler, the simulator and the kernel's skeleton, and the first firmware
