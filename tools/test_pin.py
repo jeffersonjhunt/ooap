@@ -135,6 +135,42 @@ class MakeVendor(Fixture):
         with self.assertRaisesRegex(make_vendor.VendorError, "no tag ooap-9.9"):
             make_vendor.make(repo, "ooap-9.9", None, self.root / "out-untagged")
 
+    def test_a_vendored_readme_keeps_no_link_that_does_not_resolve(self):
+        """The copy has no contracts/, so a README's ../contracts/ link would lead nowhere in it (ooap issue 11).
+        The repository's own READMEs, and one with every kind of link, vendored; then every relative link in the
+        copy's Markdown resolves in the copy."""
+        repo = self.root / "with-links"
+        (repo / "gwbasic").mkdir(parents=True)
+        (repo / "vectors").mkdir(parents=True)
+        shutil.copy(ROOT / "gwbasic" / "README.md", repo / "gwbasic" / "README.md")
+        (repo / "vectors" / "notes.md").write_text(
+            "[a contract](../contracts/host.toml#section), ![a picture](../gone.png), [ours](README.md),\n"
+            "[here](#top), [the web](https://example.invalid/x) and [a reference][v].\n\n[v]: ../contracts/VERSIONS\n")
+        make_repo(repo)
+        shutil.copy(ROOT / "vectors" / "README.md", repo / "vectors" / "README.md")
+        for c in ("vectors.md", "gwbasic.md"):
+            shutil.copy(ROOT / "contracts" / c, repo / "contracts" / c)
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", "the READMEs")
+        git(repo, "tag", "-f", "-a", "-m", "ooap-0.1", "ooap-0.1")
+        commit = git(repo, "rev-parse", "HEAD")
+        out = self.root / "links"
+        make_vendor.make(repo, "ooap-0.1", ["vectors", "gwbasic"], out)
+        mds = sorted(out.rglob("*.md"))
+        self.assertEqual([m.relative_to(out).as_posix() for m in mds],
+                         ["gwbasic/README.md", "vectors/README.md", "vectors/notes.md"])
+        for md in mds:
+            for m in make_vendor.LINK.finditer(md.read_text()):
+                target = m.group("target") or m.group("ref")
+                if make_vendor.is_relative(target):
+                    self.assertTrue((md.parent / target.partition("#")[0]).exists(), f"{md}: {target}")
+        url = f"{make_vendor.PUBLIC}/{commit}/contracts"
+        self.assertEqual((out / "vectors" / "notes.md").read_text(),
+                         f"[a contract]({url}/host.toml#section), a picture, [ours](README.md),\n"
+                         "[here](#top), [the web](https://example.invalid/x) and [a reference][v].\n\n"
+                         f"[v]: {url}/VERSIONS\n")
+        self.passes(pin_text(commit), tree=repo, vendored=out)
+
     def test_refuses_a_folder_already_full(self):
         with self.assertRaisesRegex(make_vendor.VendorError, "isn't empty"):
             make_vendor.make(self.repo, "ooap-0.1", None, self.vendor)

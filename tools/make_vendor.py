@@ -11,6 +11,9 @@ new or empty. It gets, of what the release has:
 - gwbasic: gwbasic/, contract (d)'s data (from AP4);
 - microword: microword.h, the microword's fields and codes, made by the tree's microword.py (from AP6);
 
+and in the copied folders' Markdown, a relative link to something the copy doesn't hold (a README's ../contracts/)
+points at the file in the public repository at the release's commit, or becomes plain text if the tree has none;
+
 and MANIFEST: the commit, the release, each contract's version from contracts/VERSIONS, and every file's sha256.
 check_pin.py holds the folder to it (docs/plan.md, section 4). The standard library only.
 """
@@ -18,6 +21,7 @@ check_pin.py holds the folder to it (docs/plan.md, section 4). The standard libr
 import argparse
 import hashlib
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +32,10 @@ import gen_host  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PARTS = ("headers", "vectors", "gwbasic", "microword")
+PUBLIC = "https://github.com/jeffersonjhunt/ooap/blob"   # the public repository, where a vendored link points
+# A Markdown link: inline, [text](target), or a reference's definition, [label]: target.
+LINK = re.compile(r"(?P<text>!?\[[^\]]*\])\((?P<target>[^)\s]+)\)|^(?P<label>\s*\[[^\]]+\]:[ \t]*)(?P<ref>\S+)",
+                  re.MULTILINE)
 
 
 class VendorError(Exception):
@@ -53,6 +61,38 @@ def release_commit(tree, release):
     if git(tree, "status", "--porcelain", "--untracked-files=no"):
         raise VendorError(f"{tree} has changes to tracked files")
     return commit
+
+
+def is_relative(target):
+    """A link into the repository's own files, not a web address, a mail address or an anchor on the same page."""
+    return not (target.startswith("#") or target.startswith("/") or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", target))
+
+
+def fix_links(tree, outdir, commit):
+    """The copy's Markdown keeps only links that resolve in it: a relative link to a file the copy doesn't hold
+    points at that file in the public repository at the commit, or, if the tree has no such file, becomes plain
+    text. The copy sits where the tree's folders do, so a link resolves against the same place in each."""
+    tree, outdir = tree.resolve(), outdir.resolve()
+    for md in sorted(outdir.rglob("*.md")):
+        where = md.parent.relative_to(outdir)
+
+        def fix(m, where=where):
+            target = m.group("target") or m.group("ref")
+            if not is_relative(target):
+                return m.group(0)
+            path, _, anchor = target.partition("#")
+            if (outdir / where / path).resolve().exists():
+                return m.group(0)
+            in_tree = (tree / where / path).resolve()
+            if in_tree.exists() and in_tree.is_relative_to(tree):
+                url = f"{PUBLIC}/{commit}/{in_tree.relative_to(tree).as_posix()}" + (f"#{anchor}" if anchor else "")
+                return f"{m.group('text')}({url})" if m.group("text") else f"{m.group('label')}{url}"
+            return m.group("text").lstrip("!")[1:-1] if m.group("text") else ""
+
+        text = md.read_text()
+        fixed = LINK.sub(fix, text)
+        if fixed != text:
+            md.write_text(fixed)
 
 
 def make(tree, release, parts, outdir):
@@ -89,6 +129,7 @@ def make(tree, release, parts, outdir):
     for p in ("vectors", "gwbasic"):
         if p in parts:
             shutil.copytree(tree / p, outdir / p)
+    fix_links(tree, outdir, commit)
     files = sorted(f.relative_to(outdir).as_posix() for f in outdir.rglob("*") if f.is_file())
     lines = ["# an ooap release, vendored: made by ooap's tools/make_vendor.py; check it with its tools/check_pin.py",
              f"commit    {commit}", f"release   {release}"]
