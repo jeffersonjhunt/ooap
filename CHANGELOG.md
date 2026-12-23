@@ -22,6 +22,12 @@ unchanged: host 0.2, firmware 0.1, vectors 0.2, gwbasic 0.1.
   write and a job's start; `--vectors`, which runs contract (c)'s scalar and job records as a host would and
   reports any that differ. Every `fld-*` file in `edge` and `basic` and `job/sync-mbf.vec` pass bit for bit.
 - `tools/uasm.py`: `.context job` no longer refuses writes to R8-R11.
+- `tools/make_vendor.py` (ooap issue 11): in a vendored folder's Markdown, a relative link to something the copy
+  doesn't hold, such as a README's `../contracts/` link, now points at the file in the public repository at the
+  release's commit, or becomes plain text if there is no such file. Consumers take it at their next vendored
+  release.
+- `ref/LICENSE-GW-BASIC` (ooap issue 2): Microsoft's MIT licence for GW-BASIC, beside the code derived from it;
+  `THIRD-PARTY.md` links it.
 
 ## 0.5 (2026-12-18, tag `ooap-0.5`)
 
