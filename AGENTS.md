@@ -1,6 +1,6 @@
 # Working here
 
-The owner's rules for every One Off repository are in oo-2's AGENTS.md. This is how testing goes here.
+The owner's rules across the OOCS repositories are in the oocs repository's `AGENTS.md`. This is how testing goes here.
 
 ## How work is run
 
@@ -16,6 +16,7 @@ The owner's rules for every One Off repository are in oo-2's AGENTS.md. This is 
   setup.roles: coordinated
   setup.hub: oocs
   setup.model: none
+  setup.accepted: 2026-12-25
   <!-- sdlc:end -->
 
   `setup.hub: oocs`: what OOCS is, how its work reaches the owner and what it uses of the machine are in the
