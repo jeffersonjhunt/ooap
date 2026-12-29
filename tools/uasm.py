@@ -452,6 +452,9 @@ class Assembler:
                 c = self.field_name(ln, table, seen[k], fld)
                 if c is not None:
                     f[fld] = c
+        if self.bank == 1 and (f["HOST"] & 7) == uw.HOST["JOBEND"]:
+            self.err(ln, "an overlay never uses HOST JOBEND: it queues the REPLY but leaves the sequencer in bank 1, "
+                         "which can't reach idle; end the operation with seq=CJP next=jend")
         if "carry" in seen:
             c = self.field_name(ln, uw.CARRY, seen["carry"], "CARRY")
             if c is not None:

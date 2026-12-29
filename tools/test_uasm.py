@@ -155,13 +155,13 @@ class Program(Case):
             .bank 1
             .context job
             ray:    seq=CJS next=prim
-                    seq=CJP next=ray host=JOBEND
+                    seq=CJP next=jend
             .mapjob $80 ray
-        """, calls={"prim": uasm.CallEntry("prim", 0x23, 0, [])})
+        """, calls={"prim": uasm.CallEntry("prim", 0x23, 0, []), "jend": uasm.CallEntry("jend", 3, 3, [], False)})
         self.assertEqual(r.mc.bank, 1)
         f = [uw.decode(w) for w in r.mc.words]
         self.assertEqual((f[0]["BANK"], f[0]["NEXT"]), (0, 0x0A3))
-        self.assertEqual((f[1]["BANK"], f[1]["NEXT"]), (1, 0))
+        self.assertEqual((f[1]["BANK"], f[1]["NEXT"]), (0, 0x083))                  # jend, entry 3
         self.assertEqual(r.mc.mapping, [(0x180, 0x1000)])
         self.assertEqual(mcfile.parse_mc(mcfile.pack_mc(r.mc), bank=1).words, r.mc.words)
 
@@ -289,8 +289,8 @@ class Overlays(Case):
         self.assertEqual(mcfile.parse_mc(mcfile.pack_mc(r.mc), calls=11).calls, 11)
         with self.assertRaises(mcfile.LoadError):
             mcfile.parse_mc(mcfile.pack_mc(r.mc), calls=10)            # a firmware whose table ends at toint's
-        r = self.overlay("op: seq=CJP next=op host=JOBEND\n.mapjob $80 op\n")    # ends by HOST, not jend
-        self.assertEqual(r.mc.calls, 0)
+        r = self.overlay("op: seq=CJP next=jend\n.mapjob $80 op\n")
+        self.assertEqual(r.mc.calls, 4)                    # jend is entry 3
 
     def test_uasm_header_names_the_ops_and_the_crc(self):
         p = self.src.write("ex.uc", """
@@ -417,6 +417,8 @@ class Overlays(Case):
         self.refused_overlay("op: seq=JMAP\n.mapjob $80 op\n", line=3, has="never uses JMAP")
         self.refused_overlay("op: seq=CJV cond=HOST\n seq=CJP next=jend\n.mapjob $80 op\n", line=3,
                              has="never uses CJV")
+        self.refused_overlay("op: seq=CJP next=op host=JOBEND\n.mapjob $80 op\n", line=3,
+                             has="never uses HOST JOBEND")
 
     def test_uasm_sets_needs_bit_0_for_ldptr(self):
         r = self.overlay("""
