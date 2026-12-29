@@ -589,6 +589,12 @@ The discrete card comes to roughly 165–175 ICs on three boards. All counts are
 Every change to the microword after AP8's kernel runs is recorded here, with why: the FPGA and discrete builds
 depend on it.
 
+- **2026-12-29, ooap issue 29 follow-up (ooap issue 37), decided by the owner:** no field changes. When a CMD write
+  takes effect: the command's RSEL and format 9 selection, its format latch and its text pointer's reset take effect
+  when CJV serves it, not at the write; BUSY stays the host's bit, set at the write. The job's format latch is loaded
+  at its JMAP. **Why:** read as the pages had it, a CMD written while a job is mid-element turned the job's next
+  words to the command's register, format, arguments and text pointer: a wrong result. docs/microword.md.
+
 - **2026-12-29, ooap issue 29 (D6), decided by the owner:** VMEM's reserved code 15 is LDPTR: the unit NEXT's low
   2 bits name (1 A, 2 B, 3 D) ← its job start + Y, Y the mantissa's 40-bit two's complement, checked at full width
   against its handle, with no multiply by the stride. Every address unit keeps its handle's bounds and an outside
