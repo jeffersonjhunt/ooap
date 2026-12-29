@@ -308,7 +308,7 @@ class Programs(unittest.TestCase):
         .mapjob $01 jx
     """
 
-    def test_usim_a_command_written_mid_element_takes_effect_when_jnext_serves_it(self):
+    def test_usim_a_command_written_mid_element_takes_effect_when_it_is_served(self):
         # a host writes CMD while a job is mid-element: until the command is served, the job keeps its own RSEL,
         # format latch, arguments and text pointer; BUSY is set from the write
         src = pathlib.Path(self.tmp.name) / "mid.uc"
@@ -332,6 +332,60 @@ class Programs(unittest.TestCase):
         self.assertTrue(c.status & usim.ST_BUSY)                            # the command still waits
         c.run(lambda k: not k.status & usim.ST_BUSY, 100)
         self.assertEqual((c.mant.ram[6], c.exp.ram[6]), (0x8000000000, 1))  # then it runs with its REGSEL
+
+    def assemble_with_kernel(self, body):
+        src = pathlib.Path(self.tmp.name) / "k.uc"
+        src.write_text(textwrap.dedent("""
+            .bank 0
+            .include "{kernel}"
+            .context scalar
+        mov:    a=s b=d mi=RAMF,OR,ZA ei=RAMF,OR,ZA sgn=COPY seq=CRTN host=DONE
+            .map $43 mov
+            .context any
+        """).format(kernel=KERNEL) + textwrap.dedent(body))
+        return uasm.assemble(src, crom=False)
+
+    def test_usim_a_vmem_write_in_format_8_writes_bytes_4_to_7_alone(self):
+        # format 8, INT32HI, is bytes 4-7 of a slot (a packed half's 4 bytes); 9 and 11-15 write nothing
+        for fmt in (8, 9, 11, 12, 13, 14, 15):
+            for packed in (False, True):
+                with self.subTest(fmt=fmt, packed=packed):
+                    r = self.assemble_with_kernel(f"""
+                        jw:     dsrc=IMM imm={fmt} mi=NOP,OR,DZ vmem=LDFMT
+                                a=R13 mi=NOP,OR,ZA ei=NOP,OR,ZA vmem=WRD host=ENDEL
+                                seq=CJP next=idle host=JOBEND
+                            .mapjob $01 jw
+                    """)
+                    c = usim.Card(r.mc)
+                    c.mant.ram[13], c.exp.ram[13], c.signs[13] = 0x12345678, 40, 0
+                    c.vmem[8:16] = bytes(range(0xE0, 0xE8))
+                    d = (3, 1) if packed else (1, 1)                  # slot 1, or its high half
+                    self.assertTrue(c.submit_job(0x01, 1, d=d, flags=0x10 if packed else 0))
+                    c.run(lambda k: k.job is None, 100)
+                    want = bytes(range(0xE0, 0xE8))
+                    if fmt == 8:
+                        want = want[:4] + (0x12345678).to_bytes(4, "little")
+                    self.assertEqual(bytes(c.vmem[8:16]), want)
+
+    def test_usim_a_jobs_exception_before_a_written_command_is_served_stays_the_jobs(self):
+        # a job raises OPERR after the host has written CMD but before the card serves it: the exception is the
+        # job's, in its REPLY, and the command's ERRCODE stays 0
+        r = self.assemble_with_kernel("""
+            jx:     dsrc=ZERO mi=NOP,OR,DZ
+            mid:    dsrc=IMM imm=8 mi=NOP,OR,DZ host=ERR
+                    host=ENDEL
+                    seq=CJP next=idle host=JOBEND
+                .mapjob $01 jx
+        """)
+        c = usim.Card(r.mc)
+        self.assertTrue(c.submit_job(0x01, 1))
+        c.run(lambda k: k.upc == r.symbols["mid"], 100)
+        c.command(0x43, regsel=0x10)                                       # FMOV R1 <- R0
+        c.run(lambda k: k.job is None, 100)
+        self.assertEqual(c.replies, [(0x01, 0x43, 1, 0)])                  # OPERR at element 0
+        self.assertEqual((c.errcode, c.status & usim.ST_ERR), (0, 0))
+        c.run(lambda k: not k.status & usim.ST_BUSY, 100)
+        self.assertEqual((c.errcode, c.status & usim.ST_ERR), (0, 0))
 
     def test_cond_reads_the_last_cycles_flags(self):
         nop_or_d = uw.slice_i("NOP", "OR", "DZ")

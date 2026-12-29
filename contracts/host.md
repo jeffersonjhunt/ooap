@@ -48,7 +48,7 @@ effect.
 | `$01` | VER | read | the hardware's revision (high nibble); the resident microcode's revision (low nibble), 0 for none |
 | `$02` | STATUS | read | the bits below |
 | `$03` | CONTROL | read/write | the bits below; `$02` after any reset |
-| `$04` | CMD | write | a scalar command: writing it starts the command and sets BUSY in the same cycle; a running job's element isn't disturbed: the command's REGSEL, FMT and text take effect when it is served, between elements |
+| `$04` | CMD | write | a scalar command: writing it starts the command and sets BUSY in the same cycle, and takes FMT and CONTROL's mode as they are then; REGSEL and TEXT are read when the card serves it, between a running job's elements, so the job's element isn't disturbed |
 | `$05` | REGSEL | write | the destination register *d* (high nibble) and the source *s* (low nibble), 0-7 |
 | `$06` | FMT | write | the format of OPBUF's loads and stores |
 | `$07` | ERRCODE | read | the bits below; cleared by the next CMD write and by any reset |
@@ -64,6 +64,11 @@ effect.
 | `$7F` | ID | read | `$51` |
 
 A two-byte or four-byte register is little-endian.
+
+**From CMD's write until BUSY clears, a host leaves OPBUF, REGSEL, FMT and TEXT alone** (0.3, ooap issue 39). The
+card takes FMT and the mode at the write, but reads REGSEL when it serves the command (which a running job can
+delay to its element's end) and OPBUF and TEXT while the command's routine runs, so a host that changes one of them
+after the write changes the command.
 
 **OVINFO** (`$20-$2F`) names the overlay in bank 1. **It has meaning only when DP_FEATURES' `OOAP_F_OVERLAYS` is set:**
 a card without overlays (an older firmware among them) may read anything there, `$FF` on a bus with nothing driving it,
@@ -458,6 +463,10 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
 
 ## Change log
 
+- **0.3, wording (ooap issues 37 and 39), no change:** CMD's row says when FMT and the mode are taken (at the write)
+  and when REGSEL and TEXT are read (when the command is served).
+- **0.3, an addition before publication (ooap issue 39), decided by the owner:** from CMD's write until BUSY
+  clears, a host leaves OPBUF, REGSEL, FMT and TEXT alone.
 - **0.3 (2026-12-29, ooap issue 29), decided by the owner:** UCLOAD's +1 bit 0, `OOAP_U_EMPTY`; its reserved bits
   and +2-3 checked (`E_PARAM`, which changes nothing), and its length 69-38,400; bank 1 emptied when the transfer
   opens, the words in as they arrive, the entries written only after every check; the checks' order and the reason
