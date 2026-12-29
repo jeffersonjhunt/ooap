@@ -176,9 +176,10 @@ Codes 11-15 are reserved. COND has no sign of its own; TSTA and TSTX bring a sig
 
 **The address units** A, B and D each hold an element's index (the slot; with PACKED, slot × 2 + half) and a stride,
 signed, in elements; a step adds the stride. The front end sets them from JOB's handles, offsets and strides when the
-job starts. With PACKED a read takes the half's 4 bytes into the latch's bytes 0-3, or, with the format latch at 8,
-into bytes 4-7, the rest 0; a write writes only the half's bytes (for format 8, the value's bytes 4-7 into the half).
-So a packed element written and read back in the same format gives the same value (ooap issue 40).
+job starts. With PACKED a read takes the half's 4 bytes into the latch's bytes 0-3, or, with the format latch at 8
+in the read's word, into bytes 4-7, the rest 0; a write writes only the half's bytes (for format 8, the value's
+bytes 4-7 into the half). So a packed element written and read back in the same format gives the same value (ooap
+issues 40 and 44).
 COND's packed half (`D`) is pointer A's half bit (**decided**).
 
 **LDPTR and the bounded units** (ooap issue 29, D6; decided by the owner on 2026-12-29, a change after the freeze:
@@ -222,7 +223,7 @@ any number of words after the operation that set them. Bits 2-0:
 | 1 | OPBUF | OPBUF ← the Y bus, through the crossbar |
 | 2 | TEXT | TEXT's next byte ← Y's low byte; the pointer goes back to 0 at each CMD |
 | 3 | DONE | the scalar command ends: BUSY clears, DONE and IRQ set |
-| 4 | ERR | while a command is served, Y's low byte ORed into ERRCODE, ERR and IRQ set (host.md's STATUS; ooap issue 42); otherwise, in a job, the first exception's class (OVF, UNF, DZ, OPERR, in that order of bits) and its element kept for the REPLY |
+| 4 | ERR | while a command is served, Y's low byte ORed into ERRCODE, ERR and IRQ set when that byte isn't 0 (host.md's STATUS; ooap issues 42 and 44); otherwise, in a job, the first exception's class (OVF, UNF, DZ, OPERR, in that order of bits) and its element kept for the REPLY |
 | 5 | CLRSTK | sticky ← 0 (an aligner's or RAMD's bits in the same word still go in) |
 | 6 | ENDEL | the element ends: the element counter less 1, the elements done plus 1 |
 | 7 | JOBEND | the job ends: the front end queues its REPLY |

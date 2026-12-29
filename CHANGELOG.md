@@ -31,6 +31,10 @@ usim follows the pages, and the pages are put right where usim was (ooap issue 3
   when each is read; `docs/microword.md`'s VCONV loads its formats before every element's read, as `jrest` restores
   JOB's FMT. `tools/usim.py`: the trace's cycle starts at 0 at power-on and FWRESTART, as `docs/trace.md` says, and
   a scalar command's HOST ERR sets STATUS's IRQ, as host.md's STATUS says; microword.md's HOST ERR row says so.
+- Pull request 43's follow-ups (ooap issue 44), wording: host.md's rule ends at any reset, power-on and FWRESTART
+  among them, and its STATUS says an IRQ with BUSY set is a command's ERR, so a host reads ERRCODE and writes IACK
+  once BUSY clears; `docs/microword.md`'s HOST ERR row sets ERR and IRQ only when the byte isn't 0, and the format
+  latch in a read's own word decides where a packed half lands.
 
 ## 0.6 (2026-12-29, tag `ooap-0.6`)
 
