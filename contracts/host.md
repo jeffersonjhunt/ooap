@@ -69,8 +69,9 @@ A two-byte or four-byte register is little-endian.
 issues 39 and 42); reading them is harmless. The card reads REGSEL when it serves the command (which a running job
 can delay to its element's end) and OPBUF and TEXT while the command's routine runs, so a write to one of them
 changes the command. FMT and CONTROL's mode it takes at the write, so a later write to FMT doesn't change this
-command; FMT is in the rule so that a host has one rule for the four registers a command reads. A reset (CONTROL's RESET, DP_CTRL's or /RESET) ends the window as BUSY clearing
-does: the command is abandoned.
+command; FMT is in the rule so that a host has one rule for the four registers a command reads. Any reset
+(power-on, /RESET, DP_CTRL's RESET, CONTROL's RESET or FWRESTART) ends the window as BUSY clearing does: the
+command is abandoned.
 
 **OVINFO** (`$20-$2F`) names the overlay in bank 1. **It has meaning only when DP_FEATURES' `OOAP_F_OVERLAYS` is set:**
 a card without overlays (an older firmware among them) may read anything there, `$FF` on a bus with nothing driving it,
@@ -92,6 +93,10 @@ OVINFO, as it keeps bank 1.
 | 2 | IDLE | no job waits |
 | 1 | HALTED | the sequencer is halted: RUN clear, a step done, or UBRK hit |
 | 0 | UCODE | the resident microcode is up |
+
+**A command's ERR sets IRQ while BUSY is still set** (ooap issue 44): an IRQ seen with BUSY set is the command's
+ERR, and its DONE follows and sets IRQ again. So a host that takes the interrupt (CONTROL's IEN) reads ERRCODE and
+writes IACK once BUSY clears, not at the first IRQ, when ERRCODE may not yet hold all of the command's bits.
 
 **CONTROL**
 
@@ -468,6 +473,9 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
 - **0.3, wording (ooap issues 37, 39 and 42), no change:** CMD's row says when FMT and the mode are taken (at the
   write), when REGSEL is read (when the command is served) and when OPBUF and TEXT are (while its routine runs). The
   rule below says "doesn't write", gives FMT its own reason and says a reset ends the window.
+- **0.3, wording (ooap issue 44), no change:** the rule's window ends at any reset (power-on, /RESET, DP_CTRL's
+  RESET, CONTROL's RESET, FWRESTART); STATUS says an IRQ with BUSY set is a command's ERR, its
+  DONE follows, and a host reads ERRCODE and writes IACK once BUSY clears.
 - **0.3, an addition before publication (ooap issue 39), decided by the owner:** from CMD's write until BUSY
   clears, a host doesn't write OPBUF, REGSEL, FMT or TEXT.
 - **0.3 (2026-12-29, ooap issue 29), decided by the owner:** UCLOAD's +1 bit 0, `OOAP_U_EMPTY`; its reserved bits
