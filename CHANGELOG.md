@@ -3,10 +3,13 @@
 ooap's releases, newest first. Each release's full notes (its contracts' versions and how a consumer takes it) are
 on its tag's Gitea release.
 
-## Unreleased
+## 0.6 (2026-12-29, tag `ooap-0.6`)
 
-Overlays (ooap issue 29, decided by the owner 2026-12-29): ooap's part, for ooap-0.6. Contracts: host 0.3, firmware
-0.2; vectors 0.2 and gwbasic 0.1 unchanged.
+0.5 with AP8's first group of bank 0's microcode and the overlays' first step, the vendorable firmware among it.
+Contracts: host 0.3, firmware 0.2, vectors 0.2, gwbasic 0.1.
+
+Overlays (ooap issue 29, decided by the owner 2026-12-29): ooap's part, with the review follow-ups of ooap issues
+31 and 33. Contracts: host 0.3, firmware 0.2; vectors 0.2 and gwbasic 0.1 unchanged.
 
 **For a consumer:** from 0.6, `make_vendor.py`'s default parts include `firmware` (`ap.mc`, `calls.sym`,
 `crom.bin`), so vendoring the default set gets the firmware files and needs mpmath (`tools/requirements.txt`), as
@@ -36,7 +39,7 @@ Overlays (ooap issue 29, decided by the owner 2026-12-29): ooap's part, for ooap
   op that can't reply (a top-level CRTN, JZ, or an empty word), counts the Am2910's counter (`ct`) among an entry's
   changes, refuses a scalar routine that changes more than `jnext` lists, and makes the header's names C and ca65
   identifiers; `make_fw.py` holds the call table to the frozen `contracts/calls.sym`; `usim.py` checks and
-  addresses a built-in job from the ring as the front end does; `jend`'s row and LDPTR's cost (18-bit sums) put
+  addresses a built-in job from the ring as the front end does; `jend`'s row and LDPTR's cost (19-bit sums) put
   right.
 - **Pull request 32's follow-ups** (ooap issue 33): `make_fw.py --release` refuses a tree whose
   `contracts/calls.sym` isn't the table it builds, and any build a tree with a call table and no frozen one; the
