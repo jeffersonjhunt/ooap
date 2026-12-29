@@ -23,6 +23,14 @@ usim follows the pages, and the pages are put right where usim was (ooap issue 3
   format 8 (INT32HI) changes bytes 4-7 alone (a packed half's 4), and formats 9 and 11-15 write nothing; the page
   says each format's bytes. `docs/microword.md`: JMAP loads JOB's FMT for every operation, VCONV's routine its
   formats from PARAM by LDFMT.
+- A packed element reads back as written (ooap issue 40): `tools/usim.py`'s VMEM read under PACKED with the format
+  latch at 8 (INT32HI) takes the half's 4 bytes into the latch's bytes 4-7, the rest 0, and `docs/microword.md` says
+  so.
+- Pull request 41's follow-ups (ooap issue 42): host.md's rule says a host "doesn't write" the four registers, from
+  CMD's write until BUSY clears or a reset, with FMT's own reason, and the CMD row names the same registers and
+  when each is read; `docs/microword.md`'s VCONV loads its formats before every element's read, as `jrest` restores
+  JOB's FMT. `tools/usim.py`: the trace's cycle starts at 0 at power-on and FWRESTART, as `docs/trace.md` says, and
+  a scalar command's HOST ERR sets STATUS's IRQ, as host.md's STATUS says; microword.md's HOST ERR row says so.
 
 ## 0.6 (2026-12-29, tag `ooap-0.6`)
 

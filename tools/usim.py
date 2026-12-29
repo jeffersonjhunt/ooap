@@ -385,6 +385,7 @@ class Card:
         self.ubrk = 0
         self.opbuf = bytearray(8)
         self.text = bytearray(TEXT_BYTES)
+        self.cycle = 0                  # the trace's cycle: 0 at power-on (docs/trace.md; ooap issue 42)
         self.reset()
         if self.trace:
             self.trace.write(TRACE_HEADER)
@@ -426,7 +427,8 @@ class Card:
         self.status = (self.status | ST_BUSY) & ~(ST_DONE | ST_ERR)
         self.host_pending = True
         # the command's RSEL and argument selection, its format latch and its text pointer take effect when CJV
-        # serves it (`serving`), not at this write: a job mid-element keeps its own until its jnext (ooap issue 37)
+        # serves it (`serving`), not at this write: a job mid-element keeps its own until the card serves the
+        # command between elements, from the idle loop or at the job's jnext (ooap issue 37)
         self.cmd_cycle = self.cycle
 
     def submit_job(self, op, count, a=(0, 1), b=(0, 1), d=(0, 1), flags=0, scalar=0, param=0, fmt=0, bounds=None):
@@ -735,7 +737,7 @@ class Card:
             if self.serving:
                 self.errcode |= bits
                 if bits:
-                    self.status |= ST_ERR
+                    self.status |= ST_ERR | ST_IRQ      # as DONE does (host.md, STATUS; ooap issue 42)
             else:
                 for bit, code in JOB_ERRORS:
                     if bits >> bit & 1:
@@ -756,7 +758,12 @@ class Card:
             elif vname.startswith("RD"):
                 raw = self.vmem[base:base + 8]
                 packed = self.packed and self.fmt_latch != FMT_BYTE     # a byte read latches the whole slot
-                vm_latch = bytes(raw[4 * half:4 * half + 4]) + bytes(4) if packed else bytes(raw)
+                if not packed:
+                    vm_latch = bytes(raw)
+                elif self.fmt_latch == FMT_INT32HI:     # format 8 reads bytes 4-7: the half goes there, as written
+                    vm_latch = bytes(4) + bytes(raw[4 * half:4 * half + 4])
+                else:
+                    vm_latch = bytes(raw[4 * half:4 * half + 4]) + bytes(4)
             elif self.fmt_latch == FMT_BYTE:
                 self.vmem[base + self.text_ptr % 8] = mr["y"] & 0xFF
                 text_steps += 1
