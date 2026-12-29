@@ -17,6 +17,12 @@ usim follows the pages, and the pages are put right where usim was (ooap issue 3
   element isn't disturbed by a CMD write.
 - The REPLY's elements done stays COUNT; the oocs wiki's overlay design page, which said "ENDEL's count", is
   corrected.
+- Pull request 38's follow-ups (ooap issue 39): **host contract 0.3 gains a rule, before its publication**: from
+  CMD's write until BUSY clears, a host leaves OPBUF, REGSEL, FMT and TEXT alone. host.md's CMD row says FMT and the
+  mode are taken at the write and REGSEL and TEXT read when the command is served. `tools/usim.py`: a VMEM write in
+  format 8 (INT32HI) changes bytes 4-7 alone (a packed half's 4), and formats 9 and 11-15 write nothing; the page
+  says each format's bytes. `docs/microword.md`: JMAP loads JOB's FMT for every operation, VCONV's routine its
+  formats from PARAM by LDFMT.
 
 ## 0.6 (2026-12-29, tag `ooap-0.6`)
 

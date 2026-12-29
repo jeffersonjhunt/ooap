@@ -65,6 +65,11 @@ effect.
 
 A two-byte or four-byte register is little-endian.
 
+**From CMD's write until BUSY clears, a host leaves OPBUF, REGSEL, FMT and TEXT alone** (0.3, ooap issue 39). The
+card takes FMT and the mode at the write, but reads REGSEL when it serves the command (which a running job can
+delay to its element's end) and OPBUF and TEXT while the command's routine runs, so a host that changes one of them
+after the write changes the command.
+
 **OVINFO** (`$20-$2F`) names the overlay in bank 1. **It has meaning only when DP_FEATURES' `OOAP_F_OVERLAYS` is set:**
 a card without overlays (an older firmware among them) may read anything there, `$FF` on a bus with nothing driving it,
 which would look like "loaded", so a host tests the bit first and reads OVINFO only then. The CRC is its identity: a
@@ -460,6 +465,8 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
 
 - **0.3, wording (ooap issues 37 and 39), no change:** CMD's row says when FMT and the mode are taken (at the write)
   and when REGSEL and TEXT are read (when the command is served).
+- **0.3, an addition before publication (ooap issue 39), decided by the owner:** from CMD's write until BUSY
+  clears, a host leaves OPBUF, REGSEL, FMT and TEXT alone.
 - **0.3 (2026-12-29, ooap issue 29), decided by the owner:** UCLOAD's +1 bit 0, `OOAP_U_EMPTY`; its reserved bits
   and +2-3 checked (`E_PARAM`, which changes nothing), and its length 69-38,400; bank 1 emptied when the transfer
   opens, the words in as they arrive, the entries written only after every check; the checks' order and the reason
