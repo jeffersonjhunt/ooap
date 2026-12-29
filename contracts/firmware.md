@@ -121,9 +121,11 @@ block, that jumps (CJP) to its routine (`ucode/calls.uc`): one microcycle a call
   Am2910's stack is 5 deep, and a push when it is full silently writes over the top (docs/microword.md, "SEQ"), so
   `uasm.py` works out from the words how deep each entry goes, and refuses an overlay operation whose deepest call
   path, through the table's depths, goes past 5. The depth is what the entry pushes, below the overlay's own call
-  into it. **The frozen table is `contracts/calls.sym`,** the last release's `calls.sym`, copied there at each
-  release: `make_fw.py` refuses a bank 0 whose table breaks it (an entry moved, renamed or gone, deeper, changing
-  more, or changed in whether it returns), and new entries go after it.
+  into it. **The frozen table is `contracts/calls.sym`,** the last release's `calls.sym`, written there at each
+  release before its tag: `make_fw.py` refuses a bank 0 whose table breaks it (an entry moved, renamed or gone,
+  deeper, changing more, or changed in whether it returns) or a tree with a call table and no frozen one, and new
+  entries go after it. `make_fw.py --release` refuses a release whose `contracts/calls.sym` isn't the table it
+  builds, so each tag carries its own record.
 - **A scalar routine goes at most 2 deep, and changes only what `jnext` lists** (`uasm.py` refuses one that doesn't,
   in bank 0), so `jnext`, which serves one, has a fixed depth, 3, and fixed changes: never R12-R15, a pointer or
   the counter, which an overlay's job keeps across it.

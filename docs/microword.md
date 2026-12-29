@@ -192,12 +192,11 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
   every write is dropped, each with OPERR, and since its bounds are its handle's, no LDPTR brings it inside.
 - **A file that uses it says so:** `needs` bit 0 in its `.MC` header ([contracts/firmware.md](../contracts/firmware.md)),
   which `uasm.py` sets for any word with VMEM 15, so a card without LDPTR refuses it with `E_UCNEED`.
-- **Its cost:** a 2-bit decode of NEXT, gated by VMEM 15; the full-width check is Y's top 24 bits all equal to its
-  sign, leaving Y 17 bits signed; the start less the handle's first element is 17 bits unsigned (a packed handle has
-  up to 2^17 elements), so their sum is an 18-bit signed add, and its check an 18-bit compare with 0 and the size;
-  and a compare on every access. A "× stride"
-  would have been an 8 × 17-bit multiply in one microcycle, more parts than the discrete build has room for, which is
-  why there is none.
+- **Its cost:** a 2-bit decode of NEXT, gated by VMEM 15; the full-width check is Y's top 24 bits all equal to its sign,
+  leaving Y 17 bits signed; the start less the handle's first element is 17 bits unsigned (a packed handle has up to
+  2^17 elements), so their sum takes 19 bits signed to hold (from -2^16 to under 3 × 2^16), a 19-bit add, and its check
+  a compare of that sum with 0 and the size; and a compare on every access. A "× stride" would have been an 8 × 17-bit
+  multiply in one microcycle, more parts than the discrete build has room for, which is why there is none.
 
 ## HOST: the host's side
 

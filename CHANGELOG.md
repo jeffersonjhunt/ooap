@@ -8,6 +8,10 @@ on its tag's Gitea release.
 Overlays (ooap issue 29, decided by the owner 2026-12-29): ooap's part, for ooap-0.6. Contracts: host 0.3, firmware
 0.2; vectors 0.2 and gwbasic 0.1 unchanged.
 
+**For a consumer:** from 0.6, `make_vendor.py`'s default parts include `firmware` (`ap.mc`, `calls.sym`,
+`crom.bin`), so vendoring the default set gets the firmware files and needs mpmath (`tools/requirements.txt`), as
+`crom.py` does. A consumer that wants less names its parts, `--parts headers,vectors` and so on.
+
 - **The `.MC` file at format version 2** for both banks, version 1 retired (contract (b) 0.2): a header length, a
   name, the call-table count *k*, the `needs` word, reserved room, 8-byte mapping entries; an entry before the last
   word. `mcfile.py` writes and loads it.
@@ -34,6 +38,11 @@ Overlays (ooap issue 29, decided by the owner 2026-12-29): ooap's part, for ooap
   identifiers; `make_fw.py` holds the call table to the frozen `contracts/calls.sym`; `usim.py` checks and
   addresses a built-in job from the ring as the front end does; `jend`'s row and LDPTR's cost (18-bit sums) put
   right.
+- **Pull request 32's follow-ups** (ooap issue 33): `make_fw.py --release` refuses a tree whose
+  `contracts/calls.sym` isn't the table it builds, and any build a tree with a call table and no frozen one; the
+  release's steps in AGENTS.md; `uasm.py` refuses an op with no way to end and a call to a routine that neither
+  returns nor ends; a label's leading `.` dropped from the header's names; `make_vendor.py` checks `crom.bin`
+  against `ap.mc`'s parsed ROM; a built-in job's order of refusals in host.md; LDPTR's sum is 19 bits.
 - **`ucode/examples/example.uc`:** a small general overlay, EXAMPLE.MC, for the tests: a binary search (LDPTR, a
   loop, `jnext` at each step) and an exact integer add through the call table.
 

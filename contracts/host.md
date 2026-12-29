@@ -264,11 +264,14 @@ doesn't have (its feature bit clear) is answered `E_UNKNOWN`, as the protocol an
 - **A stride** counts elements, -128 to 127; 0 repeats one element. With PACKED an element's index is
   slot × 2 + half, and the stride steps the index.
 
-**Before it runs** the card checks, and on a failure replies at once with nothing written: an operation it doesn't
-know, a reserved FLAGS bit or +22-23 set, COUNT 0, ACC or COMPLEX where the operation takes neither, *s* out of
-range for the operation, an offset's half bit without PACKED, a format it can't take, or the operation's own
-arguments out of range (docs/ref.md, "Jobs"), is `E_BADJOB`; an operation whose routine isn't loaded is `E_NOUCODE`; a handle that doesn't exist is the
-protocol's `E_HANDLE`; an operand's run past its handle's end is the protocol's `E_RANGE`.
+**Before it runs** the card checks, and on a failure replies at once with nothing written: an operation it doesn't know,
+a reserved FLAGS bit or +22-23 set, COUNT 0, ACC or COMPLEX where the operation takes neither, *s* out of range for the
+operation, an offset's half bit without PACKED, a format it can't take, or the operation's own arguments out of range
+(docs/ref.md, "Jobs"), is `E_BADJOB`; an operation whose routine isn't loaded is `E_NOUCODE`; a handle that doesn't
+exist is the protocol's `E_HANDLE`; an operand's run past its handle's end is the protocol's `E_RANGE`. For a built-in
+operation the refusals come in that order (docs/spec.md, "Running a job"; ref/jobs.py): `E_BADJOB` first, then
+`E_NOUCODE`, `E_HANDLE` and `E_RANGE`. An overlay's operation is checked `E_NOUCODE` first (below), since what its
+fields mean is the overlay's own.
 
 **The mode:** CONTROL's ROUND and SINGLE as they are when the job starts (the plan's question 9).
 

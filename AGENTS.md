@@ -46,3 +46,16 @@ The owner's rule: the testing effort is what limits how fast work moves, so size
 - **No mutants, and no breaking the code on purpose to watch a test fail,** but where a test guards something that
   matters and it isn't plain from reading it that it can fail.
 - **One heavy check on the host at a time.** No check on main after a merge, if the branch's ran on that main.
+
+## A release
+
+ooap's own steps, inside the OOCS release order (oocs's `docs/releases.md`), on the release branch before the tag:
+
+1. **The versions:** `contracts/VERSIONS`, and the release's section in `CHANGELOG.md`.
+2. **The frozen call table:** `tools/make_fw.py --build 0 --dev --calls contracts/calls.sym OUTDIR`, and commit it.
+   The release carries its own table as the frozen one (contracts/firmware.md, "The call table"): the build checks
+   that the table only shrinks or grows at its end against the last release's, and `make_fw.py --release` refuses a
+   tree whose `contracts/calls.sym` isn't the table it builds.
+3. **The gate:** `tools/check.sh`, and each consumer of a contract that changed.
+4. **The tag,** then the firmware image, `tools/make_fw.py --build N --release ooap-X.Y OUTDIR`, and the vendored
+   folder, `tools/make_vendor.py --release ooap-X.Y OUTDIR`.

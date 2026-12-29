@@ -12,7 +12,8 @@ new or empty. It gets, of what the release has:
 - microword: microword.h, the microword's fields and codes, made by the tree's microword.py (from AP6);
 - firmware: ap.mc, bank 0's bare `.MC` file; calls.sym, its call table's symbols, which an overlay assembles
   against; and crom.bin, the constant ROM's bytes (the same as ap.mc's), all made by the tree's make_fw.py and
-  crom.py at the release (from ooap-0.6, contracts/firmware.md);
+  crom.py at the release (from ooap-0.6, contracts/firmware.md). It is in the default set, and crom.py needs
+  mpmath (tools/requirements.txt): a consumer that wants less passes --parts;
 
 and in the copied folders' Markdown, a relative link to something the copy doesn't hold (a README's ../contracts/)
 points at the file in the public repository at the release's commit, or becomes plain text if the tree has none;
@@ -34,6 +35,7 @@ import tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import check_pin  # noqa: E402
 import gen_host  # noqa: E402
+import mcfile  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PARTS = ("headers", "vectors", "gwbasic", "microword", "firmware")
@@ -113,7 +115,11 @@ def firmware(tree, release, outdir):
         run_tool(tree, "make_fw.py", "--build", "0", "--release", release, "--mc", str(outdir / "ap.mc"),
                  "--calls", str(outdir / "calls.sym"), tmp)
     run_tool(tree, "crom.py", "--bin", str(outdir / "crom.bin"), "--listing", os.devnull)
-    if not (outdir / "ap.mc").read_bytes()[:-4].endswith((outdir / "crom.bin").read_bytes()):
+    try:
+        rom = mcfile.parse_mc((outdir / "ap.mc").read_bytes(), bank=0).crom
+    except mcfile.LoadError as e:
+        raise VendorError(f"ap.mc: {e}") from None
+    if rom != (outdir / "crom.bin").read_bytes():
         raise VendorError("crom.bin isn't the constant ROM ap.mc carries")
 
 
