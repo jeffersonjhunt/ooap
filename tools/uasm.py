@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """uasm.py: the OO-AP's microassembler, from microcode source to a `.MC` file (AP6).
 
-    tools/uasm.py SOURCE -o OUT.mc [--listing FILE] [--sym FILE] [--import SYMFILE]... [--no-crom]
+    tools/uasm.py SOURCE -o OUT.mc [--listing FILE] [--sym FILE] [--calls FILE] [--import SYMFILE]... [--no-crom]
+                  [--header NAME.h] [--inc NAME.inc]
 
-A bank-0 file gets the constant ROM (tools/crom.py) unless --no-crom; an overlay (bank 1) never does, and takes bank
-0's labels by --import of the symbol file bank 0's assembly wrote. Errors are "file:line: what", every one found, and
-the exit status is 1. The encodings are microword.py's; what they do is docs/microword.md.
+It writes a `.MC` file at format version 2 (contracts/firmware.md). A bank-0 file gets the constant ROM
+(tools/crom.py) unless --no-crom, and --calls writes its call table's symbols, calls.sym: each entry's address, its
+stack depth and what it changes. An overlay (bank 1) never has a ROM; it takes bank 0's call table by --import of
+calls.sym, and calls bank 0 through the table only. --header and --inc write, for C and ca65, an overlay's
+operations by their labels' names, its name and its CRC. Errors are "file:line: what", every one found, and the exit
+status is 1. The encodings are microword.py's; what they do is docs/microword.md.
 
 The source, a line at a time (`;` starts a comment):
 
     .bank 1                     the bank: 0, the resident microcode (the default), or 1, an overlay
-    .revision 3                 the microcode's revision, the .MC's byte 8 (VER's low nibble reads its low nibble)
+    .revision 3                 the microcode's revision, the .MC's byte 8 (VER's low nibble reads its low nibble;
+                                an overlay's shows in OVREV)
+    .name DOOM                  the file's name, 1-8 letters, digits or _, a letter first: OVNAME's, and the
+                                prefix of --header's and --inc's names
+    .call label                 bank 0's call table: the next entry, a word at $080 + its index that jumps to label
     .org $100                   the next word's address in the bank, $000-$FFF
     .context scalar             what the words after it may write (the register file's split, spec section 8):
                                 scalar (not R12-R15), job (any: it keeps nothing in R8-R11 across an element's
@@ -38,7 +46,16 @@ CONT, both slice groups NOP, everything else 0):
 The checks beyond the fields' own: IMM and a branch target never share NEXT; a COND test of what the same word
 changes (a flag it latches, sticky, Q0 or the element count) is refused, since COND reads the last cycle's (the
 pipeline register's delay); the register file's split; bank 0 never branches into bank 1; the mapping entries each
-bank may name (contracts/firmware.md).
+bank may name, and none at or past the last word (contracts/firmware.md).
+
+The stack (contracts/firmware.md, "The call table"): the Am2910's is 5 deep, and a push when it is full silently
+writes over the top. So uasm works out, from the words, each routine's depth: the most its calls push. A call-table
+entry's depth and what it changes go in calls.sym; a scalar routine deeper than SCALAR_DEPTH_CAP is refused, so that
+jnext, which serves one, has a fixed depth; no call-table entry may end or write a scalar command (HOST DONE, TEXT
+or OPBUF). An overlay is refused for a call or a branch into bank 0 that isn't a call-table entry, for JMAP and
+CJV (both take their address from the mapping RAM), and for any operation whose deepest call path, through the
+table's depths, is more than 5. Its header's k is the highest entry it uses + 1, and `needs` bit 0 is set when a
+word uses VMEM's LDPTR.
 """
 
 import argparse
@@ -55,6 +72,15 @@ BANK_WORDS = mcfile.BANK_WORDS
 LABEL_RE = re.compile(r"^([A-Za-z_.][A-Za-z0-9_.]*):")
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 CONTEXTS = ("any", "scalar", "job", "common")
+STACK_DEPTH = 5                 # the Am2910's (docs/microword.md, "SEQ")
+SCALAR_DEPTH_CAP = 2            # the deepest a scalar routine may go, so that jnext's depth is fixed
+NAME_CHARS = re.compile(r"^[A-Z][A-Z0-9_]{0,7}$")
+# what a scalar routine served at jnext (CJV) may change: the scalar unit's scratch, the host's registers, the
+# latches (docs/microword.md, "A job's arguments...", 2)
+SERVED_CHANGES = {"R0-R7", "R8", "R9", "R10", "R11", "Q", "sticky", "flags", "fmt", "rom", "ma", "mb"}
+CHANGE_ORDER = ["R0-R7"] + [f"R{i}" for i in range(16)] + ["Q", "sticky", "flags", "fmt", "rom", "ma", "mb",
+                                                            "ptrA", "ptrB", "ptrD"]
+FOLLOWED = {"CONT", "CJP", "CJS", "CRTN", "JZ", "CJV", "JMAP", "LDCT", "RPCT"}
 
 
 class AsmError(Exception):
@@ -75,8 +101,32 @@ class Line:
 
 
 class Result:
-    def __init__(self, mc, listing, symbols):
+    def __init__(self, mc, listing, symbols, calls=None, ops=None):
         self.mc, self.listing, self.symbols = mc, listing, symbols
+        self.calls = calls or []        # bank 0: [CallEntry], the call table in order
+        self.ops = ops or {}            # an overlay: {job operation: its label}
+
+
+class CallEntry:
+    """A call-table entry: its name (its routine's label), index, address ($0080 + index), stack depth, what it
+    changes, and whether it returns (jend doesn't: it ends the job)."""
+
+    def __init__(self, name, index, depth, changes, returns=True):
+        self.name, self.index, self.depth = name, index, depth
+        self.changes, self.returns = set(changes), returns
+
+    @property
+    def addr(self):
+        return mcfile.CALL_TABLE + self.index
+
+
+class Summary:
+    """What uasm knows of a routine from its words: its depth, what it changes, the words reached that end or write
+    a scalar command, whether it can return (a CRTN reached), and whether it can end the job instead."""
+
+    def __init__(self):
+        self.depth, self.changes, self.scalar_words = 0, set(), set()
+        self.returns = self.ends = False
 
 
 def strip_comment(text):
@@ -85,9 +135,11 @@ def strip_comment(text):
 
 
 class Assembler:
-    def __init__(self, imports=None, crom=True):
+    def __init__(self, imports=None, crom=True, calls=None):
         self.errors = []
+        self.calls_in = {c.addr: c for c in (calls or {}).values()}    # bank 0's call table, for an overlay
         self.imports = dict(imports or {})
+        self.imports.update({c.name: c.addr for c in (calls or {}).values()})
         self.with_crom = crom
         self._crom = None
         self.uniq = itertools.count()
@@ -234,9 +286,12 @@ class Assembler:
     def pass1(self, items):
         """Directives, labels and addresses. Returns the words [(Line, text, address, context)]."""
         self.bank, self.revision, self.bank_set = 0, 0, False
+        self.name = mcfile.BLANK_NAME
         self.symbols = dict(self.imports)
         self.labels = {}
         self.maps = []
+        self.call_words = []            # [(Line, label, address)], bank 0's .call entries in order
+        self.used_calls = set()         # an overlay: the call-table indices it names
         words, pc, context = [], 0, "any"
         for ln, s in items:
             if not s:
@@ -269,6 +324,26 @@ class Assembler:
                         self.err(ln, "the revision is a byte, 0-255")
                     elif v is not None:
                         self.revision = v
+                elif d == ".name":
+                    nm = rest.strip().upper()
+                    if not NAME_CHARS.match(nm):
+                        self.err(ln, ".name is 1-8 letters, digits or _, a letter first")
+                    else:
+                        self.name = nm.encode().ljust(mcfile.NAME_BYTES)
+                elif d == ".call":
+                    label = rest.strip()
+                    want = mcfile.CALL_TABLE + len(self.call_words)
+                    if self.bank != 0:
+                        self.err(ln, ".call is bank 0's: the call table is the resident microcode's")
+                    elif not NAME_RE.match(label):
+                        self.err(ln, ".call takes a label")
+                    elif pc != want or len(self.call_words) >= mcfile.CALL_TABLE_MAX:
+                        self.err(ln, f".call entry {len(self.call_words)} goes at ${want:03X}, the table's next "
+                                     "word ($080-$0FF, no gaps)")
+                    else:
+                        self.call_words.append((ln, label, pc))
+                        words.append((ln, f"seq=CJP next={label}", pc, context))
+                        pc += 1
                 elif d == ".org":
                     v = self.value(rest, ln, self.symbols, "address")
                     if v is not None and not 0 <= v < BANK_WORDS:
@@ -341,7 +416,7 @@ class Assembler:
                 self.err(ln, f"{k} given twice")
             seen[k] = v
         known = {"seq", "cond", "next", "count", "imm", "crom", "mi", "ei", "a", "b", "dsrc", "align", "carry",
-                 "msel", "sgn", "vmem", "host"}
+                 "msel", "sgn", "vmem", "host", "unit"}
         for k in seen:
             if k not in known:
                 self.err(ln, f"no field {k}; the fields are {', '.join(sorted(known))}")
@@ -350,6 +425,9 @@ class Assembler:
             c = self.field_name(ln, uw.SEQ, seen["seq"], "SEQ instruction")
             if c is not None:
                 seq, f["SEQ"] = seen["seq"].upper(), c
+        if self.bank == 1 and seq in ("JMAP", "CJV"):
+            self.err(ln, f"an overlay never uses {seq}: it takes its address from the mapping RAM (JMAP would "
+                         "dispatch a job again, CJV serve a scalar command outside jnext)")
         cond = "ALWAYS"
         if "cond" in seen:
             c = self.field_name(ln, uw.COND, seen["cond"], "COND")
@@ -443,6 +521,13 @@ class Assembler:
                     to_bank = n >> 12
                     if to_bank == 1 and self.bank == 0:
                         self.err(ln, f"bank 0 never branches into bank 1 ({head})")
+                    if to_bank == 0 and self.bank == 1:
+                        entry = self.calls_in.get(n)
+                        if entry is None:
+                            self.err(ln, f"{head} isn't a call-table entry: an overlay calls bank 0 through the "
+                                         "table only (--import calls.sym)")
+                        else:
+                            self.used_calls.add(entry.index)
                     f["BANK"] = to_bank
                     n &= BANK_WORDS - 1
             if not 0 <= n < 1 << 12:
@@ -452,6 +537,20 @@ class Assembler:
                     and n > uw.ALIGN_MAX_BYTES:
                 self.err(ln, f"align={align} shifts 0-{uw.ALIGN_MAX_BYTES} bytes, not {n}")
             f["NEXT"] = n
+
+        # LDPTR: the address unit it loads is NEXT's low 2 bits (docs/microword.md, "VMEM"), so its word neither
+        # branches nor reads IMM
+        if f["VMEM"] == uw.VMEM["LDPTR"]:
+            if seq in uw.SEQ_USES_NEXT or uses_imm or given:
+                self.err(ln, "vmem=LDPTR names its unit in NEXT: its word can't branch (seq=" + seq + ") or read "
+                             "IMM, and takes unit= alone")
+            u = seen.get("unit", "").upper()
+            if u not in uw.LDPTR_UNITS:
+                self.err(ln, "vmem=LDPTR takes unit=A, B or D")
+            elif not (seq in uw.SEQ_USES_NEXT or uses_imm or given):
+                f["NEXT"] = uw.LDPTR_UNITS[u]
+        elif "unit" in seen:
+            self.err(ln, "unit= is vmem=LDPTR's")
 
         # the pipeline: COND reads the last cycle's, so a word can't test what it changes itself
         if seq in uw.SEQ_TESTS and cond not in ("ALWAYS", "NEVER"):
@@ -485,6 +584,7 @@ class Assembler:
 
     def mapping(self):
         out = {}
+        self.map_labels = {}
         for ln, d, rest in self.maps:
             p = rest.split()
             if len(p) != 2:
@@ -514,6 +614,7 @@ class Assembler:
                     self.err(ln, f"mapping entry ${index:03X}: {label} is in bank {addr >> 12}, not this one")
                 else:
                     out[index] = addr
+                    self.map_labels[index] = (ln, label)
         return sorted(out.items())
 
     def assemble(self, path):
@@ -532,13 +633,169 @@ class Assembler:
         if self.errors:
             raise AsmError(self.errors)
         n = max(image) + 1
+        base = self.bank << 12
+        for index, addr in maps:
+            if addr - base >= n:
+                ln, label = self.map_labels[index]
+                self.err(ln, f"mapping entry ${index:03X}: {label} is at or past the last word (${base + n - 1:04X}): "
+                             "a job would run an empty word, JZ, the reset")
+        self.fields = {base | a: uw.decode(w) for a, w in image.items()}
+        self.src = src
+        self.memo, self.walking = {}, set()
+        calls = self.check_stack(maps)
+        if self.errors:
+            raise AsmError(self.errors)
         crom = b""
         if self.bank == 0 and self.with_crom:
             import crom as crom_mod
             crom = crom_mod.to_bytes(crom_mod.image()[0])
-        mc = mcfile.MC(self.bank, self.revision, [image.get(a, 0) for a in range(n)], maps, crom)
+        needs = mcfile.NEED_LDPTR if any(f["VMEM"] == uw.VMEM["LDPTR"] for f in self.fields.values()) else 0
+        k = len(self.call_words) if self.bank == 0 else (max(self.used_calls) + 1 if self.used_calls else 0)
+        mc = mcfile.MC(self.bank, self.revision, [image.get(a, 0) for a in range(n)], maps, crom, self.name, k,
+                       needs)
+        ops = {index - 0x100: self.map_labels[index][1] for index, _ in maps if index in mcfile.OVERLAY_MAP}
         return Result(mc, self.make_listing(image, src, maps), dict(sorted(self.labels.items(),
-                                                                            key=lambda kv: kv[1])))
+                                                                            key=lambda kv: kv[1])), calls, ops)
+
+    # -- the stack: each routine's depth, and what it changes, from its words ------------------------------------
+
+    def word_changes(self, f):
+        """What one word changes, of what a call-table entry's callers must know."""
+        out = set()
+        mdest, edest = uw.slice_parts(f["MI"])[0], uw.slice_parts(f["EI"])[0]
+        dsrc = DSRC_NAME[f["DSRC"]]
+        sgn = SGN_NAME.get(f["MSEL"]) if dsrc != "PROD" else None
+        if mdest in uw.DEST_WRITES_RAM or edest in uw.DEST_WRITES_RAM or sgn in uw.SGN_WRITES:
+            out.add("R0-R7" if f["RSEL"] & 2 else f"R{f['B']}")
+        if mdest in uw.DEST_WRITES_Q or edest in uw.DEST_WRITES_Q:
+            out.add("Q")
+        align = ALIGN_NAME.get(f["ALIGN"])
+        host = f["HOST"] & 7
+        if host == uw.HOST["CLRSTK"] or mdest == "RAMD" or (dsrc == "ALIGN" and align in ("RIMM", "REXP")):
+            out.add("sticky")
+        if f["HOST"] & uw.HOST_FLAGS:
+            out.add("flags")
+        vmem = VMEM_NAME.get(f["VMEM"], "")
+        if vmem == "LDFMT":
+            out.add("fmt")
+        elif vmem == "LDROM":
+            out.add("rom")
+        elif vmem.endswith("+"):
+            out.add("ptr" + vmem[2])
+        elif vmem == "LDPTR":
+            out.add("ptr" + "?ABD"[f["NEXT"] & 3])
+        if align == "LDMA":
+            out.add("ma")
+        elif align == "LDMB":
+            out.add("mb")
+        return out
+
+    def summary(self, start):
+        """The routine at start (an absolute microaddress), followed through its branches; a call (CJS) adds the
+        callee's depth + 1, CJV a served scalar routine's capped depth. Memoized; a call that recurses is refused."""
+        if start in self.calls_in:
+            c = self.calls_in[start]
+            s = Summary()
+            s.depth, s.changes, s.returns, s.ends = c.depth, set(c.changes), c.returns, not c.returns
+            return s
+        if start in self.memo:
+            return self.memo[start]
+        if start in self.walking:
+            self.stack_err(start, "a routine that calls itself: its depth has no bound")
+            return Summary()
+        self.walking.add(start)
+        s = Summary()
+        seen, todo = set(), [start]
+        while todo:
+            a = todo.pop()
+            if a in seen:
+                continue
+            seen.add(a)
+            if a in self.calls_in:          # a branch (a tail call) into the call table
+                t = self.summary(a)
+                s.depth, s.changes = max(s.depth, t.depth), s.changes | t.changes
+                s.returns, s.ends = s.returns or t.returns, s.ends or t.ends
+                continue
+            f = self.fields.get(a)
+            if f is None:                   # an empty word: JZ, the reset
+                s.ends = True
+                continue
+            s.changes |= self.word_changes(f)
+            if (f["HOST"] & 7) in (uw.HOST["DONE"], uw.HOST["TEXT"], uw.HOST["OPBUF"]):
+                s.scalar_words.add(a)
+            seq, cond = SEQ_NAME[f["SEQ"]], COND_NAME[f["COND"]]
+            nxt = a & ~0xFFF | ((a + 1) & 0xFFF)
+            target = (f["BANK"] << 12) | f["NEXT"]
+            maybe = cond != "ALWAYS"
+            if seq not in FOLLOWED:
+                self.stack_err(a, f"uasm can't follow {seq} for the stack's depth")
+                continue
+            if seq in ("CONT", "LDCT"):
+                todo.append(nxt)
+            elif seq in ("CJP", "RPCT"):
+                if cond != "NEVER" or seq == "RPCT":
+                    todo.append(target)
+                if maybe or seq == "RPCT":
+                    todo.append(nxt)
+            elif seq == "CJS":
+                if cond != "NEVER":
+                    t = self.summary(target)
+                    if t.ends:
+                        self.stack_err(a, "a call to a routine that can end the job: the stack would keep this "
+                                          "call's return; branch to it (CJP) instead")
+                    s.depth = max(s.depth, 1 + t.depth)
+                    s.changes |= t.changes
+                    s.scalar_words |= t.scalar_words
+                todo.append(nxt)
+            elif seq == "CRTN":
+                if cond != "NEVER":
+                    s.returns = True
+                if maybe:
+                    todo.append(nxt)
+            elif seq == "CJV":              # serve: a scalar command's routine, which returns to our caller
+                if cond != "NEVER":
+                    s.depth = max(s.depth, SCALAR_DEPTH_CAP)
+                    s.changes |= SERVED_CHANGES
+                    s.returns = True
+                if maybe:
+                    todo.append(nxt)
+            else:                           # JZ and JMAP: the reset, or a job's dispatch, never back here
+                s.ends = True
+        self.walking.discard(start)
+        self.memo[start] = s
+        return s
+
+    def stack_err(self, addr, msg):
+        ln = self.src.get(addr & 0xFFF, (Line("?", 0, ""), ""))[0]
+        self.err(ln, msg)
+
+    def check_stack(self, maps):
+        """Bank 0: every call-table entry's depth and changes worked out, none ending or writing a scalar command,
+        and every scalar routine within the cap. An overlay: every operation's deepest path within the stack."""
+        calls = []
+        if self.bank == 0:
+            for index, addr in maps:
+                if index < 0x100 and addr != mcfile.NO_ROUTINE:
+                    d = self.summary(addr).depth
+                    if d > SCALAR_DEPTH_CAP:
+                        ln, label = self.map_labels[index]
+                        self.err(ln, f"scalar command ${index:02X}'s {label} goes {d} deep: a scalar routine goes "
+                                     f"at most {SCALAR_DEPTH_CAP}, so jnext, which serves one, has a fixed depth")
+            for i, (ln, label, pc) in enumerate(self.call_words):
+                s = self.summary(pc)
+                if s.scalar_words:
+                    a = min(s.scalar_words)
+                    self.err(ln, f"call-table entry {i} ({label}) reaches ${a:04X}, which ends or writes a scalar "
+                                 "command (HOST DONE, TEXT or OPBUF): an overlay's op is a job")
+                calls.append(CallEntry(label, i, s.depth, s.changes, s.returns))
+        else:
+            for index, addr in maps:
+                d = self.summary(addr).depth
+                if d > STACK_DEPTH:
+                    ln, label = self.map_labels[index]
+                    self.err(ln, f"job operation ${index - 0x100:02X}'s {label} goes {d} deep through its calls: "
+                                 f"the Am2910's stack holds {STACK_DEPTH}, and a push past it writes over the top")
+        return calls
 
     def make_listing(self, image, src, maps):
         base = self.bank << 12
@@ -557,14 +814,40 @@ class Assembler:
         return "\n".join(out) + "\n"
 
 
+SEQ_NAME, COND_NAME = {v: k for k, v in uw.SEQ.items()}, {v: k for k, v in uw.COND.items()}
+DSRC_NAME, ALIGN_NAME = {v: k for k, v in uw.DSRC.items()}, {v: k for k, v in uw.ALIGN.items()}
+SGN_NAME, VMEM_NAME = {v: k for k, v in uw.SGN.items()}, {v: k for k, v in uw.VMEM.items()}
+
+
 def read_symbols(path):
-    """A symbol file, `name = $addr` lines, as --sym writes."""
+    """A symbol file, `name = $addr` lines, as --sym writes (calls.sym's lines are read as plain symbols too)."""
+    return {name: c.addr if isinstance(c, CallEntry) else c for name, c in _read(path).items()}
+
+
+def read_calls(path):
+    """calls.sym: {name: CallEntry}. Raises ValueError if the file has no call-table entries."""
+    out = {name: c for name, c in _read(path).items() if isinstance(c, CallEntry)}
+    if not out:
+        raise ValueError("no call-table entries (a calls.sym line has depth=)")
+    return out
+
+
+def _read(path):
     out = {}
     for line in pathlib.Path(path).read_text().splitlines():
         line = strip_comment(line)
-        if line:
-            name, _, v = line.partition("=")
-            out[name.strip()] = int(v.strip().lstrip("$"), 16)
+        if not line:
+            continue
+        name, _, rest = line.partition("=")
+        parts = rest.split()
+        addr = int(parts[0].lstrip("$"), 16)
+        kv = dict(p.split("=", 1) for p in parts[1:] if "=" in p)
+        if "depth" in kv:
+            changes = [c for c in kv.get("changes", "").split(",") if c and c != "-"]
+            out[name.strip()] = CallEntry(name.strip(), addr - mcfile.CALL_TABLE, int(kv["depth"]), changes,
+                                          "noreturn" not in parts[1:])
+        else:
+            out[name.strip()] = addr
     return out
 
 
@@ -572,9 +855,44 @@ def write_symbols(symbols):
     return "; uasm symbols: label = microaddress\n" + "".join(f"{k} = ${v:04X}\n" for k, v in symbols.items())
 
 
-def assemble(path, imports=None, crom=True):
-    """Assemble a source file. Returns a Result (mc, listing, symbols); raises AsmError."""
-    return Assembler(imports, crom).assemble(path)
+def write_calls(calls, revision=None):
+    """calls.sym: the call table, an entry a line, `name = $addr depth=N changes=...` (and `noreturn` for an
+    entry that ends the job). An overlay takes it by --import. depth is what the entry pushes on the Am2910's
+    stack, below the caller's own call into it; changes is what it may change, which an overlay keeps nothing in
+    across the call. Both only shrink in a later firmware (contracts/firmware.md, "The call table")."""
+    out = ["; calls.sym: bank 0's call table, made by ooap's tools/uasm.py: name = address depth changes",
+           f"; {len(calls)} entries" + (f", bank 0 revision {revision}" if revision is not None else "")]
+    for c in calls:
+        ch = ",".join(x for x in CHANGE_ORDER if x in c.changes) or "-"
+        out.append(f"{c.name} = ${c.addr:04X} depth={c.depth} changes={ch}" + ("" if c.returns else " noreturn"))
+    return "\n".join(out) + "\n"
+
+
+def make_headers(r, data):
+    """(NAME.h, NAME.inc): an overlay's operations by their labels' names, its name, revision, calls and CRC."""
+    name = r.mc.name.decode().strip()
+    if not name:
+        raise ValueError("--header and --inc take the overlay's .name")
+    crc = int.from_bytes(data[-4:], "little")
+    items = [(f"{name}_OP_{label.upper()}", op, 2, f"job operation ${op:02X}: {label}")
+             for op, label in sorted(r.ops.items())]
+    items += [(f"{name}_REVISION", r.mc.revision, 2, "the overlay's revision: OVREV"),
+              (f"{name}_CALLS", r.mc.calls, 4, "the call-table entries it uses: OVCALLS"),
+              (f"{name}_CRC", crc, 8, "the CRC-32 of its .MC file: OVCRC reads it while this overlay is loaded")]
+    head = f"{name}.MC, made by ooap's tools/uasm.py from its source. Don't edit it."
+    h = [f"/* {head} */", f"#ifndef {name}_MC_H", f"#define {name}_MC_H", "",
+         f'#define {name}_NAME "{r.mc.name.decode()}" /* OVNAME, 8 bytes, padded with spaces */']
+    h += [f"#define {n} 0x{v:0{w}X}{'u' if w == 8 else ''} /* {doc} */" for n, v, w, doc in items]
+    h += ["", "#endif", ""]
+    inc = [f"; {head}", f'.define {name}_NAME "{r.mc.name.decode()}" ; OVNAME, 8 bytes, padded with spaces']
+    inc += [f"{n} = ${v:0{w}X} ; {doc}" for n, v, w, doc in items]
+    return "\n".join(h), "\n".join(inc) + "\n"
+
+
+def assemble(path, imports=None, crom=True, calls=None):
+    """Assemble a source file. Returns a Result (mc, listing, symbols, calls, ops); raises AsmError. calls is
+    bank 0's call table, {name: CallEntry}, as read_calls reads calls.sym."""
+    return Assembler(imports, crom, calls).assemble(path)
 
 
 def main(argv=None):
@@ -583,28 +901,51 @@ def main(argv=None):
     ap.add_argument("-o", "--output", type=pathlib.Path, required=True, help="the .MC file")
     ap.add_argument("--listing", type=pathlib.Path)
     ap.add_argument("--sym", type=pathlib.Path, help="write the labels, for an overlay's --import")
+    ap.add_argument("--calls", type=pathlib.Path, help="bank 0: write its call table, calls.sym")
     ap.add_argument("--import", dest="imports", type=pathlib.Path, action="append", default=[],
-                    help="bank 0's symbol file, for an overlay")
+                    help="an overlay: bank 0's calls.sym (its call table); or another symbol file")
     ap.add_argument("--no-crom", action="store_true", help="leave the constant ROM out of a bank-0 file")
+    ap.add_argument("--header", type=pathlib.Path, help="an overlay: its ops, name and CRC for C")
+    ap.add_argument("--inc", type=pathlib.Path, help="the same for ca65")
     args = ap.parse_args(argv)
-    imports = {}
+    imports, calls = {}, {}
     for p in args.imports:
         try:
-            imports.update(read_symbols(p))
+            got = _read(p)
         except (OSError, ValueError) as e:
             print(f"uasm.py: {p}: {e}", file=sys.stderr)
             return 1
+        calls.update({n: c for n, c in got.items() if isinstance(c, CallEntry)})
+        imports.update({n: c for n, c in got.items() if not isinstance(c, CallEntry)})
     try:
-        r = assemble(args.source, imports, crom=not args.no_crom)
+        r = assemble(args.source, imports, crom=not args.no_crom, calls=calls)
     except AsmError as e:
         for msg in e.errors:
             print(msg, file=sys.stderr)
         return 1
-    args.output.write_bytes(mcfile.pack_mc(r.mc))
+    data = mcfile.pack_mc(r.mc)
+    if (args.header or args.inc) and r.mc.bank != 1:
+        print("uasm.py: --header and --inc are an overlay's", file=sys.stderr)
+        return 1
+    if args.calls and r.mc.bank != 0:
+        print("uasm.py: --calls is bank 0's", file=sys.stderr)
+        return 1
+    try:
+        headers = make_headers(r, data) if args.header or args.inc else None
+    except ValueError as e:
+        print(f"uasm.py: {e}", file=sys.stderr)
+        return 1
+    args.output.write_bytes(data)
     if args.listing:
         args.listing.write_text(r.listing)
     if args.sym:
         args.sym.write_text(write_symbols(r.symbols))
+    if args.calls:
+        args.calls.write_text(write_calls(r.calls, r.mc.revision))
+    if args.header:
+        args.header.write_text(headers[0])
+    if args.inc:
+        args.inc.write_text(headers[1])
     return 0
 
 

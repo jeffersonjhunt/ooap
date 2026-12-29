@@ -106,7 +106,9 @@ SGN_FLAG = {"TSTA", "TSTX"}     # these set the N flag's latch, with HOST's FLAG
 
 # VMEM: vector memory and the address units (docs/microword.md). Codes 9-14 are 1-6 with the pointer stepped.
 VMEM = {"NONE": 0, "RDA": 1, "RDB": 2, "RDD": 3, "WRA": 4, "WRB": 5, "WRD": 6, "LDROM": 7, "LDFMT": 8,
-        "RDA+": 9, "RDB+": 10, "RDD+": 11, "WRA+": 12, "WRB+": 13, "WRD+": 14}
+        "RDA+": 9, "RDB+": 10, "RDD+": 11, "WRA+": 12, "WRB+": 13, "WRD+": 14, "LDPTR": 15}
+# LDPTR (ooap issue 29, D6; decided by the owner 2026-12-29): the unit it loads is NEXT's low 2 bits
+LDPTR_UNITS = {"A": 1, "B": 2, "D": 3}
 
 # HOST: bit 3 latches the slice flags; bits 2-0 an action (docs/microword.md)
 HOST_FLAGS = 0x8
@@ -169,6 +171,7 @@ def header(commit="unknown"):
     for prefix, table in tables:
         out.append("")
         out += [f"#define OOAP_{prefix}_{k} {v}" for k, v in table.items()]
+    out += [""] + [f"#define OOAP_LDPTR_UNIT_{k} {v}" for k, v in LDPTR_UNITS.items()]
     out += ["", f"#define OOAP_HOST_FLAGS {HOST_FLAGS}", f"#define OOAP_MSEL_BYTES {MSEL_BYTES}", "",
             "#endif", ""]
     return "\n".join(out)

@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
 """usim.py: the OO-AP's microcode simulator, slow and exact, with the trace (AP6; the plan's question 15).
 
-    tools/usim.py IMAGE [--cmd $00] [--regsel $10] [--fmt 6] [--opbuf HEX] [--job OP --count N]
-                        [--trace FILE] [--cycles N]
+    tools/usim.py IMAGE [--overlay FILE.MC] [--cmd $00] [--regsel $10] [--fmt 6] [--opbuf HEX]
+                        [--job OP --count N] [--trace FILE] [--cycles N]
     tools/usim.py IMAGE --vectors VEC...
 
 IMAGE is an OOFW firmware image or a bank-0 `.MC` file, loaded as contracts/firmware.md says (mcfile.py). It powers
 the card on, gives it the scalar command or the job, runs until the command's DONE or the job's REPLY, and prints
-what the host would see. The trace (docs/trace.md) is one line a microcycle. With --vectors it runs contract (c)'s
-records instead, each as contracts/vectors.md says a build runs it, and reports those that differ.
+what the host would see; with --overlay it first loads an overlay into bank 1 as UCLOAD would, so an overlay's
+author can run its operations over bank 0's image. The trace (docs/trace.md) is one line a microcycle. With
+--vectors it runs contract (c)'s records instead, each as contracts/vectors.md says a build runs it, and reports
+those that differ.
 
 It runs the datapath of docs/spec.md, section 8, with the codes of docs/microword.md: the Am2910's sequencer and its
 5-deep stack, 13 Am2901 slices as a 40-bit mantissa group and a 12-bit exponent group, the sign unit, the aligner,
 the leading-zero counter, the multiplier, the constant ROM, the crossbar, vector memory and its address units, and
-the host's side (the scalar unit's registers, and a job's arguments as the front end hands them over). It is written
+the host's side (the scalar unit's registers, and a job's arguments as the front end hands them over). A small model
+of the front end stands beside it (ooap issue 29): handles, a command ring with JOB and UCLOAD, UCLOAD's transfer and
+its checks, and an overlay operation's checks (contracts/host.md); a built-in operation's own checks are ref.jobs'.
+The address units are bounded (LDPTR, docs/microword.md, "VMEM"). It is written
 from those documents, never from a datasheet, and is independent of ooe-6502's engine: two engines that agree are a
 check. The standard library only.
 """
@@ -44,6 +49,10 @@ FLAG_LETTERS = "ZNCVLEXS"
 ST_BUSY, ST_DONE, ST_ERR, ST_IRQ, ST_JOBS, ST_IDLE, ST_HALTED, ST_UCODE = (1 << b for b in (7, 6, 5, 4, 3, 2, 1, 0))
 JOB_ERRORS = ((0, 0x40), (1, 0x41), (2, 0x42), (3, 0x43))      # ERRCODE bit -> the job's class error
 NO_EXCEPTION = 0xFFFF
+JOB_CMD, UCLOAD_CMD = 0x20, 0x30
+OVERLAY_OPS = range(0x80, 0xC0)
+E_BADJOB, E_NOUCODE = 0x44, 0x45
+FORMAT_BYTES = {0: 5, 1: 4, 2: 1, 3: 2, 4: 4, 5: 4, 6: 4, 7: 8}
 
 
 def _code_names(table):
@@ -291,15 +300,35 @@ class Sequencer:
 
 @dataclass
 class Pointer:
-    """An address unit: the element's index (the slot, or slot x 2 + half with PACKED) and its stride."""
+    """An address unit (docs/microword.md, "VMEM"): the element's index (the slot, or slot x 2 + half with PACKED),
+    its stride, and its bounds: its handle's first element (lo) and its elements (size), with the job's start, the
+    operand's first element. A unit outside its handle, by LDPTR or a step, is `outside`: a read through it gives 0
+    and a write is dropped, each with OPERR, until an LDPTR inside the handle."""
     index: int = 0
     stride: int = 0
+    lo: int = 0
+    size: int = VMEM_SLOTS
+    start: int = 0
+    outside: bool = False
 
     def slot_half(self, packed):
         return (self.index >> 1, self.index & 1) if packed else (self.index, 0)
 
     def step(self, packed):
-        self.index = (self.index + self.stride) & ((1 << (16 if packed else 15)) - 1)
+        rel = self.index - self.lo + self.stride
+        if 0 <= rel < self.size:
+            self.index = self.lo + rel
+        else:
+            self.outside = True
+
+    def ldptr(self, y):
+        """The index <- the job's start + y, y the mantissa's 40-bit two's complement, at full width: no wrap and
+        no truncation to the unit's bits, then checked against the handle."""
+        rel = self.start - self.lo + y
+        if 0 <= rel < self.size:
+            self.index, self.outside = self.lo + rel, False
+        else:
+            self.outside = True
 
 
 @dataclass
@@ -326,7 +355,11 @@ class Card:
     def __post_init__(self):
         self.vmem = bytearray(8 * VMEM_SLOTS)
         self.replies = []
+        self.events = []            # the front end's other events: ("REPLY", cmd, status), ("XFERDONE", status,
+                                    # bytes moved, reason)
         self.cycle = 0
+        self.handles, self.next_slot = {}, 0
+        self.ring, self.xfer = [], None
         if self.image is not None:
             self.power_on(self.image)
 
@@ -336,8 +369,11 @@ class Card:
         """Power-on and FWRESTART: the image marked to boot loaded, vector memory emptied, everything reset."""
         if isinstance(image, (bytes, bytearray)):
             image = mcfile.parse_fw(image) if bytes(image[:4]) == mcfile.FW_MAGIC else mcfile.parse_mc(image, 0)
+        self.booted = image
         self.store.boot(image)
         self.vmem[:] = bytes(len(self.vmem))
+        self.handles, self.next_slot = {}, 0
+        self.ring, self.xfer = [], None
         self.mant, self.exp = Slices(M_BITS), Slices(E_BITS)
         self.signs = [0] * 16
         self.seq = Sequencer()
@@ -389,25 +425,160 @@ class Card:
         self.text_ptr = 0
         self.cmd_cycle = self.cycle
 
-    def submit_job(self, op, count, a=(0, 1), b=(0, 1), d=(0, 1), flags=0, scalar=0, param=0, fmt=0):
+    def submit_job(self, op, count, a=(0, 1), b=(0, 1), d=(0, 1), flags=0, scalar=0, param=0, fmt=0, bounds=None):
         """A JOB the front end has taken and checked: its pointers (the operands' first elements, as indices into
-        vector memory, and their strides), its count and its arguments. Returns False, with the REPLY queued, where
-        the routine isn't loaded (E_NOUCODE)."""
+        vector memory, and their strides), its count and its arguments; bounds, each pointer's handle as (its
+        first element, its elements), else all of vector memory. Returns False, with the REPLY queued, where the
+        routine isn't loaded (E_NOUCODE)."""
         if 0x100 + op not in self.store.named:
             self.replies.append((op, 0x45, 0, NO_EXCEPTION))
             return False
         self.job = Job(op, count, flags, scalar, param, fmt, self.control & MODE_BITS)
-        for name, (index, stride) in zip("ABD", (a, b, d)):
-            self.ptr[name] = Pointer(index, sext(stride, 8))
+        whole = (0, VMEM_SLOTS * (2 if flags & 0x10 else 1))
+        for name, (index, stride), (lo, size) in zip("ABD", (a, b, d), bounds or (whole,) * 3):
+            self.ptr[name] = Pointer(index, sext(stride, 8), lo, size, index)
         self.text_ptr = 4 * (self.ptr["A"].index & 1) if self.packed else 0
         self.count = count & 0xFFFF
         self.job_pending = True
         self.status = (self.status | ST_JOBS) & ~ST_IDLE
         return True
 
+    def job_exception(self, bit):
+        """A job's exception at the element it is on (ERRCODE's bit: OVF 0, UNF 1, DZ 2, OPERR 3): the first is
+        kept for the REPLY, and the job runs on."""
+        if self.job and self.job.first == NO_EXCEPTION:
+            self.job.first, self.job.status = self.job.done, dict(JOB_ERRORS)[bit]
+
     @property
     def packed(self):
         return bool(self.job and self.job.flags & 0x10)
+
+    # -- the front end: handles, the ring, UCLOAD's transfer (contracts/host.md) -----------------------------------
+
+    def mem_alloc(self, handle, slots):
+        """MEM_ALLOC, as the model needs it: the handle's slots, one after another from slot 0."""
+        self.handles[handle] = (self.next_slot, slots)
+        self.next_slot += slots
+        return self.next_slot - slots
+
+    def mem_write(self, handle, data, offset=0):
+        slot, _ = self.handles[handle]
+        self.vmem[8 * slot + offset:8 * slot + offset + len(data)] = data
+
+    def mem_read(self, handle, length=None, offset=0):
+        slot, slots = self.handles[handle]
+        return bytes(self.vmem[8 * slot + offset:8 * slot + offset + (8 * slots if length is None else length)])
+
+    def post(self, cmd, args):
+        """A command into the ring: JOB ($20) with its 24 bytes, or UCLOAD ($30) with its 8."""
+        self.ring.append((cmd, bytes(args)))
+
+    def service(self, max_cycles=1 << 24):
+        """The front end takes the ring's commands in order, running each JOB to its REPLY. A JOB waits while a
+        class transfer (UCLOAD's) is open, until its XFERDONE (RD29-1), and so does a command that opens one."""
+        while self.ring:
+            cmd, args = self.ring[0]
+            if self.xfer is not None:
+                return
+            self.ring.pop(0)
+            if cmd == JOB_CMD:
+                self.ring_job(args, max_cycles)
+            elif cmd == UCLOAD_CMD:
+                self.ucload(args)
+            else:
+                self.events.append(("REPLY", cmd, mcfile.E_UNKNOWN))
+
+    def ucload(self, args):
+        """UCLOAD: its own checks (an E_PARAM changes nothing), then EMPTY, or the transfer opened with bank 1
+        emptied at once."""
+        try:
+            kind, length = mcfile.ucload_command(args)
+        except mcfile.LoadError as e:
+            self.events.append(("REPLY", UCLOAD_CMD, e.status))
+            return
+        if kind == "EMPTY":
+            self.store.empty()
+        else:
+            self.store.ucload_open(length)
+            self.xfer = [length, 0]
+        self.events.append(("REPLY", UCLOAD_CMD, 0))
+
+    def write_data(self, data):
+        """The host's bytes through DP_DATA into the open transfer; at its length, XFERDONE."""
+        length, moved = self.xfer
+        data = bytes(data)[:length - moved]
+        self.store.ucload_data(data)
+        self.xfer[1] += len(data)
+        if self.xfer[1] == length:
+            status, reason = self.store.ucload_close()
+            self.xfer = None
+            self.events.append(("XFERDONE", status, length, reason))
+
+    def xabort(self):
+        """DP_CTRL's XABORT: the open transfer ends at once, and bank 1 is left empty."""
+        if self.xfer is not None:
+            self.store.ucload_abort()
+            self.events.append(("XFERDONE", mcfile.E_ABORTED, self.xfer[1], 0))
+            self.xfer = None
+
+    def dp_reset(self):
+        """DP_CTRL's RESET (and /RESET): the scalar unit reset, the open transfer abandoned (a load leaves bank 1
+        empty), the rings emptied, a running job stopped with no REPLY; vector memory, the handles and a loaded
+        overlay kept."""
+        self.store.ucload_abort()
+        self.xfer = None
+        self.ring = []
+        self.reset()
+
+    def fwrestart(self):
+        """FWRESTART: the image booted again, vector memory emptied and every handle freed, bank 1 empty."""
+        self.power_on(self.booted)
+
+    def overlay_job_check(self, j):
+        """An overlay operation's checks before it runs (contracts/host.md, "JOB" on an overlay op): the status of
+        its refusal, or None, and the pointers' (index, stride) and bounds."""
+        op, flags, count, ha, aoff, hb, boff, hd, doff, stra, strb, strd, scalar, param, fmt, rsvd = j
+        packed = bool(flags & 0x10)
+        if 0x100 + op not in self.store.named:
+            return E_NOUCODE, None
+        if rsvd or count == 0 or scalar > 7 or fmt > 7 or (packed and FORMAT_BYTES[fmt] > 4):
+            return E_BADJOB, None
+        if not packed and any(off & 0x8000 for h, off in ((ha, aoff), (hb, boff), (hd, doff)) if h):
+            return E_BADJOB, None
+        per = 2 if packed else 1
+        ptrs, bounds = [], []
+        for h, off, stride in ((ha, aoff, stra), (hb, boff, strb), (hd, doff, strd)):
+            if not h:
+                ptrs.append((0, stride & 0xFF))
+                bounds.append((0, 0))
+                continue
+            if h not in self.handles:
+                return mcfile.E_HANDLE, None
+            slot, slots = self.handles[h]
+            first = (off & 0x7FFF) * per + (off >> 15 if packed else 0)
+            last = first + (count - 1) * stride
+            if not (0 <= first < slots * per and 0 <= last < slots * per):
+                return mcfile.E_RANGE, None
+            ptrs.append((slot * per + first, stride & 0xFF))
+            bounds.append((slot * per, slots * per))
+        return None, (ptrs, bounds)
+
+    def ring_job(self, args, max_cycles):
+        j = struct.unpack("<BBHHHHHHHbbbBBBH", args)
+        op, flags, count, scalar, param, fmt = j[0], j[1], j[2], j[12], j[13], j[14]
+        if op in OVERLAY_OPS:
+            status, setup = self.overlay_job_check(j)
+            if status is not None:
+                self.replies.append((op, status, 0, NO_EXCEPTION))
+                return
+            (a, b, d), bounds = setup
+        else:
+            a, b, d = ((j[4] + self.handles.get(j[3], (0, 0))[0], j[9] & 0xFF),
+                       (j[6] + self.handles.get(j[5], (0, 0))[0], j[10] & 0xFF),
+                       (j[8] + self.handles.get(j[7], (0, 0))[0], j[11] & 0xFF))
+            bounds = None
+        if self.submit_job(op, count, a, b, d, flags, scalar, param, fmt, bounds):
+            self.run(lambda c: c.job is None, max_cycles)
 
     # -- one microcycle ----------------------------------------------------------------------------------------------
 
@@ -536,10 +707,10 @@ class Card:
                 self.errcode |= bits
                 if bits:
                     self.status |= ST_ERR
-            elif self.job and self.job.first == NO_EXCEPTION:
+            else:
                 for bit, code in JOB_ERRORS:
                     if bits >> bit & 1:
-                        self.job.first, self.job.status = self.job.done, code
+                        self.job_exception(bit)
                         break
 
         # vector memory and the address units
@@ -549,7 +720,11 @@ class Card:
             p = self.ptr[vname[2]]
             slot, half = p.slot_half(self.packed)
             base = 8 * (slot % VMEM_SLOTS)
-            if vname.startswith("RD"):
+            if p.outside:                   # outside its handle: a read gives 0, a write is dropped; OPERR
+                self.job_exception(3)
+                if vname.startswith("RD"):
+                    vm_latch = bytes(8)
+            elif vname.startswith("RD"):
                 raw = self.vmem[base:base + 8]
                 packed = self.packed and self.fmt_latch != FMT_BYTE     # a byte read latches the whole slot
                 vm_latch = bytes(raw[4 * half:4 * half + 4]) + bytes(4) if packed else bytes(raw)
@@ -611,6 +786,8 @@ class Card:
             self.rom_index = mr["y"] & 0x1FFF
         elif vname == "LDFMT":
             self.fmt_latch = mr["y"] & 0xF
+        elif vname == "LDPTR" and f["NEXT"] & 3:
+            self.ptr["?ABD"[f["NEXT"] & 3]].ldptr(sext(mr["y"], M_BITS))
         if fmt_start is not None:
             self.fmt_latch = fmt_start
         if hname == "ENDEL":
@@ -812,6 +989,7 @@ def _show(t):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("image", type=pathlib.Path)
+    ap.add_argument("--overlay", type=pathlib.Path, help="an overlay (a bank-1 .MC) to load first, as UCLOAD would")
     ap.add_argument("--cmd", help="a scalar command, CMD's byte")
     ap.add_argument("--regsel", default="0")
     ap.add_argument("--fmt", default="0")
@@ -854,6 +1032,12 @@ def main(argv=None):
     except (OSError, mcfile.LoadError) as e:
         print(f"usim.py: {args.image}: {e}", file=sys.stderr)
         return 1
+    if args.overlay:
+        try:
+            card.store.overlay(args.overlay.read_bytes())
+        except (OSError, mcfile.LoadError) as e:
+            print(f"usim.py: {args.overlay}: {e}", file=sys.stderr)
+            return 1
     rc = 0
     if args.cmd is not None:
         cycles = card.scalar(num(args.cmd), num(args.regsel), num(args.fmt), bytes.fromhex(args.opbuf),

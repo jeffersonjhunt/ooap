@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """make_fw.py: build the OO-AP's firmware image from the microcode and the constant ROM (AP6; contract (b)).
 
-    tools/make_fw.py --build N (--release ooap-X.Y | --dev) [--source ucode/bank0.uc] [--mc FILE] [--listing FILE]
-                     OUTDIR
+    tools/make_fw.py --build N (--release ooap-X.Y | --dev) [--source ucode/bank0.uc] [--mc FILE] [--calls FILE]
+                     [--listing FILE] OUTDIR
 
 It assembles bank 0 (uasm.py, with crom.py's ROM), wraps the `.MC` in the device protocol's OOFW header, and writes
 OUTDIR/ap-<major>.<minor>.<build>.fw, the version the host contract's in contracts/VERSIONS (the plan's question
 16). A release image is built from a tagged commit with no changes to tracked files (--release); --dev builds from
 the tree as it is, for tests and work in progress, and is never released. It loads the image back as a card would
-(mcfile.py) before it writes it. --mc writes the bare `.MC` too: what a consumer vendors as `ap.mc`.
+(mcfile.py) before it writes it. --mc writes the bare `.MC` too: what a consumer vendors as `ap.mc`. --calls writes
+the call table's symbols, calls.sym, that an overlay assembles against (uasm.py --import).
 """
 
 import argparse
@@ -52,6 +53,7 @@ def main(argv=None):
     how.add_argument("--dev", action="store_true", help="build from the tree as it is: never a release")
     ap.add_argument("--source", type=pathlib.Path, default=SOURCE)
     ap.add_argument("--mc", type=pathlib.Path, help="write the bare .MC here too")
+    ap.add_argument("--calls", type=pathlib.Path, help="write the call table's symbols, calls.sym, here too")
     ap.add_argument("--listing", type=pathlib.Path)
     ap.add_argument("outdir", type=pathlib.Path)
     args = ap.parse_args(argv)
@@ -71,10 +73,13 @@ def main(argv=None):
     out.write_bytes(image)
     if args.mc:
         args.mc.write_bytes(mcfile.pack_mc(r.mc))
+    if args.calls:
+        args.calls.write_text(uasm.write_calls(r.calls, r.mc.revision))
     if args.listing:
         args.listing.write_text(r.listing)
     print(f"make_fw.py: {out}: host {major}.{minor} build {args.build}, {len(r.mc.words)} words, "
-          f"{len(r.mc.mapping)} mapping entries, {len(r.mc.crom)} bytes of constant ROM"
+          f"{len(r.mc.mapping)} mapping entries, {r.mc.calls} call-table entries, "
+          f"{len(r.mc.crom)} bytes of constant ROM"
           + ("" if args.release else " (--dev: not a release)"))
     return 0
 

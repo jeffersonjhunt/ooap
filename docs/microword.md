@@ -1,6 +1,7 @@
 # The microword's codes
 
-**Status: AP6 (2026-12-18); AP8's kernel (2026-12-19, ooap issue 16).** What each field of the 72-bit microword does, code by code.
+**Status: AP6 (2026-12-18); AP8's kernel (2026-12-19, ooap issue 16); LDPTR and the bounded address units (2026-12-29,
+ooap issue 29).** What each field of the 72-bit microword does, code by code.
 [The spec's section 8](spec.md#8-the-microcode-engine) gives the fields, their bits, and the codes of SEQ, COND and
 the slices; this page gives the rest, which section 8 left to AP6, and the datapath's behaviour that a build needs
 to run the microcode bit for bit. `tools/microword.py` holds the numbers (and writes `microword.h`); `tools/usim.py`
@@ -164,12 +165,35 @@ Codes 11-15 are reserved. COND has no sign of its own; TSTA and TSTX bring a sig
 | 7 | LDROM | the ROM index ← Y's low 13 bits (**decided**) |
 | 8 | LDFMT | the format latch ← Y's low 4 bits (**decided**) |
 | 9-14 | RDA+ … WRD+ | 1-6, then the pointer steps by its stride |
-| 15 | | reserved |
+| 15 | LDPTR | the unit NEXT's low 2 bits name (1 A, 2 B, 3 D) ← its job start + Y (**decided**, 2026-12-29) |
 
 **The address units** A, B and D each hold an element's index (the slot; with PACKED, slot × 2 + half) and a stride,
 signed, in elements; a step adds the stride. The front end sets them from JOB's handles, offsets and strides when the
 job starts. With PACKED a read takes the half's 4 bytes into the latch's bytes 0-3, and a write writes only them.
 COND's packed half (`D`) is pointer A's half bit (**decided**).
+
+**LDPTR and the bounded units** (ooap issue 29, D6; decided by the owner on 2026-12-29, a change after the freeze:
+[design.md's change log](design.md#change-log)). Without it no microword can point a unit at a computed index, so no
+microcode could walk a table, follow a node's child or keep a stack in vector memory.
+
+- **Which unit:** NEXT's low 2 bits, 1 A, 2 B, 3 D (0 loads none). So an LDPTR word neither branches (its SEQ is one
+  that doesn't read NEXT) nor reads IMM; `uasm.py` refuses one that tries, and writes the unit from `unit=`.
+- **What it loads:** the unit's job start (the operand's first element: its handle's start plus its offset) + Y, Y
+  the mantissa group's 40-bit two's complement value. The sum is at full width, with no wrap and no truncation to the
+  unit's 15 or 16 bits, and is checked against [0, the handle's elements); under PACKED an element is a half slot, so
+  the handle has slots × 2. **There is no multiply by the stride:** the stride is kept, for stepping (RDB+ walks a
+  record's fields after an LDPTR to it); an overlay scales Y by its record's size itself, by shifts or the
+  multiplier.
+- **Each unit keeps its handle's bounds,** and every access through it is checked. A unit outside its handle, by an
+  LDPTR or by a step, has its **outside** bit set; an LDPTR inside the handle clears it. While it is set, a read
+  gives 0 (the format's 0) and a write is dropped, each reporting OPERR at that element as a job exception (the first
+  is kept for the REPLY), and the job runs on. For reads that is VGATHER's rule; the dropped write is new.
+- **A file that uses it says so:** `needs` bit 0 in its `.MC` header ([contracts/firmware.md](../contracts/firmware.md)),
+  which `uasm.py` sets for any word with VMEM 15, so a card without LDPTR refuses it with `E_UCNEED`.
+- **Its cost:** a 2-bit decode of NEXT, gated by VMEM 15; the full-width check is Y's top 24 bits all equal to its
+  sign, a 17-bit add of the start and a 17-bit compare with the size, and a compare on every access. A "× stride"
+  would have been an 8 × 17-bit multiply in one microcycle, more parts than the discrete build has room for, which is
+  why there is none.
 
 ## HOST: the host's side
 
@@ -226,7 +250,14 @@ AP8 (ooap issue 16) adds:
   own call, then `jrest` puts back what the job keeps. **`jend`**: JOBEND, the REPLY with the first exception HOST
   ERR kept.
 
-**The registers the routines share** (`kernel.uc`'s names): R8 (RM) the mode word, the argument latch as read,
+**The call table** (ooap issue 29), `$0080-$00FF` (`ucode/calls.uc`): an overlay's interface to bank 0, an entry a
+word that jumps to its routine. Its entries, their stack depths and what each changes are [contracts/firmware.md,
+"The call table"](../contracts/firmware.md#the-call-table). Two rules bind bank 0's microcode: no entry reaches HOST
+DONE, TEXT or OPBUF, and no scalar routine goes more than 2 deep on the stack, so `jnext` has a fixed depth (3).
+`fldv` and `fstv` (`ucode/sfloat.uc`) are FLD's and FST's job-safe entries, through pointers A and D; FLD and FST
+share their format code with them (`fldcvt`, `fstcvt`).
+
+**The registers the routines share** (`kernel.uc`'s names, in `ucode/names.uc`, which an overlay includes too): R8 (RM) the mode word, the argument latch as read,
 FMT and the mode in its exponent; R9 (RW) the working value; R10 and R11 (RT, RK) temporaries.
 
 **The primitives** (`ucode/prim.uc`, `$0100`) work on RW, with the precision (SINGLE: 24 bits, else 32) and the rule

@@ -1,6 +1,6 @@
 # Contract (a): the host interface
 
-**Version 0.2, draft (AP7, 2026-12-18; 0.1 at AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
+**Version 0.3, draft (ooap issue 29, 2026-12-29; 0.2 at AP7, 2026-12-18; 0.1 at AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
 below; from `ooap-1.0` it only grows ([the plan, section 3](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#3-the-contracts)).
 
 This is what a host may rely on when it drives the OO-AP: the card's own registers at `+$00-$7F` and their bits;
@@ -55,10 +55,20 @@ effect.
 | `$08-$0F` | OPBUF | read/write | the 8-byte operand and result buffer |
 | `$1A-$1B` | UPC | read | the microaddress now, 13 bits (bit 12 the bank) |
 | `$1C-$1D` | UBRK | read/write | a microcode breakpoint, 13 bits; bit 15 (`OOAP_UBRK_EN`) turns it on |
+| `$20` | OVSTAT | read | OVINFO: bit 0 (`OOAP_OV_LOADED`), an overlay is loaded; the rest 0 |
+| `$21` | OVREV | read | the loaded overlay's revision (its `.MC` header's +8) |
+| `$22-$23` | OVCALLS | read | its *k*: the call-table entries it uses |
+| `$24-$27` | OVCRC | read | the CRC-32 of the loaded file (its last 4 bytes); 0 when none |
+| `$28-$2F` | OVNAME | read | its name, 8 ASCII bytes padded with spaces; spaces when none |
 | `$40-$5F` | TEXT | read/write | 32 bytes: FTOA's result, NUL-terminated, and ATOF's input |
 | `$7F` | ID | read | `$51` |
 
-A two-byte register is little-endian.
+A two-byte or four-byte register is little-endian.
+
+**OVINFO** (`$20-$2F`) names the overlay in bank 1. The CRC is its identity: a program built with `DOOM.MC` knows its
+CRC (the header `uasm.py --header` writes) and loads it only when OVCRC differs. OVINFO reads none (all 0, the name
+spaces) after power-on, FWRESTART, `OOAP_U_EMPTY` or a refused, aborted or reset UCLOAD, and from the moment a
+UCLOAD's transfer opens until its checks pass. DP_CTRL's RESET keeps a loaded overlay's OVINFO, as it keeps bank 1.
 
 **STATUS**
 
@@ -259,6 +269,31 @@ protocol's `E_HANDLE`; an operand's run past its handle's end is the protocol's 
 
 **The mode:** CONTROL's ROUND and SINGLE as they are when the job starts (the plan's question 9).
 
+**A JOB waits while a class transfer is open** (0.3): the front end takes no JOB from the ring while a UCLOAD's
+transfer is open, until its XFERDONE, so a job behind a UCLOAD sees the new overlay, and a job before it ran on the
+old one. (The protocol holds a command back only if it opens a transfer or names the open transfer's handle; UCLOAD's
+has no handle.)
+
+**An overlay's operation** (`$80-$BF`, 0.3) is a JOB like any other: the same record, the same ring and the same
+REPLY. The fields the hardware uses keep their meaning, and the rest are the overlay's:
+
+| Field | For an overlay's operation |
+| --- | --- |
+| A, B, D, their offsets and strides | the three address units, set as for any job; the overlay says what each holds |
+| COUNT | the element counter, 1-65,535; the overlay says what an element is |
+| FLAGS bit 4, PACKED | the hardware's packed halves, as for any job |
+| FLAGS' other bits, PARAM | the overlay's own |
+| FMT | the overlay's meaning, but loaded into the format latch: 8 or more is `E_BADJOB` |
+| SCALAR | the overlay's meaning, but it drives RSEL: more than 7 is `E_BADJOB` |
+| +22-23 | reserved, 0 (`E_BADJOB`) |
+
+Before it runs the card checks, and on a failure replies at once with nothing written: the routine's entry named
+(`E_NOUCODE`); +22-23, COUNT, SCALAR, FMT, PACKED with a format wider than 4 bytes, and an offset's half bit without
+PACKED (`E_BADJOB`); each handle that isn't 0 existing (`E_HANDLE`); and each named operand's whole run, COUNT
+elements from its first by its stride, inside its handle (`E_RANGE`), as for a built-in job. An overlay steps each
+unit at most COUNT elements by its stride; a unit it places by LDPTR (docs/microword.md) is held to its handle on
+every access, and a stride of 0 makes its whole run its first element.
+
 **Exceptions** don't end a job (the plan's question 8): the element is saturated or flushed as the scalar unit
 would, and the job runs on.
 
@@ -282,14 +317,50 @@ may add the exceptions seen, ORed, at +4.
 
 | Bytes | What |
 |---|---|
-| +0 | the bank: 1 (`OOAP_U_OVERLAY`). 0, 2 and 3 are refused with the protocol's `E_PARAM` (the plan's question 5) |
-| +1-3 | reserved, 0 |
-| +4-7 | the image's length in bytes: a bare `.MC` file with bank 1 ([contract (b)](firmware.md#the-mc-file)) |
+| +0 | the bank: 1 (`OOAP_U_OVERLAY`). Anything else is refused with the protocol's `E_PARAM` (the plan's question 5) |
+| +1 | bit 0 `OOAP_U_EMPTY`: empty bank 1 and open no transfer; bits 1-7 reserved, 0 |
+| +2-3 | reserved, 0 |
+| +4-7 | the image's length in bytes, 69-38,400 (`OOAP_U_MIN`, `OOAP_U_MAX`): a bare `.MC` file with bank 1 ([contract (b)](firmware.md#the-mc-file)); 0 with EMPTY |
 
-It opens a transfer to the card, like MEM_WRITE; its REPLY comes when the transfer is open. The transfer's XFERDONE
-carries 0 when the overlay is in, or the protocol's `E_DATA` when the image's magic, bank, lengths or CRC are
-wrong, and then bank 1 is left empty. A new overlay replaces the old one, and the mapping entries for `$80-$BF`
-with it.
+**At the command** the card checks +0, the reserved bits (a set one is `E_PARAM`) and the length. 38,400 is the
+longest header *h* can name with the most words and entries, so a later, longer header at the same version still
+loads; 69 is the shortest file. An `E_PARAM` refusal changes nothing: bank 1, OVINFO and any open transfer are as
+they were. **EMPTY** (+1 bit 0, a length of 0) empties bank 1, sets the entries `$180-$1BF` to the trap and clears
+OVINFO, opens no transfer, and replies 0.
+
+**Otherwise UCLOAD opens a transfer to the card,** like MEM_WRITE; its REPLY comes when the transfer is open. Then:
+
+1. **When the transfer opens,** the card empties bank 1, sets the entries `$180-$1BF` to the trap (`$0001`), and
+   clears OVINFO.
+2. **The words go into bank 1 as they arrive.** No entry points at them yet, so no job can reach them.
+3. **The mapping entries are held back** (at most 512 bytes), and written only after the CRC and every check below
+   have passed; OVINFO is set at the same moment.
+4. **Any refusal, an XABORT, or any reset during the transfer** leaves bank 1 empty, with the trap in every entry.
+
+So no part-loaded overlay ever runs, and a refused file never leaves the old one answering the new one's numbers:
+empty answers `E_NOUCODE`, which a program can see.
+
+**The checks,** in this order, at the transfer's end:
+
+| Check | XFERDONE's status | Reason (`OOAP_UR_*`) |
+| --- | --- | --- |
+| The magic | `E_DATA` | 1 MAGIC |
+| The format's version isn't 2 | `E_DATA` | 2 VERSION |
+| The bank isn't 1 | `E_DATA` | 3 BANK |
+| *h* under 12; *n* 0 or over 4,096; *m* 0 or over 64; *c* not 0; the length isn't exactly what *h*, *n*, *m* and *c* give | `E_DATA` | 4 LENGTHS |
+| The CRC | `E_DATA` | 5 CRC |
+| An entry's index outside `$180-$1BF`, out of order or repeated; a microaddress outside bank 1, or at or past word *n* | `E_DATA` | 6 ENTRIES |
+| A `needs` bit this firmware doesn't know | `E_UCNEED` | 7 NEEDS |
+| *k* more than bank 0's call table holds | `E_UCNEED` | 8 CALLS |
+
+**XFERDONE** carries the protocol's +0-3 (the bytes moved), then **the reason at +4** (`OOAP_UX_REASON`), 0 unless the
+status is `E_DATA` or `E_UCNEED`. Its status is 0 when the overlay is in, the protocol's `E_DATA` (the file is bad) or
+`E_ABORTED`, or the class's `E_UCNEED` (the file is good, but this card's firmware is older than it needs: update
+the card). A host passes the status and the reason on to its caller as they are, and doesn't fold an unknown status
+into a general failure.
+
+A new overlay replaces the old one, and the mapping entries for `$80-$BF` with it. Only one overlay is in bank 1 at a
+time; a program that wants several libraries' microcode assembles them into its one overlay from source.
 
 ## Job operations
 
@@ -345,8 +416,9 @@ STRB 1-127, FTOA's and ATOF's COUNT 1, VGATHER's PARAM its indices' format) are
 | `$43` | `E_OPERR` | an operand out of the operation's domain |
 | `$44` | `E_BADJOB` | an operation the card doesn't know, or bad arguments for it |
 | `$45` | `E_NOUCODE` | the operation's routine isn't in the control store |
+| `$46` | `E_UCNEED` | UCLOAD's XFERDONE: the overlay is good, but this card's firmware is older than it needs (0.3) |
 
-`$46-$7F` are reserved. The protocol's errors (`$01-$3F`) keep their meanings.
+`$47-$7F` are reserved. The protocol's errors (`$01-$3F`) keep their meanings.
 
 ## SELFTEST's class bits
 
@@ -377,6 +449,13 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
   folder with the release's commit, since a committed file can't name the commit it is in.
 
 ## Change log
+
+- **0.3 (2026-12-29, ooap issue 29), decided by the owner:** UCLOAD's +1 bit 0, `OOAP_U_EMPTY`; its reserved bits
+  and +2-3 checked (`E_PARAM`, which changes nothing), and its length 69-38,400; bank 1 emptied when the transfer
+  opens, the words in as they arrive, the entries written only after every check; the checks' order and the reason
+  at XFERDONE's +4; `E_UCNEED` (`$46`) for a good overlay that needs a newer firmware. OVINFO, `$20-$2F`. A JOB waits
+  while a class transfer is open. What JOB's fields mean for an overlay's operation, and its checks. All growth: no
+  existing field, code or register changed meaning.
 
 - **0.2 (2026-12-18, AP7), decided by the owner:** JOB's +21 is FMT, the elements' format (it was reserved, so a 0.1 host's
   JOB means MBF40); +22-23 stay reserved and are checked. JOB's `E_BADJOB` covers ACC and COMPLEX where an

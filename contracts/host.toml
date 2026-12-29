@@ -12,7 +12,7 @@
 [contract]
 name = "host"
 major = 0
-minor = 2
+minor = 3
 prefix = "OOAP_"
 
 [[group]]
@@ -96,6 +96,26 @@ doc = "2 bytes: the microaddress now, 13 bits"
 name = "UBRK"
 value = 0x1C
 doc = "2 bytes: a microcode breakpoint, 13 bits, bit 15 enabling it"
+[[group.item]]
+name = "OVSTAT"
+value = 0x20
+doc = "OVINFO: bit 0, an overlay is loaded (host 0.3)"
+[[group.item]]
+name = "OVREV"
+value = 0x21
+doc = "the loaded overlay's revision"
+[[group.item]]
+name = "OVCALLS"
+value = 0x22
+doc = "2 bytes: the call-table entries it uses"
+[[group.item]]
+name = "OVCRC"
+value = 0x24
+doc = "4 bytes: its file's CRC-32, 0 for none"
+[[group.item]]
+name = "OVNAME"
+value = 0x28
+doc = "8 bytes: its name, padded with spaces"
 [[group.item]]
 name = "TEXT"
 value = 0x40
@@ -506,16 +526,20 @@ doc = "JR_FIRST with no exception"
 
 [[group]]
 id = "ucload"
-title = "UCLOAD's arguments"
+title = "UCLOAD's arguments, its flag and its XFERDONE's reason"
 radix = "dec"
 [[group.item]]
 name = "U_BANK"
 value = 0
-doc = "the overlay's bank: 1 (0, 2 and 3 are refused); +1-3 reserved, 0"
+doc = "the overlay's bank: 1 (anything else is E_PARAM)"
+[[group.item]]
+name = "U_FLAGS"
+value = 1
+doc = "OOAP_U_EMPTY; bits 1-7 and +2-3 reserved and checked (host 0.3)"
 [[group.item]]
 name = "U_LENGTH"
 value = 4
-doc = "4 bytes: the .MC image's length"
+doc = "4 bytes: the .MC image's length, OOAP_U_MIN-OOAP_U_MAX; 0 with EMPTY"
 [[group.item]]
 name = "U_LEN"
 value = 8
@@ -524,6 +548,62 @@ doc = "UCLOAD's LEN"
 name = "U_OVERLAY"
 value = 1
 doc = "the one overlay bank"
+[[group.item]]
+name = "U_EMPTY"
+value = 0x01
+radix = "hex"
+digits = 2
+doc = "U_FLAGS: empty bank 1 and OVINFO, and open no transfer"
+[[group.item]]
+name = "U_MIN"
+value = 69
+doc = "the shortest .MC an overlay can be"
+[[group.item]]
+name = "U_MAX"
+value = 38400
+doc = "the longest UCLOAD takes"
+[[group.item]]
+name = "UX_REASON"
+value = 4
+doc = "UCLOAD's XFERDONE: the reason, after the bytes moved, for E_DATA or E_UCNEED"
+[[group.item]]
+name = "UR_MAGIC"
+value = 1
+doc = "the reason: the magic"
+[[group.item]]
+name = "UR_VERSION"
+value = 2
+doc = "the format's version isn't 2"
+[[group.item]]
+name = "UR_BANK"
+value = 3
+doc = "the bank isn't 1"
+[[group.item]]
+name = "UR_LENGTHS"
+value = 4
+doc = "h, n, m, c or the length"
+[[group.item]]
+name = "UR_CRC"
+value = 5
+doc = "the CRC"
+[[group.item]]
+name = "UR_ENTRIES"
+value = 6
+doc = "a mapping entry"
+[[group.item]]
+name = "UR_NEEDS"
+value = 7
+doc = "a needs bit this firmware doesn't know (E_UCNEED)"
+[[group.item]]
+name = "UR_CALLS"
+value = 8
+doc = "more call-table entries than this firmware has (E_UCNEED)"
+[[group.item]]
+name = "OV_LOADED"
+value = 0x01
+radix = "hex"
+digits = 2
+doc = "OVSTAT's bit 0"
 
 [[group]]
 id = "operations"
@@ -698,6 +778,10 @@ doc = "an operation the card doesn't know, or bad arguments for it"
 name = "E_NOUCODE"
 value = 0x45
 doc = "the operation's routine isn't in the control store"
+[[group.item]]
+name = "E_UCNEED"
+value = 0x46
+doc = "UCLOAD: the overlay is good, but needs a newer firmware (host 0.3)"
 
 [[group]]
 id = "features"

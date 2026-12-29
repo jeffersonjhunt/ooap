@@ -68,7 +68,8 @@ Read, before building any part of it:
 
 - OODOS's device group (`$15`, the plan's APD2), oocc's card path (stage CF) and GW-BASIC's floats on the card: each
   is its own repository's, after its own plan.
-- Game overlays (`WOLF.MC`, `DOOM.MC`): AP10 and later, started by the owner.
+- Game overlays (`WOLF.MC`, `DOOM.MC`): each game's own, written in its port with the SDK's tools (ooap issue 29),
+  not ooap's. ooap ships a small example overlay for its own tests (`ucode/examples/`).
 - Doubles in full (the plan's question 2: not in v1).
 - The Apple IIe mode: the card is idle and out of sight there (section 2).
 
@@ -156,9 +157,10 @@ writes.
   resets the card (DP_CTRL's RESET).
 - **/RESET and DP_CTRL's RESET** reset the scalar unit as CONTROL's RESET does, and the front end as the protocol
   says (the open transfer abandoned, the rings empty, handles and vector memory kept). A job running stops where it
-  is, with no REPLY: the ring that held it is emptied. The overlay in bank 1 is kept.
+  is, with no REPLY: the ring that held it is emptied. A loaded overlay in bank 1 is kept, with its OVINFO; one being
+  loaded (a UCLOAD's transfer open) is abandoned with the transfer, and bank 1 is left empty.
 - **FWRESTART and power-on** empty vector memory and free every handle, and load the control store again from the
-  image marked to boot; bank 1 is empty until the next UCLOAD.
+  image marked to boot; bank 1 is empty, and OVINFO none, until the next UCLOAD.
 - **The interrupt:** STATUS's IRQ is set by a scalar command's DONE or ERR. The scalar unit interrupts while IRQ and
   CONTROL's IEN are both set, shown as DP_ISR's OWN. CONTROL's IACK clears IRQ. A job's end is its REPLY, an event,
   never STATUS's IRQ.
@@ -275,12 +277,17 @@ operations"](../contracts/host.md#job-operations).
 **Order:** jobs run one after another in the ring's order; a job sees every effect of the commands before it, MEM_
 transfers included. FENCE needs nothing more.
 
-**Overlays (UCLOAD):** bank 1 only (the plan's question 5): bank 2 or 3 is refused with `E_PARAM`, and so is
-bank 0, which is the firmware's. UCLOAD opens a transfer of the image's length, like MEM_WRITE; the image is a bare
-`.MC` file with bank 1 (section 9, contract (b)). Its XFERDONE carries 0 once the words and the mapping entries are
-in, or `E_DATA` if its magic, bank, lengths or CRC are wrong; a refused image leaves bank 1 empty, never part
-written. One overlay at a time: a new one replaces the old, and the mapping RAM's `$180-$1BF` (job operations
-`$80-$BF`) are cleared before the new entries go in.
+**Overlays (UCLOAD):** bank 1 only (the plan's question 5): any other bank is refused with `E_PARAM`, bank 0 being
+the firmware's. UCLOAD opens a transfer of the image's length, like MEM_WRITE; the image is a bare `.MC` file with
+bank 1 (section 9, contract (b)). Bank 1 is emptied when the transfer opens, the words go in as they arrive, and the
+mapping entries (`$180-$1BF`, job operations `$80-$BF`) are written only after the file's CRC and every check have
+passed (ooap issue 29). XFERDONE carries 0, `E_DATA` (a bad file) or `E_UCNEED` (a good file that needs a newer
+firmware), with the reason at +4; a refused, aborted or reset load leaves bank 1 empty, never part written.
+`OOAP_U_EMPTY` empties it without a transfer, and OVINFO names what is loaded. One overlay at a time: a new one
+replaces the old. A JOB waits while a class transfer is open, so a job behind a UCLOAD runs on the new overlay. An
+overlay's operation is a JOB like the rest, with the same checks (each operand's whole run inside its handle) and the
+fields' meanings contract (a) gives; it calls bank 0 through the call table only (contract (b)), and may place an
+address unit by LDPTR, held to its handle (docs/microword.md).
 
 **SELFTEST** (the protocol's `$05`): the class's bits are host.md's. **PROPOSED:** each test keeps what it tests:
 vector memory's contents and handles survive its test, and the control store and mapping RAM are checked by their
@@ -370,7 +377,7 @@ IMM · `4` the multiplier's product (placed by MSEL) · `5` the aligner's output
 exponent group). ALIGN: byte shifts of 0–4, left or right, the amount from IMM, the exponent difference or the LZC,
 the bytes shifted out ORed into sticky. MSEL: byte *i* of the mantissa operand latch × byte *j* of the multiplier
 latch, a 16-bit product. VMEM: read or write the 8-byte slot at pointer A, B or D, step by the stride, the packed
-half. HOST: update the flags, write OPBUF or TEXT, set DONE, raise IRQ, clear sticky, end a job's element.
+half, and (LDPTR, ooap issue 29) set a pointer to its start plus a computed index, each pointer held to its handle. HOST: update the flags, write OPBUF or TEXT, set DONE, raise IRQ, clear sticky, end a job's element.
 
 **The encodings** of DSRC, ALIGN, CARRY, MSEL, VMEM and HOST are `tools/microword.py`'s, the one source that the
 microassembler, ooe-6502's engine (by the `microword.h` it writes) and the RTL's package all read. What each code
@@ -477,3 +484,6 @@ the OO-2 as oo-2's `hw/design.md` has them.
   said `E_PARAM`); JOB's FMT; the operations' steps in docs/ref.md's "Jobs".
 - **2026-12-19, AP8's kernel (ooap issue 16), decided by the owner:** section 8's split relaxed (a job's routine
   keeps nothing in R8-R11 across an element's end); the mode reaches the microcode through format 9's exponent.
+- **2026-12-29, ooap issue 29, decided by the owner:** section 4's DP_CTRL RESET during a load; section 7's overlays
+  (bank 1 emptied at the open, the entries written last, `E_UCNEED`, EMPTY, OVINFO, a JOB waiting for an open
+  transfer, the call table, LDPTR); game overlays the games' own.

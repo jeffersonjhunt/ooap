@@ -156,10 +156,10 @@ class Program(Case):
             ray:    seq=CJS next=prim
                     seq=CJP next=ray host=JOBEND
             .mapjob $80 ray
-        """, imports={"prim": 0x0123})
+        """, calls={"prim": uasm.CallEntry("prim", 0x23, 0, [])})
         self.assertEqual(r.mc.bank, 1)
         f = [uw.decode(w) for w in r.mc.words]
-        self.assertEqual((f[0]["BANK"], f[0]["NEXT"]), (0, 0x123))
+        self.assertEqual((f[0]["BANK"], f[0]["NEXT"]), (0, 0x0A3))
         self.assertEqual((f[1]["BANK"], f[1]["NEXT"]), (1, 0))
         self.assertEqual(r.mc.mapping, [(0x180, 0x1000)])
         self.assertEqual(mcfile.parse_mc(mcfile.pack_mc(r.mc), bank=1).words, r.mc.words)
@@ -246,6 +246,156 @@ class Refused(Case):
         self.assertEqual(rc, 1)
         self.assertIn(f"{p}:2: no SEQ instruction NOPE", err.getvalue())
         self.assertFalse((self.src.dir / "out.mc").exists())
+
+
+# -- overlays (ooap issue 29): the call table, the stack, the refusals, the header ------------------------------------
+
+TABLE = {c.name: c for c in (uasm.CallEntry("jargs", 0, 0, ["R8", "R12"]), uasm.CallEntry("jnext", 2, 3, ["R8"]),
+                             uasm.CallEntry("jend", 3, 3, [], returns=False), uasm.CallEntry("norm", 4, 0, ["R9"]),
+                             uasm.CallEntry("toint", 10, 1, ["R9"]), uasm.CallEntry("fstv", 12, 2, ["R9"]))}
+
+
+class Overlays(Case):
+    def overlay(self, body, **kw):
+        return self.asm(".bank 1\n.context job\n" + textwrap.dedent(body), calls=TABLE, **kw)
+
+    def refused_overlay(self, body, *, line, has, **kw):
+        self.refused(".bank 1\n.context job\n" + textwrap.dedent(body), line=line, has=has, calls=TABLE, **kw)
+
+    def test_uasm_refuses_a_call_into_bank_0_outside_the_table(self):
+        # bank 0's whole label file, as uasm --sym writes it: norm's own address, not its table entry
+        self.refused_overlay("""
+            op:     seq=CJS next=prim_norm
+                    seq=CJP next=jend
+            .mapjob $80 op
+        """, line=4, has="isn't a call-table entry", imports={"prim_norm": 0x0100})
+        self.refused(".bank 1\nop: seq=CJP next=idle\n.mapjob $80 op\n", line=2, has="isn't a call-table entry",
+                     imports={"idle": 0x0005})
+        self.overlay("""
+            op:     seq=CJS next=norm
+                    seq=CJP next=jend
+            .mapjob $80 op
+        """, imports={"prim_norm": 0x0100})
+
+    def test_uasm_writes_the_calls_an_overlay_uses(self):
+        r = self.overlay("""
+            op:     seq=CJS next=jargs
+                    seq=CJS next=toint
+                    seq=CJP next=jend
+            .mapjob $80 op
+        """)
+        self.assertEqual(r.mc.calls, 11)                   # toint is entry 10: the highest called + 1
+        self.assertEqual(mcfile.parse_mc(mcfile.pack_mc(r.mc), calls=11).calls, 11)
+        with self.assertRaises(mcfile.LoadError):
+            mcfile.parse_mc(mcfile.pack_mc(r.mc), calls=10)            # a firmware whose table ends at toint's
+        r = self.overlay("op: seq=CJP next=op\n.mapjob $80 op\n")
+        self.assertEqual(r.mc.calls, 0)
+
+    def test_uasm_header_names_the_ops_and_the_crc(self):
+        p = self.src.write("ex.uc", """
+            .bank 1
+            .name ex
+            .revision 4
+            .context job
+            sight:  seq=CJP next=jend
+            walk:   seq=CJP next=jend
+            .mapjob $81 sight
+            .mapjob $80 walk
+        """)
+        calls = self.src.write("calls.sym", uasm.write_calls(TABLE.values()))
+        out, h, inc = self.src.dir / "EX.MC", self.src.dir / "EX.h", self.src.dir / "EX.inc"
+        self.assertEqual(uasm.main([str(p), "--import", str(calls), "-o", str(out), "--header", str(h),
+                                    "--inc", str(inc)]), 0)
+        data = out.read_bytes()
+        crc = int.from_bytes(data[-4:], "little")
+        self.assertEqual(data[16:24], b"EX      ")
+        ht, it = h.read_text(), inc.read_text()
+        for want in ("#define EX_OP_WALK 0x80 ", "#define EX_OP_SIGHT 0x81 ", f"#define EX_CRC 0x{crc:08X}u ",
+                     '#define EX_NAME "EX      "', "#define EX_REVISION 0x04 "):
+            self.assertIn(want, ht)
+        for want in ("EX_OP_WALK = $80 ", "EX_OP_SIGHT = $81 ", f"EX_CRC = ${crc:08X} "):
+            self.assertIn(want, it)
+
+    def test_uasm_refuses_a_call_path_deeper_than_the_stack(self):
+        five = """
+            op:     seq=CJS next=sub1
+                    seq=CJP next=jend
+            sub1:   seq=CJS next=jnext
+                    seq=CRTN
+            .mapjob $80 op
+        """
+        self.overlay(five)                                  # 1 + 1 + jnext's 3: the stack's 5
+        self.refused_overlay("""
+            op:     seq=CJS next=sub1
+                    seq=CJP next=jend
+            sub1:   seq=CJS next=sub2
+                    seq=CRTN
+            sub2:   seq=CJS next=jnext
+                    seq=CRTN
+            .mapjob $80 op
+        """, line=10, has="goes 6 deep")
+        self.refused_overlay("""
+            op:     seq=CJS next=op
+                    seq=CJP next=jend
+            .mapjob $80 op
+        """, line=4, has="calls itself")
+        self.refused("""
+            .context scalar
+            a1:     seq=CJS next=a2
+                    seq=CRTN host=DONE
+            a2:     seq=CJS next=a3
+                    seq=CRTN
+            a3:     seq=CJS next=a4
+                    seq=CRTN
+            a4:     seq=CRTN
+            .map $05 a1
+        """, line=10, has="a scalar routine goes at most 2")
+
+    def test_uasm_refuses_jmap_and_cjv_in_bank_1(self):
+        self.refused_overlay("op: seq=JMAP\n.mapjob $80 op\n", line=3, has="never uses JMAP")
+        self.refused_overlay("op: seq=CJV cond=HOST\n seq=CJP next=jend\n.mapjob $80 op\n", line=3,
+                             has="never uses CJV")
+
+    def test_uasm_sets_needs_bit_0_for_ldptr(self):
+        r = self.overlay("""
+            op:     a=R13 mi=NOP,OR,ZA vmem=LDPTR unit=B
+                    seq=CJP next=jend
+            .mapjob $80 op
+        """)
+        self.assertEqual(r.mc.needs & mcfile.NEED_LDPTR, mcfile.NEED_LDPTR)
+        self.assertEqual(uw.decode(r.mc.words[0])["VMEM"], 15)
+        self.assertEqual(uw.decode(r.mc.words[0])["NEXT"], 2)             # B
+        r = self.overlay("op: vmem=RDB+\n seq=CJP next=jend\n.mapjob $80 op\n")
+        self.assertEqual(r.mc.needs, 0)
+        s = mcfile.Store()
+        s.boot(mcfile.MC(0, 1, [0], [], b"", calls=13))
+        s.known_needs = 0                                   # a card without D6 refuses the first
+        with self.assertRaises(mcfile.LoadError) as cm:
+            s.overlay(mcfile.pack_mc(self.overlay("""
+                op:     a=R13 mi=NOP,OR,ZA vmem=LDPTR unit=D
+                        seq=CJP next=jend
+                .mapjob $80 op
+            """).mc))
+        self.assertEqual(cm.exception.status, mcfile.E_UCNEED)
+        self.refused_overlay("op: a=R13 vmem=LDPTR unit=B seq=CJP next=op\n.mapjob $80 op\n", line=3,
+                             has="can't branch")
+        self.refused_overlay("op: dsrc=IMM imm=3 mi=NOP,OR,DZ vmem=LDPTR unit=A\n.mapjob $80 op\n", line=3,
+                             has="can't branch")
+        self.refused_overlay("op: a=R13 vmem=LDPTR\n.mapjob $80 op\n", line=3, has="unit=A, B or D")
+
+    def test_no_table_entry_ends_a_scalar_command(self):
+        bank0 = pathlib.Path(__file__).resolve().parent.parent / "ucode" / "bank0.uc"
+        r = uasm.assemble(bank0, crom=False)
+        self.assertEqual([c.name for c in r.calls][:4], ["jargs", "jrest", "jnext", "jend"])
+        self.assertEqual(r.mc.calls, len(r.calls))
+        self.refused("""
+            .context scalar
+            fst:    a=s mi=NOP,OR,ZA host=OPBUF
+                    seq=CRTN host=DONE
+            .map $02 fst
+            .org $080
+            .call fst
+        """, line=7, has="ends or writes a scalar command")
 
 
 if __name__ == "__main__":

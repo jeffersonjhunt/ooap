@@ -11,6 +11,7 @@ The skeleton's tests build the firmware image, which takes mpmath (tools/require
 import io
 import pathlib
 import re
+import struct
 import sys
 import tempfile
 import textwrap
@@ -416,6 +417,380 @@ class Skeleton(unittest.TestCase):
         self.assertFalse(card.submit_job(0x10, 5))
         self.assertEqual(card.replies, [(0x7F, 0, 5, usim.NO_EXCEPTION), (0x10, 0x45, 0, usim.NO_EXCEPTION)])
         self.assertEqual(card.status & (usim.ST_JOBS | usim.ST_IDLE), usim.ST_IDLE)
+
+
+# -- overlays (ooap issue 29): UCLOAD through the front end's model, overlay ops, LDPTR -------------------------------
+
+EXAMPLE = UCODE / "examples" / "example.uc"
+INT32 = 4
+
+
+def i32(xs):
+    return b"".join(struct.pack("<i", x) + bytes(4) for x in xs)
+
+
+def from_i32(b):
+    return [struct.unpack_from("<i", b, 8 * i)[0] for i in range(len(b) // 8)]
+
+
+def job(op, count, a=0, aoff=0, b=0, boff=0, d=0, doff=0, stra=1, strb=1, strd=1, flags=0, scalar=0, param=0,
+        fmt=INT32, reserved=0):
+    return struct.pack("<BBHHHHHHHbbbBBBH", op, flags, count, a, aoff, b, boff, d, doff, stra, strb, strd, scalar,
+                       param, fmt, reserved)
+
+
+def ucload(length, bank=1, flags=0, reserved=0):
+    return struct.pack("<BBHI", bank, flags, reserved, length)
+
+
+def load(card, data, chunks=1):
+    """UCLOAD through the ring, the file's bytes in `chunks` writes; returns the XFERDONE."""
+    card.post(usim.UCLOAD_CMD, ucload(len(data)))
+    card.service()
+    step = -(-len(data) // chunks)
+    for i in range(0, len(data), step):
+        card.write_data(data[i:i + step])
+    return card.events[-1]
+
+
+def overlay_source(tmp, text):
+    p = pathlib.Path(tmp) / "o.uc"
+    p.write_text(".bank 1\n.context job\n" + f'.include "{UCODE}/names.uc"\n' + textwrap.dedent(text))
+    return p
+
+
+@unittest.skipUnless(HAVE_MPMATH, "no mpmath")
+class Overlays(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import make_fw
+        cls.image, r0, _ = make_fw.build(1)
+        cls.idle = r0.symbols["idle"]
+        cls.calls = {c.name: c for c in r0.calls}
+        cls.example = uasm.assemble(EXAMPLE, calls=cls.calls)
+        cls.data = mcfile.pack_mc(cls.example.mc)
+
+    def card(self, data=None):
+        c = usim.Card(self.image)
+        if data is not None:
+            self.assertEqual(load(c, data), ("XFERDONE", 0, len(data), 0))
+        return c
+
+    def assemble(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            return mcfile.pack_mc(uasm.assemble(overlay_source(tmp, text), calls=self.calls).mc)
+
+    TABLE = [-50, -3, 0, 7, 19, 40, 1000]
+    KEYS = [19, -50, 1000, 5, -51, 2000, 0]
+
+    def bsearch(self, c, keys=None):
+        keys = keys or self.KEYS
+        c.mem_alloc(1, len(self.TABLE) + 1)
+        c.mem_write(1, i32([len(self.TABLE)] + self.TABLE))
+        c.mem_alloc(2, len(keys))
+        c.mem_write(2, i32(keys))
+        c.mem_alloc(3, len(keys))
+        return job(0x80, len(keys), a=2, b=1, strb=0, d=3)
+
+    def want(self, keys=None):
+        return [self.TABLE.index(k) if k in self.TABLE else -1 for k in keys or self.KEYS]
+
+    def test_an_example_overlay_runs_under_usim(self):
+        c = self.card(self.data)
+        c.post(usim.JOB_CMD, self.bsearch(c))
+        c.service()
+        self.assertEqual(c.replies, [(0x80, 0, len(self.KEYS), usim.NO_EXCEPTION)])
+        self.assertEqual(from_i32(c.mem_read(3)), self.want())
+        xs, ys = [1, -5, 2 ** 31 - 1, -2 ** 31, 123456789, 0], [2, 5, 1, -1, -987654321, 0]
+        for h, v in ((4, xs), (5, ys), (6, [0] * 6)):
+            c.mem_alloc(h, 6)
+            c.mem_write(h, i32(v))
+        c.post(usim.JOB_CMD, job(0x81, 6, a=4, b=5, d=6))
+        c.service()
+        # exact; past INT32's range saturated, with the first such element's OPERR
+        self.assertEqual(from_i32(c.mem_read(6)), [3, 0, 2 ** 31 - 1, -2 ** 31, 123456789 - 987654321, 0])
+        self.assertEqual(c.replies[-1], (0x81, 0x43, 6, 2))
+
+    def test_an_overlay_op_serves_a_scalar_command_at_jnext(self):
+        c = self.card(self.data)
+        keys = self.KEYS * 4
+        rec = struct.unpack("<BBHHHHHHHbbbBBBH", self.bsearch(c, keys))
+        status, ((a, b, d), bounds) = c.overlay_job_check(rec)
+        self.assertIsNone(status)
+        self.assertTrue(c.submit_job(0x80, len(keys), a, b, d, fmt=INT32, bounds=bounds))
+        c.run(lambda k: k.job.done == 3, 20000)
+        r3 = exact.encode(exact.MBF40, Fraction(-1234567, 256))
+        c.command(0x01, regsel=0x30, fmt=exact.MBF40, opbuf=r3)
+        c.run(lambda k: not k.status & usim.ST_BUSY, 20000)
+        self.assertIsNotNone(c.job, "served at a jnext, before the job's end")
+        self.assertLess(c.job.done, len(keys))
+        c.run(lambda k: k.job is None, 1 << 20)
+        self.assertEqual(c.replies[-1], (0x80, 0, len(keys), usim.NO_EXCEPTION))
+        self.assertEqual(from_i32(c.mem_read(3)), self.want(keys))          # the walk's state kept across it
+        self.assertEqual((c.mant.ram[3], usim.sext(c.exp.ram[3], 12), c.signs[3]), usim.unpack(exact.MBF40, r3))
+
+    def test_fst_served_at_jnext_from_the_deepest_allowed_call_returns(self):
+        # D = A through fldv and fstv, with jnext called from a subroutine: 1 + 1 + jnext's 3, the stack's 5
+        deep = self.assemble("""
+            op:     seq=CJS next=jargs
+            loop:   seq=CJS next=fldv
+                    seq=CJS next=fstv
+                    host=ENDEL
+                    seq=CJS next=step
+                    seq=CJP cond=CZERO next=jend
+                    seq=CJP next=loop
+            step:   seq=CJS next=jnext
+                    seq=CRTN
+            .mapjob $80 op
+        """)
+        c = self.card(deep)
+        xs = list(range(-6, 6))
+        c.mem_alloc(1, len(xs))
+        c.mem_write(1, i32(xs))
+        c.mem_alloc(2, len(xs))
+        status, ((a, b, d), bounds) = c.overlay_job_check(
+            struct.unpack("<BBHHHHHHHbbbBBBH", job(0x80, len(xs), a=1, d=2)))
+        c.submit_job(0x80, len(xs), a, b, d, fmt=INT32, bounds=bounds)
+        c.run(lambda k: k.job.done == 2, 20000)
+        c.mant.ram[5], c.exp.ram[5], c.signs[5] = 300 << 31, 9, 0              # 300: past INT8's range
+        c.command(0x02, regsel=0x05, fmt=exact.INT8, opbuf=bytes(8))           # FST's deepest path: toint, denorm
+        c.run(lambda k: not k.status & usim.ST_BUSY, 20000)
+        self.assertIsNotNone(c.job)
+        self.assertEqual((c.opbuf[0], c.errcode), (127, 0x08))                 # saturated, OPERR
+        c.run(lambda k: k.job is None, 1 << 20)
+        self.assertEqual(c.replies[-1], (0x80, 0, len(xs), usim.NO_EXCEPTION))
+        self.assertEqual(from_i32(c.mem_read(2)), xs)
+        self.assertEqual(c.upc, self.idle)                                      # back in the idle loop
+
+    def test_a_new_overlay_takes_away_the_old_ops(self):
+        c = self.card(self.data)
+        only = self.assemble("op: seq=CJP next=jend\n.mapjob $81 op\n")
+        self.assertEqual(load(c, only)[1], 0)
+        c.mem_alloc(1, 1)
+        c.post(usim.JOB_CMD, job(0x80, 1, a=1, d=1))
+        c.post(usim.JOB_CMD, job(0x81, 1, a=1, d=1))
+        c.service()
+        self.assertEqual([r[:2] for r in c.replies], [(0x80, usim.E_NOUCODE), (0x81, 0)])
+
+    def test_ucload_reports_why_it_refused(self):
+        good = bytearray(self.data)
+
+        def fixed(b):
+            b = bytearray(b)
+            b[-4:] = struct.pack("<I", mcfile.crc32(bytes(b[:-4])))
+            return bytes(b)
+
+        cases = {mcfile.R_MAGIC: fixed(b"OOAPMX" + good[6:]), mcfile.R_VERSION: fixed(good[:6] + b"\x03" + good[7:]),
+                 mcfile.R_BANK: fixed(good[:7] + b"\x00" + good[8:]),
+                 mcfile.R_LENGTHS: fixed(good[:9] + b"\x0B" + good[10:]),
+                 mcfile.R_CRC: bytes(good[:-1]) + bytes([good[-1] ^ 1])}
+        entries = 48 + 9 * len(self.example.mc.words)
+        cases[mcfile.R_ENTRIES] = fixed(good[:entries] + struct.pack("<H", 0x17F) + good[entries + 2:])
+        cases[mcfile.R_NEEDS] = fixed(good[:28] + struct.pack("<I", 0x3) + good[32:])
+        cases[mcfile.R_CALLS] = fixed(good[:24] + struct.pack("<H", 14) + good[26:])
+        for reason, data in cases.items():
+            c = self.card(self.data)
+            status = mcfile.E_UCNEED if reason in (mcfile.R_NEEDS, mcfile.R_CALLS) else mcfile.E_DATA
+            self.assertEqual(load(c, data), ("XFERDONE", status, len(data), reason), reason)
+            self.assertEqual(c.store.ovinfo, bytes(8) + b" " * 8)
+        # at the command: +0 not 1, a reserved bit, a length outside 69-38,400: E_PARAM, and nothing changes
+        for args in (ucload(len(good), bank=0), ucload(len(good), bank=2), ucload(len(good), flags=0x02),
+                     ucload(len(good), reserved=1), ucload(68), ucload(38401), ucload(5, flags=1)):
+            c = self.card(self.data)
+            before = c.store.ovinfo
+            c.post(usim.UCLOAD_CMD, args)
+            c.service()
+            self.assertEqual((c.events[-1], c.xfer, c.store.ovinfo), (("REPLY", 0x30, mcfile.E_PARAM), None, before))
+        c = self.card()
+        self.assertEqual(load(c, bytes(69)), ("XFERDONE", mcfile.E_DATA, 69, mcfile.R_MAGIC))   # the least it takes
+
+    def test_ucload_empty_clears_bank_1_and_ovinfo(self):
+        c = self.card(self.data)
+        self.assertEqual(c.store.ovinfo[0], 1)
+        c.post(usim.UCLOAD_CMD, ucload(0, flags=mcfile.U_EMPTY))
+        c.post(usim.JOB_CMD, job(0x80, 1))
+        c.service()
+        self.assertEqual(c.events[-1], ("REPLY", 0x30, 0))
+        self.assertIsNone(c.xfer)
+        self.assertEqual(c.store.ovinfo, bytes(8) + b" " * 8)
+        self.assertEqual(c.store.cstore[0x1000:], [0] * 4096)
+        self.assertEqual(c.replies, [(0x80, usim.E_NOUCODE, 0, usim.NO_EXCEPTION)])
+
+    def test_ovinfo_names_the_loaded_overlay(self):
+        c = self.card(self.data)
+        self.assertEqual(c.store.ovinfo, bytes([1, 1]) + struct.pack("<H", self.example.mc.calls) + self.data[-4:]
+                         + b"EXAMPLE ")
+
+    def test_a_reset_keeps_the_overlay_and_fwrestart_empties_it(self):
+        c = self.card(self.data)
+        c.dp_reset()
+        c.reset()                                               # CONTROL's RESET too
+        self.assertEqual(c.store.ovinfo[4:], self.data[-4:] + b"EXAMPLE ")
+        c.post(usim.JOB_CMD, self.bsearch(c))
+        c.service()
+        self.assertEqual(from_i32(c.mem_read(3)), self.want())
+        c.fwrestart()
+        self.assertEqual(c.store.ovinfo, bytes(8) + b" " * 8)
+        self.assertEqual(c.store.cstore[0x1000:], [0] * 4096)
+        c.post(usim.JOB_CMD, job(0x80, 1))
+        c.service()
+        self.assertEqual(c.replies[-1][:2], (0x80, usim.E_NOUCODE))
+
+    def test_ucload_aborted_or_reset_mid_transfer_leaves_bank_1_empty(self):
+        for how in ("xabort", "dp_reset"):
+            c = self.card(self.data)
+            c.post(usim.UCLOAD_CMD, ucload(len(self.data)))
+            c.service()
+            c.write_data(self.data[:len(self.data) // 2])
+            getattr(c, how)()
+            self.assertIsNone(c.xfer)
+            self.assertEqual(c.store.cstore[0x1000:], [0] * 4096, how)
+            self.assertTrue(all(c.store.mapping[i] == mcfile.NO_ROUTINE for i in mcfile.OVERLAY_MAP), how)
+            self.assertEqual(c.store.ovinfo, bytes(8) + b" " * 8, how)
+            if how == "xabort":
+                self.assertEqual(c.events[-1], ("XFERDONE", mcfile.E_ABORTED, len(self.data) // 2, 0))
+
+    def test_a_job_behind_ucload_waits_for_its_xferdone(self):
+        c = self.card()
+        jobrec = self.bsearch(c)
+        c.post(usim.UCLOAD_CMD, ucload(len(self.data)))
+        c.post(usim.JOB_CMD, jobrec)
+        c.service()
+        c.write_data(self.data[:-100])          # every word in, the entries and the CRC still to come
+        c.service()
+        self.assertEqual(c.replies, [], "the JOB ran while the transfer was open")
+        self.assertEqual(c.ring[0][0], usim.JOB_CMD)
+        c.write_data(self.data[-100:])
+        self.assertEqual(c.events[-1][:2], ("XFERDONE", 0))
+        c.service()
+        self.assertEqual(c.replies, [(0x80, 0, len(self.KEYS), usim.NO_EXCEPTION)])
+        self.assertEqual(from_i32(c.mem_read(3)), self.want())
+
+    def test_a_stale_overlay_runs_on_a_moved_bank_0(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            moved = pathlib.Path(tmp)
+            for f in UCODE.glob("*.uc"):
+                text = f.read_text().replace(".org $100", ".org $180").replace(".org $300", ".org $400")
+                (moved / f.name).write_text(text)
+            r1 = uasm.assemble(moved / "bank0.uc", crom=False)
+        r0 = uasm.assemble(UCODE / "bank0.uc", crom=False)
+        self.assertNotEqual(r0.symbols["norm"], r1.symbols["norm"])
+        self.assertNotEqual(r0.symbols["fstv"], r1.symbols["fstv"])
+        self.assertEqual([(c.name, c.addr) for c in r0.calls], [(c.name, c.addr) for c in r1.calls])
+        for bank0 in (self.image, r1.mc):
+            c = usim.Card(bank0)
+            self.assertEqual(load(c, self.data)[1], 0)         # built against the first bank 0's calls.sym
+            for h, v in ((4, [7, -9]), (5, [8, 2]), (6, [0, 0])):
+                c.mem_alloc(h, 2)
+                c.mem_write(h, i32(v))
+            c.post(usim.JOB_CMD, job(0x81, 2, a=4, b=5, d=6))
+            c.post(usim.JOB_CMD, self.bsearch(c))
+            c.service()
+            self.assertEqual(from_i32(c.mem_read(6)), [15, -7])
+            self.assertEqual(from_i32(c.mem_read(3)), self.want())
+
+    def test_overlay_op_front_end_checks(self):
+        c = self.card(self.data)
+        c.mem_alloc(1, 4)
+        c.mem_alloc(2, 4)
+        cases = [(job(0x80, 4, a=1, aoff=1, d=2), mcfile.E_RANGE),            # a run past its handle's end
+                 (job(0x80, 1, a=1, aoff=4, d=2), mcfile.E_RANGE),            # a first element past it
+                 (job(0x80, 3, a=1, aoff=0, stra=-1, d=2), mcfile.E_RANGE),   # backwards, before its start
+                 (job(0x80, 1, a=9, d=2), mcfile.E_HANDLE),
+                 (job(0x80, 1, a=1, d=2, reserved=1), usim.E_BADJOB),
+                 (job(0x80, 0, a=1, d=2), usim.E_BADJOB),
+                 (job(0x80, 1, a=1, d=2, scalar=8), usim.E_BADJOB),
+                 (job(0x80, 1, a=1, d=2, fmt=8), usim.E_BADJOB),
+                 (job(0x80, 1, a=1, d=2, fmt=7, flags=0x10), usim.E_BADJOB),   # PACKED with MBF64's 8 bytes
+                 (job(0x80, 1, a=1, aoff=0x8000, d=2), usim.E_BADJOB),         # a half bit without PACKED
+                 (job(0x90, 1, a=1, d=2), usim.E_NOUCODE)]
+        for rec, status in cases:
+            c.post(usim.JOB_CMD, rec)
+        c.service()
+        self.assertEqual([r[1:3] for r in c.replies], [(s, 0) for _, s in cases])
+        c.replies.clear()
+        c.post(usim.JOB_CMD, job(0x81, 4, a=1, b=1, d=2))         # the whole handle: runs
+        c.post(usim.JOB_CMD, job(0x81, 4, a=1, aoff=3, stra=-1, b=1, d=2))
+        c.service()
+        self.assertEqual([r[1] for r in c.replies], [0, 0])
+
+
+class LDPTR(unittest.TestCase):
+    """LDPTR and the bounded address units (docs/microword.md, "VMEM"), word by word: a job whose B is a handle
+    of 6 elements from slot 40, with R13 the Y that LDPTR takes."""
+
+    def program(self, *words):
+        return usim.Card(mcfile.MC(0, 0, [uw.encode(w) for w in words] + [0], [(0x101, 0)], b""))
+
+    LD = {"A": 13, "MI": uw.slice_i("NOP", "OR", "ZA"), "VMEM": uw.VMEM["LDPTR"], "NEXT": 2}
+    READ = ({"VMEM": uw.VMEM["RDB"]}, {"DSRC": uw.DSRC["VMEM"], "B": 14, "MI": uw.slice_i("RAMF", "OR", "DZ"),
+                                       "EI": uw.slice_i("RAMF", "OR", "DZ"), "MSEL": uw.SGN["XBAR"]})
+    WRITE = ({"A": 15, "MI": uw.slice_i("NOP", "OR", "ZA"), "VMEM": uw.VMEM["WRB"]},)
+
+    def run_words(self, y, words, packed=False, stride=1, before=()):
+        c = self.program(*before, self.LD, *words)
+        per = 2 if packed else 1
+        c.mant.ram[13] = y & usim.M_MASK
+        c.mant.ram[15], c.exp.ram[15], c.signs[15] = 77, 40, 0
+        for i in range(8 * per):                    # the handle's elements, and its neighbours: value 100 + i
+            slot, half = divmod(38 * per + i, per)
+            v = struct.pack("<i", 100 + i)
+            c.vmem[8 * slot + 4 * half:8 * slot + 4 * half + (4 if packed else 8)] = v + (b"" if packed else bytes(4))
+        c.submit_job(0x01, 1, b=(41 * per, stride), flags=0x10 if packed else 0, fmt=INT32,
+                     bounds=((0, 0), (40 * per, 6 * per), (0, 0)))
+        c.fmt_latch = INT32                         # as the front end's JMAP sets it
+        for _ in range(len(before) + 1 + len(words)):
+            c.step()
+        return c
+
+    def value(self, c):
+        return -c.mant.ram[14] if c.signs[14] else c.mant.ram[14]
+
+    def test_ldptr_reads_the_record_it_names(self):
+        for y in (0, 3, 4):
+            c = self.run_words(y, self.READ)
+            self.assertEqual((self.value(c), c.job.status), (100 + 3 + y, 0), y)   # the job's start, slot 41, + y
+        c = self.run_words(-1, self.READ)
+        self.assertEqual(self.value(c), 102)                                      # its handle's first element
+
+    def test_ldptr_outside_the_handle_reads_0_writes_nothing_and_reports_operr(self):
+        c = self.run_words(5, self.READ)
+        self.assertEqual((self.value(c), c.job.status, c.job.first), (0, 0x43, 0))
+        mem = bytes(self.run_words(0, ()).vmem)
+        c = self.run_words(5, self.WRITE)
+        self.assertEqual((bytes(c.vmem), c.job.status), (mem, 0x43))              # the neighbour slot 46 kept
+        c = self.run_words(4, self.WRITE)
+        self.assertEqual(struct.unpack_from("<i", c.vmem, 8 * 45)[0], 77)         # inside: written
+        self.assertEqual(c.job.status, 0)
+        # an LDPTR inside again clears it
+        c = self.run_words(2, self.READ, before=({"A": 12, "MI": uw.slice_i("NOP", "OR", "ZA"),
+                                                  "VMEM": uw.VMEM["LDPTR"], "NEXT": 2},))
+        self.assertEqual(self.value(c), 105)
+
+    def test_ldptr_edges(self):
+        # Y against the handle: 6 elements (12 packed) from the job's start, the handle's second slot
+        for packed in (False, True):
+            per = 2 if packed else 1
+            size = 6 * per
+            start = per                             # the start's element in the handle
+            for y, inside in ((-1 - start, False), (-start, True), (size - 1 - start, True), (size - start, False),
+                              (2 ** 15, False), (2 ** 16 + 2, False), (2 ** 39 - 1, False), (-2 ** 39, False),
+                              (2 ** 15 - start + 1, False), (2 ** 16 - start, False)):
+                with self.subTest(packed=packed, y=y):
+                    c = self.run_words(y, self.READ, packed=packed)
+                    want = 100 + 2 * per + start + y if inside else 0
+                    self.assertEqual((self.value(c), c.job.status), (want, 0 if inside else 0x43))
+                    mem = bytes(self.run_words(0, (), packed=packed).vmem)
+                    c = self.run_words(y, self.WRITE, packed=packed)
+                    if inside:
+                        self.assertNotEqual(bytes(c.vmem), mem)
+                    else:
+                        self.assertEqual((bytes(c.vmem), c.job.status), (mem, 0x43))
+            # a negative stride: from the handle's first element a step back leaves it, and a read gives 0
+            c = self.run_words(-start, ({"VMEM": uw.VMEM["RDB+"]},) + self.READ, packed=packed, stride=0xFF)
+            self.assertEqual((self.value(c), c.job.status), (0, 0x43))
+            c = self.run_words(1 - start, ({"VMEM": uw.VMEM["RDB+"]},) + self.READ, packed=packed, stride=0xFF)
+            self.assertEqual((self.value(c), c.job.status), (100 + 2 * per, 0))
 
 
 if __name__ == "__main__":

@@ -229,7 +229,7 @@ before any consumer takes it (the plan's question 15).
 
 **Control store map (8K words)**
 
-The control store is 8K × 72, split into two 4K banks by the BANK bit. Bank 0 holds the resident math microcode: the card's firmware image, filled from its flash at power-on. Bank 1 is an overlay that a program loads for itself by UCLOAD (`WOLF.MC`, `DOOM.MC` and so on), the way a Super FX cartridge carried its own code.
+The control store is 8K × 72, split into two 4K banks by the BANK bit. Bank 0 holds the resident math microcode: the card's firmware image, filled from its flash at power-on. Bank 1 is an overlay that a program loads for itself by UCLOAD, the way a Super FX cartridge carried its own code. The overlay is the program's own (ooap issue 29): a game writes its overlay with the SDK's tools and ships it in its bundle; ooap ships only a small example (`ucode/examples/`) for its tests.
 
 *Bank 0: resident (the firmware image)*
 
@@ -244,17 +244,17 @@ The control store is 8K × 72, split into two 4K banks by the BANK bit. Bank 0 h
 | `$0E00`–`$0EFF` | Signal and text | FFTPASS, BITREV, FTOA, ATOF |
 | `$0F00`–`$0FFF` | Debug and self-test | Register and flag dump, breakpoint handler, microcode checksum, SELFTEST's slice tests |
 
-*Bank 1: overlays (one loaded at a time; job opcodes `$80`–`$BF`)*
+*Bank 1: overlays (one loaded at a time; job opcodes `$80`–`$BF`). Each is its program's own, not ooap's: the rows below are examples of what a program's overlay might hold.*
 
 | Overlay | Example code that lives here |
 | --- | --- |
-| `WOLF.MC` (first) | `RAYCAST`: per-column setup from `finetangent`, the DDA loop over x and y intercepts with tile fetch, door half-tile hits from `doorposition[]`, push-wall offsets, `CalcHeight` (FixedByFrac rotate + one divide), texture column and side. `SPRITEPROJ`: the `TransformActor` math for every actor in one job. Later, a builder that writes scaled-column draw commands straight into a list for the video card |
-| `DOOM.MC` (second) | `WALLCOLS`: `R_RenderSegLoop` column math (texture column, `dc_iscale`, top/bottom stepping). `PLANEROWS`: `R_MapPlane` with its height cache. `SPRITEPROJ` for `R_ProjectSprite`. Exact `R_PointToAngle` / `R_PointToDist` through `SlopeDiv` + `tantoangle`. Batched game-logic helpers such as `P_InterceptVector` and `P_AproxDistance` |
+| `WOLF.MC` (Wolfenstein's port) | `RAYCAST`: per-column setup from `finetangent`, the DDA loop over x and y intercepts with tile fetch, door half-tile hits from `doorposition[]`, push-wall offsets, `CalcHeight` (FixedByFrac rotate + one divide), texture column and side. `SPRITEPROJ`: the `TransformActor` math for every actor in one job. Later, a builder that writes scaled-column draw commands straight into a list for the video card |
+| `DOOM.MC` (DOOM's port) | `WALLCOLS`: `R_RenderSegLoop` column math (texture column, `dc_iscale`, top/bottom stepping). `PLANEROWS`: `R_MapPlane` with its height cache. `SPRITEPROJ` for `R_ProjectSprite`. Exact `R_PointToAngle` / `R_PointToDist` through `SlopeDiv` + `tantoangle`. Batched game-logic helpers such as `P_InterceptVector` and `P_AproxDistance` |
 | Others (examples) | `AMP.MC` for OO-Amp: windowed FFT, magnitude, log scaling, peak hold. `DEMO.MC` for video demos: Mandelbrot row iteration, 3D transform + perspective divide, plasma tables |
 
 **Bank rules**
 
-- Overlay code calls bank-0 primitives freely; bank 0 never calls into bank 1. The sequencer's return stack gets a 1-bit bank stack beside it so far calls return to the right bank.
+- Overlay code calls bank 0 through the call table at `$0080`–`$00FF` only, never a routine's own address, so a firmware update keeps every shipped overlay working (ooap issue 29; contracts/firmware.md); bank 0 never calls into bank 1. The sequencer's return stack gets a 1-bit bank stack beside it so far calls return to the right bank.
 - The mapping table is SRAM (512 × 13: one entry per scalar opcode, one per job opcode), filled from the firmware image. Each overlay file carries entries for opcodes `$80`–`$BF` only, so an overlay brings its own entry points.
 - **One overlay bank** (the plan's question 5): 8K words, bank 1 the only overlay, so BANK stays one bit. UCLOAD's bank 2 and 3 are refused.
 - Loading a 4K overlay moves about 36 KB through DP_DATA, by DMA a word a cycle: a few milliseconds. Load it when a program starts, not per frame.
@@ -290,8 +290,8 @@ design's choices:
 
 **Job opcodes:** the table is [contracts/host.md, "Job operations"](../contracts/host.md#job-operations), `$01`
 VCOPY to `$7F` SYNC; the OO-1's numbers are kept, so the mapping RAM's layout is unchanged. `$80`–`$BF` are an
-overlay's: the game overlays' `$80` RAYCAST, `$81` WALLCOLS and `$82` PLANEROWS are `WOLF.MC`'s and `DOOM.MC`'s
-own (see Game workloads). The OO-1's `$F0` and `$F1`, HOSTIN and HOSTOUT, are gone: data moves by the protocol.
+overlay's, numbered by each overlay as it likes: a game's port might put RAYCAST or WALLCOLS there in its own
+`WOLF.MC` or `DOOM.MC` (see Game workloads). The OO-1's `$F0` and `$F1`, HOSTIN and HOSTOUT, are gone: data moves by the protocol.
 
 ## Host interface
 
@@ -588,6 +588,14 @@ The discrete card comes to roughly 165–175 ICs on three boards. All counts are
 
 Every change to the microword after AP8's kernel runs is recorded here, with why: the FPGA and discrete builds
 depend on it.
+
+- **2026-12-29, ooap issue 29 (D6), decided by the owner:** VMEM's reserved code 15 is LDPTR: the unit NEXT's low
+  2 bits name (1 A, 2 B, 3 D) ← its job start + Y, Y the mantissa's 40-bit two's complement, checked at full width
+  against its handle, with no multiply by the stride. Every address unit keeps its handle's bounds and an outside
+  bit: while it is set a read gives 0 and a write is dropped, each with OPERR. **Why:** no microword could point a
+  unit at a computed index, so no overlay could walk a table (DOOM's BSP, Wolfenstein's tile map, any tree), and
+  VGATHER couldn't be written in microcode. It is an addition: a reserved code gets a meaning, and nothing else in the
+  word changes. A file that uses it sets its `.MC`'s `needs` bit 0. docs/microword.md, "VMEM".
 
 - **2026-12-06, AP2:** moved from oo-2 (`hw/expansion/ooap-design.md`, with its history) and rewritten for the OO-2.
   Dropped: the OO-1's bus, its register window's job ring, VADDR, VDATA and UCODE, the memory range, the option ROM,

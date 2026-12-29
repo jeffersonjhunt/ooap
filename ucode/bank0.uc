@@ -3,11 +3,13 @@
 ; ("Control store map"): each block is a file, included here in address order, as AP8 writes it.
 ;
 ; AP8 writes it a group at a time (the plan's section 6). Group 1 (ooap issue 16): the kernel, the primitives, and
-; FLD and FST, the scalar entries that run the primitives over the FLD vectors.
+; FLD and FST, the scalar entries that run the primitives over the FLD vectors; and the call table (ooap issue
+; 29), with fldv and fstv, FLD's and FST's job-safe entries.
 
         .bank 0
-        .revision 1
+        .revision 2
 
         .include "kernel.uc"
+        .include "calls.uc"
         .include "prim.uc"
         .include "sfloat.uc"
