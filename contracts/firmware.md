@@ -121,14 +121,19 @@ block, that jumps (CJP) to its routine (`ucode/calls.uc`): one microcycle a call
   Am2910's stack is 5 deep, and a push when it is full silently writes over the top (docs/microword.md, "SEQ"), so
   `uasm.py` works out from the words how deep each entry goes, and refuses an overlay operation whose deepest call
   path, through the table's depths, goes past 5. The depth is what the entry pushes, below the overlay's own call
-  into it.
-- **A scalar routine goes at most 2 deep** (`uasm.py` refuses a deeper one in bank 0), so `jnext`, which serves one,
-  has a fixed depth: 3.
+  into it. **The frozen table is `contracts/calls.sym`,** the last release's `calls.sym`, copied there at each
+  release: `make_fw.py` refuses a bank 0 whose table breaks it (an entry moved, renamed or gone, deeper, changing
+  more, or changed in whether it returns), and new entries go after it.
+- **A scalar routine goes at most 2 deep, and changes only what `jnext` lists** (`uasm.py` refuses one that doesn't,
+  in bank 0), so `jnext`, which serves one, has a fixed depth, 3, and fixed changes: never R12-R15, a pointer or
+  the counter, which an overlay's job keeps across it.
 - **Every entry is job-safe:** none reaches HOST DONE, TEXT or OPBUF (`uasm.py` refuses one that does), since those end
   or write a *scalar* command and an overlay's operation is a job. A scalar command served at `jnext` is the one
   exception, and is its own.
-- **What an entry changes** an overlay keeps nothing in across the call. The register rules are docs/microword.md's:
-  R12-R15 are the job's, kept across `jnext`; R8-R11 are anyone's within an element.
+- **What an entry changes** an overlay keeps nothing in across the call: the registers, Q, sticky, the flags, the
+  format latch, the ROM index, the multiplier's latches (`ma`, `mb`), the Am2910's counter (`ct`, loaded by LDCT or
+  counted by RPCT) and the pointers. The register rules are docs/microword.md's: R12-R15 are the job's, kept across
+  `jnext`; R8-R11 are anyone's within an element.
 - **`calls.sym`** (`make_fw.py --calls`, `uasm.py --calls`) lists each entry: its name, its address, its depth and
   what it changes, and `noreturn` for `jend`. An overlay is assembled against it (`uasm.py --import calls.sym`), and
   the kernel's names (RM, RW, RJ, the error bits) are `ucode/names.uc`, which an overlay includes.
@@ -141,7 +146,7 @@ At bank 0's revision 2 (`ucode/` at host 0.3), as `calls.sym` gives it:
 | 0 | `jargs` | 0 | R8, R12, sticky, the format latch | a job's first call: its arguments into RJ (R12), then `jrest` |
 | 1 | `jrest` | 0 | R8, sticky, the format latch | RM from RJ, the format latch from the job's FMT, sticky clear |
 | 2 | `jnext` | 3 | R0-R7, R8-R11, Q, sticky, the flags, the format latch, the ROM index, the multiplier's latches | an element's end, or a step of a walk: a waiting scalar command served, then `jrest` |
-| 3 | `jend` | – (noreturn) | – | the job ends: its REPLY. Branched to (CJP) from the operation's top level, never called |
+| 3 | `jend` | 3 (noreturn) | as `jnext` | the job ends: its REPLY, after a waiting scalar command is served. Branched to (CJP) from the operation's top level, never called (`uasm.py` refuses a CJS to it); its depth and changes are what the branch to it may use, as `calls.sym` gives them |
 | 4 | `norm` | 0 | R9, the flags | RW normalized (its mantissa not 0) |
 | 5 | `round` | 0 | R9, R10, sticky, the flags | RW rounded by RM's mode |
 | 6 | `range` | 0 | R9, the flags | RW held to MBF's range: OVF, UNF |

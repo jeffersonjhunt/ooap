@@ -10,6 +10,10 @@ OUTDIR/ap-<major>.<minor>.<build>.fw, the version the host contract's in contrac
 the tree as it is, for tests and work in progress, and is never released. It loads the image back as a card would
 (mcfile.py) before it writes it. --mc writes the bare `.MC` too: what a consumer vendors as `ap.mc`. --calls writes
 the call table's symbols, calls.sym, that an overlay assembles against (uasm.py --import).
+
+The call table is held to the frozen one, contracts/calls.sym (the last release's, copied there at each release):
+an entry keeps its number and name, and its depth and what it changes only shrink; new entries go at the end. A
+build that breaks it is refused, since it would break the overlays already shipped against that table.
 """
 
 import argparse
@@ -24,6 +28,7 @@ import uasm  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "ucode" / "bank0.uc"
+FROZEN = pathlib.Path("contracts") / "calls.sym"
 
 
 def host_version(tree=ROOT):
@@ -34,10 +39,16 @@ def host_version(tree=ROOT):
     return v
 
 
-def build(build_no, source=SOURCE, tree=ROOT):
-    """(image bytes, the assembly's Result, (major, minor))."""
+def build(build_no, source=SOURCE, tree=ROOT, frozen=None):
+    """(image bytes, the assembly's Result, (major, minor)). frozen is the frozen call table's file, by default
+    the tree's contracts/calls.sym; a table that breaks it raises ValueError."""
     version = host_version(tree)
     r = uasm.assemble(source)
+    frozen = pathlib.Path(tree) / FROZEN if frozen is None else pathlib.Path(frozen)
+    if frozen.is_file():
+        broken = uasm.check_frozen(r.calls, uasm.read_calls(frozen))
+        if broken:
+            raise ValueError(f"the call table breaks {frozen.name}, the frozen one: " + "; ".join(broken))
     image = mcfile.pack_fw(r.mc, version, build_no)
     fw = mcfile.parse_fw(image)
     if (fw.mc.words, fw.mc.mapping, fw.mc.crom) != (r.mc.words, r.mc.mapping, r.mc.crom):

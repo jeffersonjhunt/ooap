@@ -8,6 +8,7 @@ another major, and a vendored file changed after its MANIFEST.
 
 import contextlib
 import hashlib
+import importlib.util
 import io
 import pathlib
 import re
@@ -36,7 +37,7 @@ def git(repo, *args):
 def make_repo(path, versions=VERSIONS, tag="ooap-0.1"):
     """A repository with what make_vendor.py reads: VERSIONS, host.toml and a vectors folder; tagged (annotated,
     so a tag object has to be peeled to its commit)."""
-    (path / "contracts").mkdir(parents=True)
+    (path / "contracts").mkdir(parents=True, exist_ok=True)
     (path / "contracts" / "VERSIONS").write_text(versions)
     shutil.copy(ROOT / "contracts" / "host.toml", path / "contracts" / "host.toml")
     (path / "vectors" / "edge").mkdir(parents=True)
@@ -122,6 +123,32 @@ class MakeVendor(Fixture):
         self.assertIn("#define OOAP_UW_SEQ_SHIFT 68", h)
         man = check_pin.parse_manifest((out / "MANIFEST").read_text())
         self.assertEqual(sorted(man["files"]), ["microword.h"])
+
+    @unittest.skipUnless(importlib.util.find_spec("mpmath"), "no mpmath: crom.py needs it")
+    def test_make_vendor_vendors_the_firmware_part(self):
+        # what ooe-6502's engine and the SDK take: bank 0 as the release's tree builds it, its call table, and the
+        # constant ROM, the same bytes ap.mc carries
+        import crom
+        import make_fw
+        import mcfile
+        import uasm
+        repo = self.root / "with-firmware"
+        repo.mkdir()
+        for d in ("tools", "ucode", "ref"):
+            shutil.copytree(ROOT / d, repo / d, ignore=shutil.ignore_patterns("__pycache__", "test_*.py"))
+        (repo / "contracts").mkdir()
+        shutil.copy(ROOT / "contracts" / "calls.sym", repo / "contracts" / "calls.sym")
+        make_repo(repo)
+        out = self.root / "firmware-only"
+        make_vendor.make(repo, "ooap-0.1", ["firmware"], out)
+        _, r, _ = make_fw.build(0)
+        self.assertEqual((out / "ap.mc").read_bytes(), mcfile.pack_mc(r.mc))
+        self.assertEqual((out / "calls.sym").read_text(), uasm.write_calls(r.calls, r.mc.revision))
+        self.assertEqual((out / "crom.bin").read_bytes(), crom.to_bytes(crom.image()[0]))
+        self.assertEqual(mcfile.parse_mc((out / "ap.mc").read_bytes()).crom, (out / "crom.bin").read_bytes())
+        man = check_pin.parse_manifest((out / "MANIFEST").read_text())
+        self.assertEqual(sorted(man["files"]), ["ap.mc", "calls.sym", "crom.bin"])
+        self.passes(pin_text(git(repo, "rev-parse", "HEAD")), tree=repo, vendored=out)
 
     def test_refuses_a_tree_away_from_its_tag(self):
         repo = self.root / "moved"

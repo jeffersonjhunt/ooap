@@ -10,6 +10,9 @@ new or empty. It gets, of what the release has:
 - vectors: vectors/, the small set, as committed;
 - gwbasic: gwbasic/, contract (d)'s data (from AP4);
 - microword: microword.h, the microword's fields and codes, made by the tree's microword.py (from AP6);
+- firmware: ap.mc, bank 0's bare `.MC` file; calls.sym, its call table's symbols, which an overlay assembles
+  against; and crom.bin, the constant ROM's bytes (the same as ap.mc's), all made by the tree's make_fw.py and
+  crom.py at the release (from ooap-0.6, contracts/firmware.md);
 
 and in the copied folders' Markdown, a relative link to something the copy doesn't hold (a README's ../contracts/)
 points at the file in the public repository at the release's commit, or becomes plain text if the tree has none;
@@ -20,18 +23,20 @@ check_pin.py holds the folder to it (docs/plan.md, section 4). The standard libr
 
 import argparse
 import hashlib
+import os
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import check_pin  # noqa: E402
 import gen_host  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PARTS = ("headers", "vectors", "gwbasic", "microword")
+PARTS = ("headers", "vectors", "gwbasic", "microword", "firmware")
 PUBLIC = "https://github.com/jeffersonjhunt/ooap/blob"   # the public repository, where a vendored link points
 # A Markdown link: inline, [text](target), or a reference's definition, [label]: target.
 LINK = re.compile(r"(?P<text>!?\[[^\]]*\])\((?P<target>[^)\s]+)\)|^(?P<label>\s*\[[^\]]+\]:[ \t]*)(?P<ref>\S+)",
@@ -95,6 +100,23 @@ def fix_links(tree, outdir, commit):
             md.write_text(fixed)
 
 
+def run_tool(tree, name, *args):
+    r = subprocess.run([sys.executable, "-I", str(tree / "tools" / name), *args], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise VendorError(f"{name}: {r.stderr.strip() or 'failed'}")
+
+
+def firmware(tree, release, outdir):
+    """ap.mc, calls.sym and crom.bin, by the tree's own tools at the release; the image make_fw.py writes beside
+    them is the card's, not a part. crom.bin must be the bytes ap.mc carries."""
+    with tempfile.TemporaryDirectory() as tmp:
+        run_tool(tree, "make_fw.py", "--build", "0", "--release", release, "--mc", str(outdir / "ap.mc"),
+                 "--calls", str(outdir / "calls.sym"), tmp)
+    run_tool(tree, "crom.py", "--bin", str(outdir / "crom.bin"), "--listing", os.devnull)
+    if not (outdir / "ap.mc").read_bytes()[:-4].endswith((outdir / "crom.bin").read_bytes()):
+        raise VendorError("crom.bin isn't the constant ROM ap.mc carries")
+
+
 def make(tree, release, parts, outdir):
     tree, outdir = pathlib.Path(tree), pathlib.Path(outdir)
     commit = release_commit(tree, release)
@@ -105,7 +127,9 @@ def make(tree, release, parts, outdir):
     except check_pin.PinError as e:
         raise VendorError(str(e)) from None
     available = {"headers": (tree / "contracts" / "host.toml").is_file(), "vectors": (tree / "vectors").is_dir(),
-                 "gwbasic": (tree / "gwbasic").is_dir(), "microword": (tree / "tools" / "microword.py").is_file()}
+                 "gwbasic": (tree / "gwbasic").is_dir(), "microword": (tree / "tools" / "microword.py").is_file(),
+                 "firmware": all((tree / f).is_file() for f in ("tools/make_fw.py", "tools/crom.py",
+                                                                 "ucode/calls.uc"))}
     if parts is None:
         parts = [p for p in PARTS if available[p]]
     for p in parts:
@@ -126,6 +150,8 @@ def make(tree, release, parts, outdir):
                             str(outdir / "microword.h"), "--commit", commit], capture_output=True, text=True)
         if r.returncode != 0:
             raise VendorError(f"microword.py: {r.stderr.strip() or 'failed'}")
+    if "firmware" in parts:
+        firmware(tree, release, outdir)
     for p in ("vectors", "gwbasic"):
         if p in parts:
             shutil.copytree(tree / p, outdir / p)

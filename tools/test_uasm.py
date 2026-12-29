@@ -7,6 +7,7 @@ A source that reads the constant ROM takes mpmath (tools/requirements.txt), as c
 """
 
 import pathlib
+import re
 import sys
 import tempfile
 import textwrap
@@ -351,6 +352,47 @@ class Overlays(Case):
             .map $05 a1
         """, line=10, has="a scalar routine goes at most 2")
 
+    def test_uasm_header_names_are_c_and_ca65_identifiers(self):
+        r = self.overlay("""
+            .name ex
+            .walk:  seq=CJP next=jend
+            sight.near: seq=CJP next=jend
+            .mapjob $80 .walk
+            .mapjob $81 sight.near
+        """)
+        h, inc = uasm.make_headers(r, mcfile.pack_mc(r.mc))
+        self.assertIn("#define EX_OP__WALK 0x80 ", h)
+        self.assertIn("#define EX_OP_SIGHT_NEAR 0x81 ", h)
+        self.assertIn("EX_OP_SIGHT_NEAR = $81 ", inc)
+        for line in h.splitlines() + inc.splitlines():
+            m = re.match(r"#define (\S+) |(\w\S*) = ", line)
+            if m:
+                self.assertRegex(m.group(1) or m.group(2), r"^[A-Za-z_][A-Za-z0-9_]*$")
+        r = self.overlay("""
+            .name ex
+            a.b:    seq=CJP next=jend
+            a_b:    seq=CJP next=jend
+            .mapjob $80 a.b
+            .mapjob $81 a_b
+        """)
+        with self.assertRaisesRegex(ValueError, r"both make EX_OP_A_B"):
+            uasm.make_headers(r, mcfile.pack_mc(r.mc))
+
+    def test_uasm_refuses_an_op_that_cannot_reply(self):
+        # each shape never reaches jend, so its job never replies and holds the ring for ever
+        self.refused_overlay("op: seq=CJS next=jargs\n seq=CRTN\n.mapjob $80 op\n", line=5,
+                             has="can return (a CRTN at its top level)")
+        self.refused_overlay("op: seq=CJS next=jargs\n seq=JZ\n.mapjob $80 op\n", line=5,
+                             has="can reach $1001, JZ or an empty word")
+        self.refused_overlay("""
+            op:     seq=CJS next=jargs
+                    seq=CJP cond=Z next=far
+            .org $010
+            far:    seq=CJP next=jend
+            .mapjob $80 op
+        """, line=8, has="can reach $1002, JZ or an empty word")    # Z clear: on past the last word into the gap
+        self.overlay("op: seq=CJS next=jargs\n seq=CJP next=jend\n.mapjob $80 op\n")
+
     def test_uasm_refuses_jmap_and_cjv_in_bank_1(self):
         self.refused_overlay("op: seq=JMAP\n.mapjob $80 op\n", line=3, has="never uses JMAP")
         self.refused_overlay("op: seq=CJV cond=HOST\n seq=CJP next=jend\n.mapjob $80 op\n", line=3,
@@ -396,6 +438,42 @@ class Overlays(Case):
             .org $080
             .call fst
         """, line=7, has="ends or writes a scalar command")
+
+    def test_uasm_counts_the_counter_among_an_entrys_changes(self):
+        # an entry that loads the Am2910's counter, or counts it down, changes it: an overlay can't keep a loop's
+        # count there across the call
+        r = self.asm("""
+            .bank 0
+            four:   seq=LDCT count=3
+            lp:     seq=RPCT next=lp
+                    seq=CRTN
+            down:   seq=RPCT next=down
+                    seq=CRTN
+            none:   seq=CRTN
+            .org $080
+            .call four
+            .call down
+            .call none
+        """)
+        self.assertEqual([(c.name, "ct" in c.changes) for c in r.calls],
+                         [("four", True), ("down", True), ("none", False)])
+        text = uasm.write_calls(r.calls)
+        self.assertIn("four = $0080 depth=0 changes=ct\n", text)
+        self.assertEqual({n: "ct" in c.changes for n, c in uasm.read_calls(self.src.write("c.sym", text)).items()},
+                         {"four": True, "down": True, "none": False})
+
+    def test_uasm_refuses_a_scalar_routine_that_changes_more_than_jnext_lists(self):
+        # a scalar command served at an overlay's jnext must leave what the job keeps: R12-R15, the pointers and
+        # the counter
+        for word, what in (("a=s b=R12 mi=RAMF,OR,ZA", "R12"), ("vmem=RDA+", "ptrA"), ("seq=LDCT count=2", "ct")):
+            with self.subTest(what=what):
+                self.refused(f"""
+                    .bank 0
+                    cmd:    {word}
+                            seq=CRTN host=DONE
+                    .map $01 cmd
+                """, line=5, has=f"changes {what}, which jnext doesn't list")
+        self.asm(".bank 0\ncmd: a=s b=R9 mi=RAMF,OR,ZA\n seq=CRTN host=DONE\n.map $01 cmd\n")
 
 
 if __name__ == "__main__":
