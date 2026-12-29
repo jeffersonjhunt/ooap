@@ -75,11 +75,12 @@ CONTEXTS = ("any", "scalar", "job", "common")
 STACK_DEPTH = 5                 # the Am2910's (docs/microword.md, "SEQ")
 SCALAR_DEPTH_CAP = 2            # the deepest a scalar routine may go, so that jnext's depth is fixed
 NAME_CHARS = re.compile(r"^[A-Z][A-Z0-9_]{0,7}$")
+IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")      # a name both C and ca65 take
 # what a scalar routine served at jnext (CJV) may change: the scalar unit's scratch, the host's registers, the
 # latches (docs/microword.md, "A job's arguments...", 2)
 SERVED_CHANGES = {"R0-R7", "R8", "R9", "R10", "R11", "Q", "sticky", "flags", "fmt", "rom", "ma", "mb"}
 CHANGE_ORDER = ["R0-R7"] + [f"R{i}" for i in range(16)] + ["Q", "sticky", "flags", "fmt", "rom", "ma", "mb",
-                                                            "ptrA", "ptrB", "ptrD"]
+                                                            "ct", "ptrA", "ptrB", "ptrD"]
 FOLLOWED = {"CONT", "CJP", "CJS", "CRTN", "JZ", "CJV", "JMAP", "LDCT", "RPCT"}
 
 
@@ -122,11 +123,13 @@ class CallEntry:
 
 class Summary:
     """What uasm knows of a routine from its words: its depth, what it changes, the words reached that end or write
-    a scalar command, whether it can return (a CRTN reached), and whether it can end the job instead."""
+    a scalar command, whether it can return (a CRTN reached), whether it can end the job instead, and whether it
+    can reach JZ or an empty word (the reset, which never replies: `resets`, the first such word)."""
 
     def __init__(self):
         self.depth, self.changes, self.scalar_words = 0, set(), set()
         self.returns = self.ends = False
+        self.resets = None
 
 
 def strip_comment(text):
@@ -684,6 +687,8 @@ class Assembler:
             out.add("ptr" + vmem[2])
         elif vmem == "LDPTR":
             out.add("ptr" + "?ABD"[f["NEXT"] & 3])
+        if SEQ_NAME[f["SEQ"]] in ("LDCT", "RPCT"):
+            out.add("ct")                   # the Am2910's counter: loaded, or counted down
         if align == "LDMA":
             out.add("ma")
         elif align == "LDMB":
@@ -719,6 +724,7 @@ class Assembler:
             f = self.fields.get(a)
             if f is None:                   # an empty word: JZ, the reset
                 s.ends = True
+                s.resets = s.resets if s.resets is not None else a
                 continue
             s.changes |= self.word_changes(f)
             if (f["HOST"] & 7) in (uw.HOST["DONE"], uw.HOST["TEXT"], uw.HOST["OPBUF"]):
@@ -761,6 +767,8 @@ class Assembler:
                     todo.append(nxt)
             else:                           # JZ and JMAP: the reset, or a job's dispatch, never back here
                 s.ends = True
+                if seq == "JZ" and s.resets is None:
+                    s.resets = a
         self.walking.discard(start)
         self.memo[start] = s
         return s
@@ -776,11 +784,16 @@ class Assembler:
         if self.bank == 0:
             for index, addr in maps:
                 if index < 0x100 and addr != mcfile.NO_ROUTINE:
-                    d = self.summary(addr).depth
-                    if d > SCALAR_DEPTH_CAP:
-                        ln, label = self.map_labels[index]
-                        self.err(ln, f"scalar command ${index:02X}'s {label} goes {d} deep: a scalar routine goes "
-                                     f"at most {SCALAR_DEPTH_CAP}, so jnext, which serves one, has a fixed depth")
+                    s = self.summary(addr)
+                    ln, label = self.map_labels[index]
+                    if s.depth > SCALAR_DEPTH_CAP:
+                        self.err(ln, f"scalar command ${index:02X}'s {label} goes {s.depth} deep: a scalar routine "
+                                     f"goes at most {SCALAR_DEPTH_CAP}, so jnext, which serves one, has a fixed depth")
+                    extra = s.changes - SERVED_CHANGES
+                    if extra:
+                        ch = ", ".join(x for x in CHANGE_ORDER if x in extra)
+                        self.err(ln, f"scalar command ${index:02X}'s {label} changes {ch}, which jnext doesn't list "
+                                     "as what a served command changes: an overlay's job keeps those across jnext")
             for i, (ln, label, pc) in enumerate(self.call_words):
                 s = self.summary(pc)
                 if s.scalar_words:
@@ -790,9 +803,18 @@ class Assembler:
                 calls.append(CallEntry(label, i, s.depth, s.changes, s.returns))
         else:
             for index, addr in maps:
-                d = self.summary(addr).depth
+                s = self.summary(addr)
+                d = s.depth
+                ln, label = self.map_labels[index]
+                op = f"job operation ${index - 0x100:02X}'s {label}"
+                if s.returns:
+                    self.err(ln, f"{op} can return (a CRTN at its top level): an operation is dispatched, not "
+                                 "called, so it has nothing to return to and never replies; end it with "
+                                 "seq=CJP next=jend")
+                if s.resets is not None:
+                    self.err(ln, f"{op} can reach ${s.resets:04X}, JZ or an empty word: the reset, so the job "
+                                 "never replies and holds the ring")
                 if d > STACK_DEPTH:
-                    ln, label = self.map_labels[index]
                     self.err(ln, f"job operation ${index - 0x100:02X}'s {label} goes {d} deep through its calls: "
                                  f"the Am2910's stack holds {STACK_DEPTH}, and a push past it writes over the top")
         return calls
@@ -868,14 +890,45 @@ def write_calls(calls, revision=None):
     return "\n".join(out) + "\n"
 
 
+def check_frozen(calls, frozen):
+    """What breaks the frozen call table (contracts/calls.sym, the last release's): a list of reasons, empty when
+    the new table only shrinks or grows at its end. An entry keeps its number and name, its depth and what it
+    changes may only shrink, and one that returns keeps returning (contracts/firmware.md, "The call table")."""
+    new = {c.addr: c for c in calls}
+    out = []
+    for f in sorted(frozen.values(), key=lambda c: c.addr):
+        c = new.get(f.addr)
+        if c is None or c.name != f.name:
+            out.append(f"entry {f.addr} was {f.name}, and is now " + (c.name if c else "gone"))
+            continue
+        if c.depth > f.depth:
+            out.append(f"entry {f.addr} ({f.name}) goes {c.depth} deep, past its frozen {f.depth}")
+        more = set(c.changes) - set(f.changes)
+        if more:
+            out.append(f"entry {f.addr} ({f.name}) now changes "
+                       + ", ".join(x for x in CHANGE_ORDER if x in more) + ", which its frozen line doesn't list")
+        if c.returns != f.returns:
+            out.append(f"entry {f.addr} ({f.name}) " + ("now returns" if c.returns else "no longer returns"))
+    return out
+
+
 def make_headers(r, data):
     """(NAME.h, NAME.inc): an overlay's operations by their labels' names, its name, revision, calls and CRC."""
     name = r.mc.name.decode().strip()
     if not name:
         raise ValueError("--header and --inc take the overlay's .name")
     crc = int.from_bytes(data[-4:], "little")
-    items = [(f"{name}_OP_{label.upper()}", op, 2, f"job operation ${op:02X}: {label}")
-             for op, label in sorted(r.ops.items())]
+    items, seen = [], {}
+    for op, label in sorted(r.ops.items()):
+        # a label may hold `.`, which neither C nor ca65 takes in a name: it becomes `_`
+        ident = f"{name}_OP_{label.upper().replace('.', '_')}"
+        if not IDENT_RE.match(ident):
+            raise ValueError(f"job operation ${op:02X}'s label {label} makes {ident}, not a C or ca65 name")
+        if ident in seen:
+            raise ValueError(f"job operations ${seen[ident][0]:02X} ({seen[ident][1]}) and ${op:02X} ({label}) "
+                             f"both make {ident}: rename one")
+        seen[ident] = (op, label)
+        items.append((ident, op, 2, f"job operation ${op:02X}: {label}"))
     items += [(f"{name}_REVISION", r.mc.revision, 2, "the overlay's revision: OVREV"),
               (f"{name}_CALLS", r.mc.calls, 4, "the call-table entries it uses: OVCALLS"),
               (f"{name}_CRC", crc, 8, "the CRC-32 of its .MC file: OVCRC reads it while this overlay is loaded")]

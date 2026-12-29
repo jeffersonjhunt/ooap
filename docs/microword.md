@@ -193,7 +193,9 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
 - **A file that uses it says so:** `needs` bit 0 in its `.MC` header ([contracts/firmware.md](../contracts/firmware.md)),
   which `uasm.py` sets for any word with VMEM 15, so a card without LDPTR refuses it with `E_UCNEED`.
 - **Its cost:** a 2-bit decode of NEXT, gated by VMEM 15; the full-width check is Y's top 24 bits all equal to its
-  sign, a 17-bit add of the start and a 17-bit compare with the size, and a compare on every access. A "× stride"
+  sign, leaving Y 17 bits signed; the start less the handle's first element is 17 bits unsigned (a packed handle has
+  up to 2^17 elements), so their sum is an 18-bit signed add, and its check an 18-bit compare with 0 and the size;
+  and a compare on every access. A "× stride"
   would have been an 8 × 17-bit multiply in one microcycle, more parts than the discrete build has room for, which is
   why there is none.
 
@@ -255,7 +257,9 @@ AP8 (ooap issue 16) adds:
 **The call table** (ooap issue 29), `$0080-$00FF` (`ucode/calls.uc`): an overlay's interface to bank 0, an entry a
 word that jumps to its routine. Its entries, their stack depths and what each changes are [contracts/firmware.md,
 "The call table"](../contracts/firmware.md#the-call-table). Two rules bind bank 0's microcode: no entry reaches HOST
-DONE, TEXT or OPBUF, and no scalar routine goes more than 2 deep on the stack, so `jnext` has a fixed depth (3).
+DONE, TEXT or OPBUF, and no scalar routine goes more than 2 deep on the stack or changes more than `jnext` lists
+(never R12-R15, a pointer or the Am2910's counter), so `jnext` has a fixed depth (3) and fixed changes. The table
+only shrinks against `contracts/calls.sym`, the frozen one.
 `fldv` and `fstv` (`ucode/sfloat.uc`) are FLD's and FST's job-safe entries, through pointers A and D; FLD and FST
 share their format code with them (`fldcvt`, `fstcvt`).
 

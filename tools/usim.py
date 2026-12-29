@@ -547,23 +547,45 @@ class Card:
             return E_BADJOB, None
         if not packed and any(off & 0x8000 for h, off in ((ha, aoff), (hb, boff), (hd, doff)) if h):
             return E_BADJOB, None
+        if any(h and h not in self.handles for h in (ha, hb, hd)):
+            return mcfile.E_HANDLE, None
+        ptrs, bounds = self.job_addresses(j)
+        for h, (index, stride), (lo, size) in zip((ha, hb, hd), ptrs, bounds):
+            first, last = index - lo, index - lo + (count - 1) * sext(stride, 8)
+            if h and not (0 <= first < size and 0 <= last < size):
+                return mcfile.E_RANGE, None
+        return None, (ptrs, bounds)
+
+    def job_addresses(self, j):
+        """Each operand's first element as an index into vector memory, with PACKED's halves (slot x 2 + half),
+        its stride, and its handle's bounds (handle 0: none, so its unit starts outside)."""
+        flags, ha, aoff, hb, boff, hd, doff, stra, strb, strd = j[1], *j[3:12]
+        packed = bool(flags & 0x10)
         per = 2 if packed else 1
         ptrs, bounds = [], []
         for h, off, stride in ((ha, aoff, stra), (hb, boff, strb), (hd, doff, strd)):
-            if not h:
-                ptrs.append((0, stride & 0xFF))
-                bounds.append((0, 0))
-                continue
-            if h not in self.handles:
-                return mcfile.E_HANDLE, None
-            slot, slots = self.handles[h]
+            slot, slots = self.handles.get(h, (0, 0)) if h else (0, 0)
             first = (off & 0x7FFF) * per + (off >> 15 if packed else 0)
-            last = first + (count - 1) * stride
-            if not (0 <= first < slots * per and 0 <= last < slots * per):
-                return mcfile.E_RANGE, None
-            ptrs.append((slot * per + first, stride & 0xFF))
+            ptrs.append((slot * per + first if h else 0, stride & 0xFF))
             bounds.append((slot * per, slots * per))
-        return None, (ptrs, bounds)
+        return ptrs, bounds
+
+    def builtin_job_check(self, args):
+        """A built-in operation's checks before it runs, in docs/spec.md's order ("Running a job"): ref/jobs.py's
+        `E_BADJOB`, then `E_NOUCODE` (its routine isn't loaded), then ref/jobs.py's `E_HANDLE` and `E_RANGE` (each
+        operand's whole run inside its handle), over the handles' sizes. The status of its refusal, or None, and
+        the pointers and bounds."""
+        from ref import jobs as J
+        jj = J.Job.unpack(args)
+        if jj.op not in J.SHAPES or J.badjob(jj):
+            return E_BADJOB, None
+        if 0x100 + jj.op not in self.store.named:
+            return E_NOUCODE, None
+        memory = {h: bytes(8 * slots) for h, (slot, slots) in self.handles.items()}
+        status = J.check(jj, memory)
+        if status is not None:
+            return status, None
+        return None, self.job_addresses(struct.unpack("<BBHHHHHHHbbbBBBH", args))
 
     def ring_job(self, args, max_cycles):
         j = struct.unpack("<BBHHHHHHHbbbBBBH", args)
@@ -575,10 +597,11 @@ class Card:
                 return
             (a, b, d), bounds = setup
         else:
-            a, b, d = ((j[4] + self.handles.get(j[3], (0, 0))[0], j[9] & 0xFF),
-                       (j[6] + self.handles.get(j[5], (0, 0))[0], j[10] & 0xFF),
-                       (j[8] + self.handles.get(j[7], (0, 0))[0], j[11] & 0xFF))
-            bounds = None
+            status, setup = self.builtin_job_check(args)
+            if status is not None:
+                self.replies.append((op, status, 0, NO_EXCEPTION))
+                return
+            (a, b, d), bounds = setup
         if self.submit_job(op, count, a, b, d, flags, scalar, param, fmt, bounds):
             self.run(lambda c: c.job is None, max_cycles)
 

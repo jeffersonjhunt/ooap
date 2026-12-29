@@ -27,6 +27,13 @@ Overlays (ooap issue 29, decided by the owner 2026-12-29): ooap's part, for ooap
   last word; sets `needs` bit 0 for LDPTR.
 - **`usim.py`:** a small model of the front end (handles, the ring, UCLOAD's transfer and checks, an overlay
   operation's checks), the bounded units and LDPTR, and `--overlay`.
+- **The review's follow-ups** (ooap issue 31): `make_vendor.py`'s `firmware` part, `ap.mc`, `calls.sym` and
+  `crom.bin`, by the release's own tools; OVINFO read only with `OOAP_F_OVERLAYS`; `uasm.py` refuses an overlay
+  op that can't reply (a top-level CRTN, JZ, or an empty word), counts the Am2910's counter (`ct`) among an entry's
+  changes, refuses a scalar routine that changes more than `jnext` lists, and makes the header's names C and ca65
+  identifiers; `make_fw.py` holds the call table to the frozen `contracts/calls.sym`; `usim.py` checks and
+  addresses a built-in job from the ring as the front end does; `jend`'s row and LDPTR's cost (18-bit sums) put
+  right.
 - **`ucode/examples/example.uc`:** a small general overlay, EXAMPLE.MC, for the tests: a binary search (LDPTR, a
   loop, `jnext` at each step) and an exact integer add through the call table.
 

@@ -228,6 +228,29 @@ class Programs(unittest.TestCase):
             return usim.Card(self.mc)
         return usim.Card(mcfile.MC(0, 0, words, [], b""))
 
+    def test_usim_ring_job_checks_a_built_in_jobs_handles_and_runs(self):
+        # a built-in job from the ring is checked and addressed as the card's front end does (R30-6): here the
+        # program's $01, a copy, standing for VCOPY
+        c = self.card()
+        c.mem_alloc(1, 2)
+        c.mem_write(1, struct.pack("<4i", 10, 20, 30, 40))       # packed: 4 elements, two a slot
+        c.mem_alloc(2, 2)
+        before = bytes(c.vmem)
+        c.post(usim.JOB_CMD, job(0x01, 2, a=1, d=9))              # to a handle that isn't there
+        c.post(usim.JOB_CMD, job(0x01, 3, a=1, d=2))              # 3 elements: past the handles' 2 slots
+        c.post(usim.JOB_CMD, job(0x01, 1, a=1, d=2, doff=0x8000))  # a half bit without PACKED
+        c.service()
+        self.assertEqual([r[:3] for r in c.replies], [(1, mcfile.E_HANDLE, 0), (1, mcfile.E_RANGE, 0),
+                                                       (1, usim.E_BADJOB, 0)])
+        self.assertEqual(bytes(c.vmem), before)                    # nothing written: slot 0 kept
+        c.replies.clear()
+        # PACKED: A's element 3 (slot 1's high half) to D's element 1 (slot 0's high half)
+        c.post(usim.JOB_CMD, job(0x01, 1, a=1, aoff=0x8001, d=2, doff=0x8000, flags=0x10))
+        c.service()
+        self.assertEqual(c.replies[-1][:2], (1, 0))
+        self.assertEqual(struct.unpack("<4i", c.mem_read(2)), (0, 40, 0, 0))
+        self.assertEqual(struct.unpack("<4i", c.mem_read(1)), (10, 20, 30, 40))
+
     def test_cond_reads_the_last_cycles_flags(self):
         nop_or_d = uw.slice_i("NOP", "OR", "DZ")
         words = [uw.encode({"SEQ": uw.SEQ["CJP"], "COND": uw.COND["Z"], "NEXT": 5, "MI": nop_or_d,

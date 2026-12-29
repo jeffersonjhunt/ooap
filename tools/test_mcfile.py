@@ -262,6 +262,33 @@ class Firmware(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("no tag ooap-no-such-tag", err.getvalue())
 
+    def test_make_fw_refuses_a_call_table_that_grows_past_the_frozen_one(self):
+        import make_fw
+        import uasm
+        frozen = (ROOT / "contracts" / "calls.sym").read_text()
+        self.assertEqual(uasm.check_frozen(self.result.calls, uasm.read_calls(ROOT / "contracts" / "calls.sym")),
+                         [])                                       # today's build holds to the record
+        last = frozen.splitlines()[-1]
+        broken = {"deeper": frozen.replace("jnext = $0082 depth=3", "jnext = $0082 depth=2"),
+                  "changes more": frozen.replace("norm = $0084 depth=0 changes=R9,flags",
+                                                 "norm = $0084 depth=0 changes=flags"),
+                  "renamed": frozen.replace("zero = $0087", "clear = $0087"),
+                  "gone": frozen + "later = $00FF depth=0 changes=-\n",
+                  "now returns": frozen.replace("mb noreturn", "mb")}
+        held = {"shrinks": frozen.replace("toint = $008A depth=1", "toint = $008A depth=2"),
+                "grows at its end": frozen.replace(last + "\n", "")}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "calls.sym"
+            for why, text in broken.items():
+                with self.subTest(why):
+                    path.write_text(text)
+                    with self.assertRaisesRegex(ValueError, "breaks calls.sym, the frozen one"):
+                        make_fw.build(3, frozen=path)
+            for why, text in held.items():
+                with self.subTest(why):
+                    path.write_text(text)
+                    self.assertEqual(make_fw.build(3, frozen=path)[0], self.image)
+
 
 if __name__ == "__main__":
     unittest.main()

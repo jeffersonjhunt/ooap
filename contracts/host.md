@@ -65,10 +65,13 @@ effect.
 
 A two-byte or four-byte register is little-endian.
 
-**OVINFO** (`$20-$2F`) names the overlay in bank 1. The CRC is its identity: a program built with `DOOM.MC` knows its
-CRC (the header `uasm.py --header` writes) and loads it only when OVCRC differs. OVINFO reads none (all 0, the name
-spaces) after power-on, FWRESTART, `OOAP_U_EMPTY` or a refused, aborted or reset UCLOAD, and from the moment a
-UCLOAD's transfer opens until its checks pass. DP_CTRL's RESET keeps a loaded overlay's OVINFO, as it keeps bank 1.
+**OVINFO** (`$20-$2F`) names the overlay in bank 1. **It has meaning only when DP_FEATURES' `OOAP_F_OVERLAYS` is set:**
+a card without overlays (an older firmware among them) may read anything there, `$FF` on a bus with nothing driving it,
+which would look like "loaded", so a host tests the bit first and reads OVINFO only then. The CRC is its identity: a
+program built with `DOOM.MC` knows its CRC (the header `uasm.py --header` writes) and loads it only when OVCRC differs.
+OVINFO reads none (all 0, the name spaces) after power-on, FWRESTART, `OOAP_U_EMPTY` or a refused, aborted or reset
+UCLOAD, and from the moment a UCLOAD's transfer opens until its checks pass. DP_CTRL's RESET keeps a loaded overlay's
+OVINFO, as it keeps bank 1.
 
 **STATUS**
 
@@ -457,7 +460,8 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
   opens, the words in as they arrive, the entries written only after every check; the checks' order and the reason
   at XFERDONE's +4; `E_UCNEED` (`$46`) for a good overlay that needs a newer firmware. OVINFO, `$20-$2F`. A JOB waits
   while a class transfer is open. What JOB's fields mean for an overlay's operation, and its checks. All growth: no
-  existing field, code or register changed meaning.
+  existing field, code or register changed meaning. OVINFO has meaning only when `OOAP_F_OVERLAYS` is set (ooap
+  issue 31).
 
 - **0.2 (2026-12-18, AP7), decided by the owner:** JOB's +21 is FMT, the elements' format (it was reserved, so a 0.1 host's
   JOB means MBF40); +22-23 stay reserved and are checked. JOB's `E_BADJOB` covers ACC and COMPLEX where an
