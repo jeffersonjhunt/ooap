@@ -347,9 +347,10 @@ class Programs(unittest.TestCase):
 
     def test_usim_a_vmem_write_in_format_8_writes_bytes_4_to_7_alone(self):
         # format 8, INT32HI, is bytes 4-7 of a slot (a packed half's 4 bytes); 9 and 11-15 write nothing
+        # (with PACKED, the high half; and, R41-3, the low half, where format 8's value bytes go to bytes 0-3)
         for fmt in (8, 9, 11, 12, 13, 14, 15):
-            for packed in (False, True):
-                with self.subTest(fmt=fmt, packed=packed):
+            for packed, half in ((False, None), (True, 1), (True, 0)):
+                with self.subTest(fmt=fmt, packed=packed, half=half):
                     r = self.assemble_with_kernel(f"""
                         jw:     dsrc=IMM imm={fmt} mi=NOP,OR,DZ vmem=LDFMT
                                 a=R13 mi=NOP,OR,ZA ei=NOP,OR,ZA vmem=WRD host=ENDEL
@@ -359,13 +360,50 @@ class Programs(unittest.TestCase):
                     c = usim.Card(r.mc)
                     c.mant.ram[13], c.exp.ram[13], c.signs[13] = 0x12345678, 40, 0
                     c.vmem[8:16] = bytes(range(0xE0, 0xE8))
-                    d = (3, 1) if packed else (1, 1)                  # slot 1, or its high half
+                    d = (2 + half, 1) if packed else (1, 1)           # slot 1, or one of its halves
                     self.assertTrue(c.submit_job(0x01, 1, d=d, flags=0x10 if packed else 0))
                     c.run(lambda k: k.job is None, 100)
                     want = bytes(range(0xE0, 0xE8))
                     if fmt == 8:
-                        want = want[:4] + (0x12345678).to_bytes(4, "little")
+                        at = 0 if half == 0 else 4
+                        want = want[:at] + (0x12345678).to_bytes(4, "little") + want[at + 4:]
                     self.assertEqual(bytes(c.vmem[8:16]), want)
+
+    RD8 = """
+        jr:     dsrc=IMM imm=8 mi=NOP,OR,DZ vmem=LDFMT
+                vmem=RDA
+                dsrc=VMEM b=R13 mi=RAMF,OR,DZ ei=RAMF,OR,DZ sgn=XBAR
+                a=R13 mi=NOP,OR,ZA ei=NOP,OR,ZA vmem=WRD host=ENDEL
+                seq=CJP next=idle host=JOBEND
+            .mapjob $01 jr
+    """
+
+    def test_usim_a_packed_vmem_read_in_format_8_reads_the_half(self):
+        # ooap issue 40: under PACKED, a format-8 (INT32HI) read takes the half's 4 bytes into the latch's bytes 4-7,
+        # where format 8 reads its value, so each half holding an INT32 reads as that INT32, as format 4 would read it
+        r = self.assemble_with_kernel(self.RD8)
+        lo, hi = struct.pack("<i", 1234567), struct.pack("<i", -7654321)
+        for half, value in ((0, lo), (1, hi)):
+            with self.subTest(half=half):
+                c = usim.Card(r.mc)
+                c.vmem[0:8] = lo + hi
+                c.vmem[8:16] = bytes(range(0xE0, 0xE8))
+                # read slot 0's half into R13 and write it to the same half of slot 1, both in format 8
+                self.assertTrue(c.submit_job(0x01, 1, a=(half, 1), d=(2 + half, 1), flags=0x10))
+                c.run(lambda k: k.job is None, 100)
+                self.assertEqual((c.mant.ram[13], c.exp.ram[13], c.signs[13]), usim.unpack(4, value))
+                kept = bytes(range(0xE0, 0xE8))
+                self.assertEqual(bytes(c.vmem[8:16]), value + kept[4:] if half == 0 else kept[:4] + value)
+                # the element written in format 8 reads back in format 8 as the same value
+                self.assertTrue(c.submit_job(0x01, 1, a=(2 + half, 1), d=(4, 1), flags=0x10))
+                c.run(lambda k: k.job is None, 100)
+                self.assertEqual((c.mant.ram[13], c.exp.ram[13], c.signs[13]), usim.unpack(4, value))
+        # without PACKED a format-8 read still takes the slot's bytes 4-7
+        c = usim.Card(r.mc)
+        c.vmem[0:8] = lo + hi
+        self.assertTrue(c.submit_job(0x01, 1, a=(0, 1), d=(1, 1)))
+        c.run(lambda k: k.job is None, 100)
+        self.assertEqual((c.mant.ram[13], c.exp.ram[13], c.signs[13]), usim.unpack(4, hi))
 
     def test_usim_a_jobs_exception_before_a_written_command_is_served_stays_the_jobs(self):
         # a job raises OPERR after the host has written CMD but before the card serves it: the exception is the
@@ -563,6 +601,17 @@ class Skeleton(unittest.TestCase):
             card.run(lambda c: c.job is None, 1000)
             traces.append(t.getvalue())
         self.assertEqual(traces[0], traces[1])
+
+    def test_usim_the_trace_counts_cycles_from_0_at_power_on(self):
+        # ooap issue 42: docs/trace.md's cycle is 0 at power-on, so after a FWRESTART (power_on again) the same
+        # command traces as it did the first time, cycle numbers and all, not carrying on the earlier count
+        t = io.StringIO()
+        card = usim.Card(self.image, t)
+        card.scalar(0x00)
+        first = t.getvalue()
+        card.power_on(self.image)
+        card.scalar(0x00)
+        self.assertEqual(t.getvalue(), first + first)
 
     def test_badop_noucode_and_the_job_entry(self):
         card = usim.Card(self.image)
