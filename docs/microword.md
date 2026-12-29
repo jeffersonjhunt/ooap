@@ -188,6 +188,8 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
   LDPTR or by a step, has its **outside** bit set; an LDPTR inside the handle clears it. While it is set, a read
   gives 0 (the format's 0) and a write is dropped, each reporting OPERR at that element as a job exception (the first
   is kept for the REPLY), and the job runs on. For reads that is VGATHER's rule; the dropped write is new.
+  A unit whose JOB handle is 0 has no elements, so it starts the job outside: every read through it gives 0 and
+  every write is dropped, each with OPERR, and since its bounds are its handle's, no LDPTR brings it inside.
 - **A file that uses it says so:** `needs` bit 0 in its `.MC` header ([contracts/firmware.md](../contracts/firmware.md)),
   which `uasm.py` sets for any word with VMEM 15, so a card without LDPTR refuses it with `E_UCNEED`.
 - **Its cost:** a 2-bit decode of NEXT, gated by VMEM 15; the full-width check is Y's top 24 bits all equal to its

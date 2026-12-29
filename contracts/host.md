@@ -293,6 +293,8 @@ PACKED (`E_BADJOB`); each handle that isn't 0 existing (`E_HANDLE`); and each na
 elements from its first by its stride, inside its handle (`E_RANGE`), as for a built-in job. An overlay steps each
 unit at most COUNT elements by its stride; a unit it places by LDPTR (docs/microword.md) is held to its handle on
 every access, and a stride of 0 makes its whole run its first element.
+A unit whose handle is 0 has no elements, so it starts outside: a read through it gives 0 and a write is dropped,
+each with OPERR at that element, and no LDPTR brings it inside.
 
 **Exceptions** don't end a job (the plan's question 8): the element is saturated or flushed as the scalar unit
 would, and the job runs on.

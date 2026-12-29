@@ -302,8 +302,8 @@ class Sequencer:
 class Pointer:
     """An address unit (docs/microword.md, "VMEM"): the element's index (the slot, or slot x 2 + half with PACKED),
     its stride, and its bounds: its handle's first element (lo) and its elements (size), with the job's start, the
-    operand's first element. A unit outside its handle, by LDPTR or a step, is `outside`: a read through it gives 0
-    and a write is dropped, each with OPERR, until an LDPTR inside the handle."""
+    operand's first element. A unit outside its handle, by LDPTR or a step, or from the job's start (a handle of 0), is
+    `outside`: a read through it gives 0 and a write is dropped, each with OPERR, until an LDPTR inside the handle."""
     index: int = 0
     stride: int = 0
     lo: int = 0
@@ -436,7 +436,9 @@ class Card:
         self.job = Job(op, count, flags, scalar, param, fmt, self.control & MODE_BITS)
         whole = (0, VMEM_SLOTS * (2 if flags & 0x10 else 1))
         for name, (index, stride), (lo, size) in zip("ABD", (a, b, d), bounds or (whole,) * 3):
-            self.ptr[name] = Pointer(index, sext(stride, 8), lo, size, index)
+            # A unit starts outside unless its first element is in its handle: so one with handle 0 (no
+            # elements) reads 0 and writes nothing, each with OPERR, until an LDPTR inside a handle (R30-1).
+            self.ptr[name] = Pointer(index, sext(stride, 8), lo, size, index, not 0 <= index - lo < size)
         self.text_ptr = 4 * (self.ptr["A"].index & 1) if self.packed else 0
         self.count = count & 0xFFFF
         self.job_pending = True

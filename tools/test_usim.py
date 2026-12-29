@@ -714,6 +714,31 @@ class Overlays(unittest.TestCase):
         c.service()
         self.assertEqual([r[1] for r in c.replies], [0, 0])
 
+    def test_an_overlay_unit_with_handle_0_starts_outside(self):
+        # R30-1: B and D with handle 0 have no elements, so before any LDPTR they are outside: the write through D
+        # is dropped (handle 1's slot 0 keeps its value) and the read through B gives 0, each with OPERR
+        ops = self.assemble("""
+            op:     seq=CJS next=jargs
+                    dsrc=IMM imm=5 b=RW mi=RAMF,OR,DZ
+                    a=RW mi=NOP,OR,ZA vmem=WRD
+                    vmem=RDB
+                    dsrc=VMEM b=RW mi=RAMF,OR,DZ
+                    a=RW mi=NOP,OR,ZA vmem=WRA host=ENDEL
+                    seq=CJP next=jend
+            .mapjob $80 op
+        """)
+        for b, d, want in ((0, 0, (12345, [0], 0x43, 0)), (1, 1, (5, [5], 0, usim.NO_EXCEPTION))):
+            with self.subTest(handles=(b, d)):
+                c = self.card(ops)
+                self.assertEqual(c.mem_alloc(1, 1), 0)                        # handle 1 at vector memory's slot 0
+                c.mem_write(1, i32([12345]))
+                c.mem_alloc(2, 1)
+                c.mem_write(2, i32([999]))
+                c.post(usim.JOB_CMD, job(0x80, 1, a=2, b=b, d=d))
+                c.service()
+                self.assertEqual((from_i32(c.mem_read(1))[0], from_i32(c.mem_read(2)), c.replies[-1][1],
+                                  c.replies[-1][3]), want)
+
 
 class LDPTR(unittest.TestCase):
     """LDPTR and the bounded address units (docs/microword.md, "VMEM"), word by word: a job whose B is a handle
