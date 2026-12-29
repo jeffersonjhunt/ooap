@@ -33,16 +33,18 @@ uses this one through versioned contracts, at a pinned release.
 and in the oocs wiki;
 [docs/plan.md](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md) was
 the plan until then. The card's design and spec are [docs/design.md](docs/design.md) and [docs/spec.md](docs/spec.md),
-moved from oo-2 with their history; in `ooap-0.5` the four contracts in [contracts/](contracts/VERSIONS)
-are host 0.2, firmware 0.1, vectors 0.2 and gwbasic 0.1. AP3 added the reference model's
+moved from oo-2 with their history; in `ooap-0.6` the four contracts in [contracts/](contracts/VERSIONS)
+are host 0.3, firmware 0.2, vectors 0.2 and gwbasic 0.1. AP3 added the reference model's
 basic operations (`ref/`, its rules in [docs/ref.md](docs/ref.md)), the first test vectors (`vectors/`), and the tools a
 consumer pins and vendors by (`tools/check_pin.py`, `tools/make_vendor.py`); AP5 added the transcendentals' reference
 and the constant ROM (`ref/card.py`, `tools/crom.py`); AP6 added the microword, the microassembler and simulator
 (`tools/microword.py`, `tools/uasm.py`, `tools/usim.py`), the kernel's skeleton (`ucode/`) and the first firmware image
 (`tools/make_fw.py`); AP7 adds the job operations' reference (`ref/jobs.py`) and the job vectors (`vectors/job/`),
-with host and vectors 0.2; the release is `ooap-0.5` ([CHANGELOG.md](CHANGELOG.md)). AP8 writes bank 0's
-microcode a group at a time: its first, the kernel and the primitives with FLD and FST, runs under `usim.py --vectors`
-over the FLD vectors bit for bit (unreleased).
+with host and vectors 0.2. AP8 writes bank 0's microcode a group at a time: its first, the kernel and the primitives
+with FLD and FST, runs under `usim.py --vectors` over the FLD vectors bit for bit; the overlays' first step (ooap
+issue 29) adds the `.MC` file's version 2, the call table, UCLOAD's checks and LDPTR (host 0.3, firmware 0.2), and the
+firmware a consumer vendors (`ap.mc`, `calls.sym`, `crom.bin`). The release is `ooap-0.6`
+([CHANGELOG.md](CHANGELOG.md)).
 
 **Setting up and checking** (mpmath, the tools' one dependency, goes in an uncommitted virtualenv):
 
