@@ -602,6 +602,17 @@ class Skeleton(unittest.TestCase):
             traces.append(t.getvalue())
         self.assertEqual(traces[0], traces[1])
 
+    def test_usim_the_trace_counts_cycles_from_0_at_power_on(self):
+        # ooap issue 42: docs/trace.md's cycle is 0 at power-on, so after a FWRESTART (power_on again) the same
+        # command traces as it did the first time, cycle numbers and all, not carrying on the earlier count
+        t = io.StringIO()
+        card = usim.Card(self.image, t)
+        card.scalar(0x00)
+        first = t.getvalue()
+        card.power_on(self.image)
+        card.scalar(0x00)
+        self.assertEqual(t.getvalue(), first + first)
+
     def test_badop_noucode_and_the_job_entry(self):
         card = usim.Card(self.image)
         for cmd, err in ((0x06, 0x10), (0x80, 0x10), (0x08, 0x40), (0x43, 0x40)):
