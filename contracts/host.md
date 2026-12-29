@@ -48,7 +48,7 @@ effect.
 | `$01` | VER | read | the hardware's revision (high nibble); the resident microcode's revision (low nibble), 0 for none |
 | `$02` | STATUS | read | the bits below |
 | `$03` | CONTROL | read/write | the bits below; `$02` after any reset |
-| `$04` | CMD | write | a scalar command: writing it starts the command and sets BUSY in the same cycle |
+| `$04` | CMD | write | a scalar command: writing it starts the command and sets BUSY in the same cycle; a running job's element isn't disturbed: the command's REGSEL, FMT and text take effect when it is served, between elements |
 | `$05` | REGSEL | write | the destination register *d* (high nibble) and the source *s* (low nibble), 0-7 |
 | `$06` | FMT | write | the format of OPBUF's loads and stores |
 | `$07` | ERRCODE | read | the bits below; cleared by the next CMD write and by any reset |

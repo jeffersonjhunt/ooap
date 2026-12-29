@@ -290,6 +290,49 @@ class Programs(unittest.TestCase):
         self.assertEqual((c.mant.ram[1], c.exp.ram[1], c.signs[1]), (0x8123456789, 5, 1))
         self.assertEqual((c.mant.ram[8], c.mant.ram[9]), (0x11, 0x22))
 
+    MID = """
+        .bank 0
+        .include "{kernel}"
+        .context scalar
+    mov:    a=s b=d mi=RAMF,OR,ZA ei=RAMF,OR,ZA sgn=COPY seq=CRTN host=DONE
+        .map $43 mov
+        .context any
+    ; a job's element that uses what a command would change: RSEL (its SCALAR), the format latch, format 9's
+    ; arguments and the text pointer
+    jx:     vmem=RDA
+    mid:    dsrc=VMEM b=d mi=RAMF,OR,DZ ei=RAMF,OR,DZ sgn=XBAR
+            a=s mi=NOP,OR,ZA ei=NOP,OR,ZA vmem=WRD
+            dsrc=IMM imm=9 mi=NOP,OR,DZ vmem=LDFMT
+            dsrc=OPBUF b=R12 mi=RAMF,OR,DZ ei=RAMF,OR,DZ host=ENDEL
+            seq=CJP next=idle host=JOBEND
+        .mapjob $01 jx
+    """
+
+    def test_usim_a_command_written_mid_element_takes_effect_when_jnext_serves_it(self):
+        # a host writes CMD while a job is mid-element: until the command is served, the job keeps its own RSEL,
+        # format latch, arguments and text pointer; BUSY is set from the write
+        src = pathlib.Path(self.tmp.name) / "mid.uc"
+        src.write_text(textwrap.dedent(self.MID.format(kernel=KERNEL)))
+        r = uasm.assemble(src, crom=False)
+        c = usim.Card(r.mc)
+        c.vmem[0:8] = bytes(4) + struct.pack("<h", -2) + bytes(2)          # A: slot 0's high half, INT16 -2
+        c.mant.ram[5], c.exp.ram[5], c.signs[5] = 0x8000000000, 1, 0       # R5, the command's source
+        self.assertTrue(c.submit_job(0x01, 1, a=(1, 1), d=(3, 1), flags=0x10, scalar=3, fmt=3))
+        c.run(lambda k: k.upc == r.symbols["mid"], 100)
+        text = c.text_ptr
+        c.command(0x43, regsel=0x65, fmt=7, opbuf=bytes(range(1, 9)))      # FMOV R6 <- R5, FMT MBF64
+        self.assertTrue(c.status & usim.ST_BUSY)
+        self.assertEqual(c.text_ptr, text)                                  # not reset at the write
+        c.run(lambda k: k.job is None, 100)
+        self.assertEqual(c.replies, [(0x01, 0, 1, usim.NO_EXCEPTION)])
+        self.assertEqual((c.mant.ram[3], c.exp.ram[3], c.signs[3]), (2, 40, 1))   # R[SCALAR] <- INT16 -2
+        self.assertEqual(bytes(c.vmem[8:16]), bytes(4) + struct.pack("<h", -2) + bytes(2))   # INT16, not MBF64
+        self.assertEqual(c.mant.ram[12] >> 32 & 0xFF, 0x01)                 # format 9: the job's OP, not CMD $43
+        self.assertEqual(c.exp.ram[12] & 0xF, 3)                            # and the job's FMT
+        self.assertTrue(c.status & usim.ST_BUSY)                            # the command still waits
+        c.run(lambda k: not k.status & usim.ST_BUSY, 100)
+        self.assertEqual((c.mant.ram[6], c.exp.ram[6]), (0x8000000000, 1))  # then it runs with its REGSEL
+
     def test_cond_reads_the_last_cycles_flags(self):
         nop_or_d = uw.slice_i("NOP", "OR", "DZ")
         words = [uw.encode({"SEQ": uw.SEQ["CJP"], "COND": uw.COND["Z"], "NEXT": 5, "MI": nop_or_d,

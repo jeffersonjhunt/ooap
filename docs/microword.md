@@ -31,8 +31,10 @@ the same word changes (a flag it latches, sticky, Q0, the element count).
 
 - **A and B** address both groups' 16-word register files, and the 16 sign bits beside them.
 - **RSEL** (bits 2-1, **decided**; the spec has them reserved): 1 takes A from REGSEL's *s*, 2 takes B from REGSEL's
-  *d*, 3 both; 0 takes both from the microword. While a scalar command runs (BUSY), *s* and *d* are REGSEL's
-  nibbles; otherwise both are the running job's SCALAR (JOB's +19). Without it a routine couldn't reach R[d] and R[s]
+  *d*, 3 both; 0 takes both from the microword. While a scalar command is **served**, from the CJV that takes its
+  routine to its DONE, *s* and *d* are REGSEL's nibbles; otherwise both are the running job's SCALAR (JOB's +19).
+  BUSY, set at CMD's write, is only the host's bit: a job mid-element when CMD is written keeps its SCALAR until
+  its jnext serves the command (ooap issue 37). Without it a routine couldn't reach R[d] and R[s]
   short of a copy for each register. Bit 0 stays reserved, 0.
 - **The split** (spec, section 8; relaxed by the owner, 2026-12-19): a scalar routine never writes R12-R15; a job's
   routine keeps nothing in R8-R11 across an element's end, where a scalar command may be served, and may use them
@@ -110,9 +112,9 @@ the sign, exponent and mantissa, by the format latch: FMT's codes, and 8, its ow
   rules backwards; a mantissa of 0 writes the format's zero. MBF32 and IEEE32 take bits 38-16, MBF40 38-8, MBF64
   38-8 then zeros; an integer the mantissa's low bits, negated with the sign. Only the format's bytes change. The
   crossbar only places bits: the microcode rounds and ranges first.
-- **The format latch** is FMT when CMD is written, the job's format at the job's JMAP (when its routine starts, so
-  a command the idle loop serves between the job's handover and its JMAP doesn't leave its FMT there), and VMEM's
-  LDFMT's.
+- **The format latch** is FMT when the command is served (its CJV; FMT as it was at CMD's write), the job's format at
+  the job's JMAP (when its routine starts, so a command the idle loop serves between the job's handover and its JMAP
+  doesn't leave its FMT there), and VMEM's LDFMT's.
 
 ## ALIGN: the aligner and the multiplier's latches
 
@@ -215,7 +217,7 @@ any number of words after the operation that set them. Bits 2-0:
 | 1 | OPBUF | OPBUF ← the Y bus, through the crossbar |
 | 2 | TEXT | TEXT's next byte ← Y's low byte; the pointer goes back to 0 at each CMD |
 | 3 | DONE | the scalar command ends: BUSY clears, DONE and IRQ set |
-| 4 | ERR | Y's low byte ORed into ERRCODE, ERR set; in a job, the first exception's class (OVF, UNF, DZ, OPERR, in that order of bits) and its element kept for the REPLY |
+| 4 | ERR | while a command is served, Y's low byte ORed into ERRCODE, ERR set; otherwise, in a job, the first exception's class (OVF, UNF, DZ, OPERR, in that order of bits) and its element kept for the REPLY |
 | 5 | CLRSTK | sticky ← 0 (an aligner's or RAMD's bits in the same word still go in) |
 | 6 | ENDEL | the element ends: the element counter less 1, the elements done plus 1 |
 | 7 | JOBEND | the job ends: the front end queues its REPLY |
@@ -297,9 +299,10 @@ changes `microword.py`'s fields or codes: each uses one of the format latch's fr
   - **the exponent group's D** (revised by the owner, 2026-12-19; it was 40) is FMT in bits 0-3, CONTROL's ROUND
     in bit 4 and SINGLE in bit 7: the format and the mode as they were at CMD's write, or at the job's start. So
     the microcode can learn the mode at all (no COND or DSRC code reads CONTROL), and a scalar command's FMT;
-  - **the mantissa's D**, while a scalar command runs (BUSY): byte 2 REGSEL and byte 4 CMD, the rest 0;
-    otherwise the job's: bytes 0-4 FLAGS, PARAM, SCALAR, FMT and OP. RSEL's rule picks which (BUSY the command's,
-    else the job's), so a command served between a job's elements never disturbs the job's latch.
+  - **the mantissa's D**, while a scalar command is served (from its CJV to its DONE): byte 2 REGSEL and byte 4
+    CMD, the rest 0; otherwise the job's: bytes 0-4 FLAGS, PARAM, SCALAR, FMT and OP. RSEL's rule picks which
+    (served, the command's, else the job's), so a command written mid-element or served between a job's elements
+    never disturbs the job's latch.
 
   A routine that needs them reads them once: a job's with LDFMT 9, one word that writes D into R12 (the jobs'
   scratch), and LDFMT back from R12's FMT byte (`jargs`); ACC and COMPLEX are then tests of R12 (AND with IMM, Z).
@@ -331,9 +334,9 @@ changes `microword.py`'s fields or codes: each uses one of the format latch's fr
     latch, each as an unsigned integer in D's low byte (the exponent 40, the sign 0), and the read steps the
     pointer;
   - a VMEM write writes Y's low byte to byte (pointer mod 8) of the slot alone, and steps the pointer.
-- **The text pointer** goes to 0 at each CMD (HOST TEXT's, as now), and at a job's start to its offset's byte in
-  the slot (4 for a packed half 1). The job's routine steps the address unit (RDA+, WRD+) each time the pointer
-  passes a slot's end.
+- **The text pointer** goes to 0 when each command is served (its CJV; HOST TEXT's, as now), and at a job's start to its
+  offset's byte in the slot (4 for a packed half 1). The job's routine steps the address unit (RDA+, WRD+) each time the
+  pointer passes a slot's end.
 - **As built (AP8, `usim.py`):** with the format latch at 10 a VMEM read latches the whole slot, PACKED or not, so
   byte (pointer mod 8) is the slot's own; the pointer at a job's start takes pointer A's half. Both are for the
   text group (FTOA and ATOF, AP8's group 7) to confirm: the job's FTOA writes through pointer D, and a scalar

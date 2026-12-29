@@ -392,7 +392,7 @@ class Card:
         self.errcode = 0
         self.cmd = self.regsel = self.fmt = 0
         self.cmd_fmt = self.cmd_mode = 0
-        self.host_pending = self.halted = self.halt_request = False
+        self.host_pending = self.halted = self.halt_request = self.serving = False
         self.job, self.job_pending = None, False
         self.flags = dict.fromkeys(("Z", "N", "C", "V", "NORM", "ENEG", "EZERO"), 0)
         self.sticky = 0
@@ -421,8 +421,8 @@ class Card:
         self.errcode = 0
         self.status = (self.status | ST_BUSY) & ~(ST_DONE | ST_ERR)
         self.host_pending = True
-        self.fmt_latch = self.fmt & 0xF
-        self.text_ptr = 0
+        # the command's RSEL and argument selection, its format latch and its text pointer take effect when CJV
+        # serves it (`serving`), not at this write: a job mid-element keeps its own until its jnext (ooap issue 37)
         self.cmd_cycle = self.cycle
 
     def submit_job(self, op, count, a=(0, 1), b=(0, 1), d=(0, 1), flags=0, scalar=0, param=0, fmt=0, bounds=None):
@@ -620,9 +620,9 @@ class Card:
                      "HALT": self.halt_request}[name])
 
     def regs(self, f):
-        """The A and B addresses: the microword's, or REGSEL's s and d while a scalar command runs, and the job's
-        scalar register otherwise (RSEL)."""
-        if self.status & ST_BUSY:
+        """The A and B addresses: the microword's, or REGSEL's s and d while a scalar command is served (from its
+        CJV to its DONE), and the job's scalar register otherwise (RSEL)."""
+        if self.serving:
             s, d = self.regsel & 7, (self.regsel >> 4) & 7      # 0-7 each: bit 3 of a nibble isn't used
         else:
             s = d = self.job.scalar if self.job else 0
@@ -631,7 +631,7 @@ class Card:
     def args(self):
         """The argument latch, format 9 (docs/microword.md): (mantissa D, exponent D). The exponent is FMT and the
         mode (ROUND, SINGLE), as at CMD's write or the job's start; RSEL's rule picks the command's or the job's."""
-        if self.status & ST_BUSY:
+        if self.serving:
             return (self.regsel << 16) | (self.cmd << 32), self.cmd_fmt | self.cmd_mode
         if self.job:
             j = self.job
@@ -728,7 +728,7 @@ class Card:
             text_steps += 1
         elif hname == "ERR":
             bits = mr["y"] & 0xFF
-            if self.status & ST_BUSY:
+            if self.serving:
                 self.errcode |= bits
                 if bits:
                     self.status |= ST_ERR
@@ -777,6 +777,7 @@ class Card:
         fmt_start = None
         nb, na = self.seq.next(f["SEQ"], cc, (f["BANK"], imm), upc_next, (mapped >> 12, mapped & 0xFFF),
                                (vector >> 12, vector & 0xFFF))
+        serve = seq_name == "CJV" and cc and self.host_pending
         if seq_name == "JMAP":
             self.job_pending = False
             if self.job:
@@ -822,6 +823,10 @@ class Card:
                 self.job.done += 1
         self.y_latch, self.e_latch = mr["y"], er["y"]
         self.text_ptr = (self.text_ptr + text_steps) % TEXT_BYTES
+        if serve:                           # CJV took the command's vector: from here on it is the command's
+            self.serving = True
+            self.fmt_latch = self.cmd_fmt
+            self.text_ptr = 0
 
         if self.trace:
             fl = [self.flags["Z"], self.flags["N"], self.flags["C"], self.flags["V"], self.flags["NORM"],
@@ -833,7 +838,8 @@ class Card:
         self.upc = (nb << 12) | na
 
         # DONE and a job's end come at this cycle's end
-        if hname == "DONE" and self.status & ST_BUSY:
+        if hname == "DONE" and self.serving:
+            self.serving = False
             self.status = (self.status & ~ST_BUSY) | ST_DONE | ST_IRQ
             self.busy_cycles = self.cycle - self.cmd_cycle
         elif hname == "JOBEND" and self.job:

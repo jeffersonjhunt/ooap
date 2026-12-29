@@ -3,6 +3,21 @@
 ooap's releases, newest first. Each release's full notes (its contracts' versions and how a consumer takes it) are
 on its tag's Gitea release.
 
+## Unreleased
+
+usim follows the pages, and the pages are put right where usim was (ooap issue 37, decided by the owner
+2026-12-29). Contracts unchanged: host 0.3, firmware 0.2, vectors 0.2, gwbasic 0.1.
+
+- `tools/usim.py`: a VMEM write changes only the format's bytes (from the slot's start, or the half's); REGSEL's
+  nibbles are 3 bits; a command's RSEL and argument selection, its format latch and its text pointer take effect
+  when CJV serves it (from its CJV to its DONE), with BUSY still set at CMD's write, and HOST ERR goes to the
+  command only while it is served.
+- `docs/microword.md`: the same, and the job's format latch loaded at its JMAP; what an outside unit's index holds
+  and that a dropped BYTE write doesn't step the text pointer. `contracts/host.md`'s CMD row says a running job's
+  element isn't disturbed by a CMD write.
+- The REPLY's elements done stays COUNT; the oocs wiki's overlay design page, which said "ENDEL's count", is
+  corrected.
+
 ## 0.6 (2026-12-29, tag `ooap-0.6`)
 
 0.5 with AP8's first group of bank 0's microcode and the overlays' first step, the vendorable firmware among it.
