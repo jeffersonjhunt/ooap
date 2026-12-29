@@ -452,6 +452,9 @@ class Assembler:
                 c = self.field_name(ln, table, seen[k], fld)
                 if c is not None:
                     f[fld] = c
+        if self.bank == 1 and (f["HOST"] & 7) == uw.HOST["JOBEND"]:
+            self.err(ln, "an overlay never uses HOST JOBEND: it queues the REPLY but leaves the sequencer in bank 1, "
+                         "which can't reach idle; end the operation with seq=CJP next=jend")
         if "carry" in seen:
             c = self.field_name(ln, uw.CARRY, seen["carry"], "CARRY")
             if c is not None:
@@ -729,6 +732,8 @@ class Assembler:
             s.changes |= self.word_changes(f)
             if (f["HOST"] & 7) in (uw.HOST["DONE"], uw.HOST["TEXT"], uw.HOST["OPBUF"]):
                 s.scalar_words.add(a)
+            if (f["HOST"] & 7) == uw.HOST["JOBEND"]:
+                s.ends = True               # the job's REPLY: what jend does, written out
             seq, cond = SEQ_NAME[f["SEQ"]], COND_NAME[f["COND"]]
             nxt = a & ~0xFFF | ((a + 1) & 0xFFF)
             target = (f["BANK"] << 12) | f["NEXT"]
@@ -745,7 +750,11 @@ class Assembler:
                     todo.append(nxt)
             elif seq == "CJS":
                 if cond != "NEVER":
+                    looping = target in self.walking
                     t = self.summary(target)
+                    if not looping and not t.ends and not t.returns:
+                        self.stack_err(a, "a call to a routine that neither returns nor ends: it loops for ever, "
+                                          "and this never goes on")
                     if t.ends:
                         self.stack_err(a, "a call to a routine that can end the job: the stack would keep this "
                                           "call's return; branch to it (CJP) instead")
@@ -814,6 +823,9 @@ class Assembler:
                 if s.resets is not None:
                     self.err(ln, f"{op} can reach ${s.resets:04X}, JZ or an empty word: the reset, so the job "
                                  "never replies and holds the ring")
+                elif not s.ends and not s.returns:
+                    self.err(ln, f"{op} has no way to end: no path reaches jend, so it loops for ever, never "
+                                 "replies, and holds the ring")
                 if d > STACK_DEPTH:
                     self.err(ln, f"job operation ${index - 0x100:02X}'s {label} goes {d} deep through its calls: "
                                  f"the Am2910's stack holds {STACK_DEPTH}, and a push past it writes over the top")
@@ -920,8 +932,9 @@ def make_headers(r, data):
     crc = int.from_bytes(data[-4:], "little")
     items, seen = [], {}
     for op, label in sorted(r.ops.items()):
-        # a label may hold `.`, which neither C nor ca65 takes in a name: it becomes `_`
-        ident = f"{name}_OP_{label.upper().replace('.', '_')}"
+        # a label may hold `.`, which neither C nor ca65 takes in a name: a leading one is dropped (a `__` would
+        # be a name C++ reserves) and any other becomes `_`
+        ident = f"{name}_OP_{label.lstrip('.').upper().replace('.', '_')}"
         if not IDENT_RE.match(ident):
             raise ValueError(f"job operation ${op:02X}'s label {label} makes {ident}, not a C or ca65 name")
         if ident in seen:

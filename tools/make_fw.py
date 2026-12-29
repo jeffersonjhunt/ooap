@@ -13,7 +13,11 @@ the call table's symbols, calls.sym, that an overlay assembles against (uasm.py 
 
 The call table is held to the frozen one, contracts/calls.sym (the last release's, copied there at each release):
 an entry keeps its number and name, and its depth and what it changes only shrink; new entries go at the end. A
-build that breaks it is refused, since it would break the overlays already shipped against that table.
+build that breaks it is refused, since it would break the overlays already shipped against that table; so is a tree
+with a call table (ucode/calls.uc) and no frozen one. A release (--release) must carry its own table as the frozen
+one: it is refused unless contracts/calls.sym is the table it builds, entry for entry. So the release's step is to
+write it first, `make_fw.py --build 0 --dev --calls contracts/calls.sym OUTDIR`, and commit it before the tag
+(AGENTS.md, "A release").
 """
 
 import argparse
@@ -39,16 +43,31 @@ def host_version(tree=ROOT):
     return v
 
 
-def build(build_no, source=SOURCE, tree=ROOT, frozen=None):
+def same_table(calls, frozen):
+    """Whether the built table is the frozen one entry for entry: number, name, depth, changes and noreturn."""
+    def key(cs):
+        return sorted((c.addr, c.name, c.depth, frozenset(c.changes), c.returns) for c in cs)
+    return key(calls) == key(frozen.values())
+
+
+def build(build_no, source=SOURCE, tree=ROOT, frozen=None, release=False):
     """(image bytes, the assembly's Result, (major, minor)). frozen is the frozen call table's file, by default
-    the tree's contracts/calls.sym; a table that breaks it raises ValueError."""
+    the tree's contracts/calls.sym. Raises ValueError for a table that breaks it, for a tree with a call table
+    and no frozen one, and with release, for a frozen table that isn't the one built."""
+    tree = pathlib.Path(tree)
     version = host_version(tree)
     r = uasm.assemble(source)
-    frozen = pathlib.Path(tree) / FROZEN if frozen is None else pathlib.Path(frozen)
+    frozen = tree / FROZEN if frozen is None else pathlib.Path(frozen)
     if frozen.is_file():
-        broken = uasm.check_frozen(r.calls, uasm.read_calls(frozen))
+        table = uasm.read_calls(frozen)
+        broken = uasm.check_frozen(r.calls, table)
         if broken:
             raise ValueError(f"the call table breaks {frozen.name}, the frozen one: " + "; ".join(broken))
+        if release and not same_table(r.calls, table):
+            raise ValueError(f"{FROZEN} isn't the table this release builds: write it with --calls {FROZEN} and "
+                             "commit it before the tag (AGENTS.md, \"A release\")")
+    elif r.calls or (tree / "ucode" / "calls.uc").is_file():
+        raise ValueError(f"{frozen} is missing: a firmware with a call table is held to the frozen one")
     image = mcfile.pack_fw(r.mc, version, build_no)
     fw = mcfile.parse_fw(image)
     if (fw.mc.words, fw.mc.mapping, fw.mc.crom) != (r.mc.words, r.mc.mapping, r.mc.crom):
@@ -71,7 +90,7 @@ def main(argv=None):
     try:
         if args.release:
             make_vendor.release_commit(ROOT, args.release)
-        image, r, (major, minor) = build(args.build, args.source)
+        image, r, (major, minor) = build(args.build, args.source, release=bool(args.release))
     except uasm.AsmError as e:
         for msg in e.errors:
             print(msg, file=sys.stderr)

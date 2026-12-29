@@ -155,13 +155,13 @@ class Program(Case):
             .bank 1
             .context job
             ray:    seq=CJS next=prim
-                    seq=CJP next=ray host=JOBEND
+                    seq=CJP next=jend
             .mapjob $80 ray
-        """, calls={"prim": uasm.CallEntry("prim", 0x23, 0, [])})
+        """, calls={"prim": uasm.CallEntry("prim", 0x23, 0, []), "jend": uasm.CallEntry("jend", 3, 3, [], False)})
         self.assertEqual(r.mc.bank, 1)
         f = [uw.decode(w) for w in r.mc.words]
         self.assertEqual((f[0]["BANK"], f[0]["NEXT"]), (0, 0x0A3))
-        self.assertEqual((f[1]["BANK"], f[1]["NEXT"]), (1, 0))
+        self.assertEqual((f[1]["BANK"], f[1]["NEXT"]), (0, 0x083))                  # jend, entry 3
         self.assertEqual(r.mc.mapping, [(0x180, 0x1000)])
         self.assertEqual(mcfile.parse_mc(mcfile.pack_mc(r.mc), bank=1).words, r.mc.words)
 
@@ -289,8 +289,8 @@ class Overlays(Case):
         self.assertEqual(mcfile.parse_mc(mcfile.pack_mc(r.mc), calls=11).calls, 11)
         with self.assertRaises(mcfile.LoadError):
             mcfile.parse_mc(mcfile.pack_mc(r.mc), calls=10)            # a firmware whose table ends at toint's
-        r = self.overlay("op: seq=CJP next=op\n.mapjob $80 op\n")
-        self.assertEqual(r.mc.calls, 0)
+        r = self.overlay("op: seq=CJP next=jend\n.mapjob $80 op\n")
+        self.assertEqual(r.mc.calls, 4)                    # jend is entry 3
 
     def test_uasm_header_names_the_ops_and_the_crc(self):
         p = self.src.write("ex.uc", """
@@ -361,22 +361,23 @@ class Overlays(Case):
             .mapjob $81 sight.near
         """)
         h, inc = uasm.make_headers(r, mcfile.pack_mc(r.mc))
-        self.assertIn("#define EX_OP__WALK 0x80 ", h)
+        self.assertIn("#define EX_OP_WALK 0x80 ", h)              # a leading `.` dropped: `__` is C++'s
         self.assertIn("#define EX_OP_SIGHT_NEAR 0x81 ", h)
         self.assertIn("EX_OP_SIGHT_NEAR = $81 ", inc)
         for line in h.splitlines() + inc.splitlines():
             m = re.match(r"#define (\S+) |(\w\S*) = ", line)
             if m:
                 self.assertRegex(m.group(1) or m.group(2), r"^[A-Za-z_][A-Za-z0-9_]*$")
-        r = self.overlay("""
-            .name ex
-            a.b:    seq=CJP next=jend
-            a_b:    seq=CJP next=jend
-            .mapjob $80 a.b
-            .mapjob $81 a_b
-        """)
-        with self.assertRaisesRegex(ValueError, r"both make EX_OP_A_B"):
-            uasm.make_headers(r, mcfile.pack_mc(r.mc))
+        for one, other, made in (("a.b", "a_b", "EX_OP_A_B"), (".walk", "walk", "EX_OP_WALK")):
+            r = self.overlay(f"""
+                .name ex
+                {one}:  seq=CJP next=jend
+                {other}: seq=CJP next=jend
+                .mapjob $80 {one}
+                .mapjob $81 {other}
+            """)
+            with self.assertRaisesRegex(ValueError, f"both make {made}"):
+                uasm.make_headers(r, mcfile.pack_mc(r.mc))
 
     def test_uasm_refuses_an_op_that_cannot_reply(self):
         # each shape never reaches jend, so its job never replies and holds the ring for ever
@@ -393,10 +394,31 @@ class Overlays(Case):
         """, line=8, has="can reach $1002, JZ or an empty word")    # Z clear: on past the last word into the gap
         self.overlay("op: seq=CJS next=jargs\n seq=CJP next=jend\n.mapjob $80 op\n")
 
+    def test_uasm_refuses_an_op_with_no_way_to_end(self):
+        # a job that loops for ever never replies and holds the ring
+        self.refused_overlay("op: seq=CJS next=jargs\nlp: seq=CJS next=jnext\n seq=CJP next=lp\n.mapjob $80 op\n",
+                             line=6, has="has no way to end")
+        self.refused_overlay("""
+            op:     seq=CJS next=jargs
+                    seq=CJS next=spin
+                    seq=CJP next=jend
+            spin:   seq=CJP next=spin
+            .mapjob $80 op
+        """, line=5, has="neither returns nor ends")
+        self.overlay("""
+            op:     seq=CJS next=jargs
+            lp:     seq=CJS next=jnext
+                    seq=CJP cond=CZERO next=jend
+                    seq=CJP next=lp
+            .mapjob $80 op
+        """)
+
     def test_uasm_refuses_jmap_and_cjv_in_bank_1(self):
         self.refused_overlay("op: seq=JMAP\n.mapjob $80 op\n", line=3, has="never uses JMAP")
         self.refused_overlay("op: seq=CJV cond=HOST\n seq=CJP next=jend\n.mapjob $80 op\n", line=3,
                              has="never uses CJV")
+        self.refused_overlay("op: seq=CJP next=op host=JOBEND\n.mapjob $80 op\n", line=3,
+                             has="never uses HOST JOBEND")
 
     def test_uasm_sets_needs_bit_0_for_ldptr(self):
         r = self.overlay("""
