@@ -5,6 +5,31 @@ on its tag's Gitea release.
 
 ## Unreleased
 
+Overlays (ooap issue 29, decided by the owner 2026-12-29): ooap's part, for ooap-0.6. Contracts: host 0.3, firmware
+0.2; vectors 0.2 and gwbasic 0.1 unchanged.
+
+- **The `.MC` file at format version 2** for both banks, version 1 retired (contract (b) 0.2): a header length, a
+  name, the call-table count *k*, the `needs` word, reserved room, 8-byte mapping entries; an entry before the last
+  word. `mcfile.py` writes and loads it.
+- **The call table,** `$0080-$00FF` (`ucode/calls.uc`): 13 entries from group 1, each one's stack depth and what it
+  changes worked out by `uasm.py` and written to `calls.sym` (`make_fw.py --calls`). FLD and FST share their format
+  code with their new job-safe entries, `fldv` and `fstv`. The kernel's names moved to `ucode/names.uc`. Bank 0's
+  revision is 2.
+- **UCLOAD** (contract (a) 0.3): its reserved bits checked, EMPTY, the length 69-38,400; bank 1 emptied when the
+  transfer opens and the entries written only after every check; the reason at XFERDONE's +4; `E_UCNEED` (`$46`);
+  OVINFO at `$20-$2F`; a JOB waiting while a class transfer is open; an overlay operation's JOB fields and checks.
+- **LDPTR** (VMEM code 15, a microword addition, design.md's change log): the unit NEXT names set to its job start +
+  Y, checked at full width against its handle; every unit bounded, a read outside giving 0 and a write dropped, each
+  with OPERR. `needs` bit 0 marks a file that uses it.
+- **`uasm.py`:** v2 output; `.name` and `.call`; *k*; `--calls`, `--header` and `--inc`; refuses an overlay's call
+  or branch into bank 0 outside the table, JMAP and CJV in bank 1, an operation whose call path is deeper than the
+  stack's 5, a scalar routine deeper than 2, a call-table entry that ends a scalar command, an entry at or past the
+  last word; sets `needs` bit 0 for LDPTR.
+- **`usim.py`:** a small model of the front end (handles, the ring, UCLOAD's transfer and checks, an overlay
+  operation's checks), the bounded units and LDPTR, and `--overlay`.
+- **`ucode/examples/example.uc`:** a small general overlay, EXAMPLE.MC, for the tests: a binary search (LDPTR, a
+  loop, `jnext` at each step) and an exact integer add through the call table.
+
 AP8 group 1 (ooap issue 16): bank 0's kernel and primitives, the first microcode past the skeleton. Contracts
 unchanged: host 0.2, firmware 0.1, vectors 0.2, gwbasic 0.1.
 

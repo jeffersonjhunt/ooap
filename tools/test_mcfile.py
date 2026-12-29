@@ -40,9 +40,9 @@ class Files(unittest.TestCase):
         for bank in (0, 1):
             mc = sample(bank)
             data = mcfile.pack_mc(mc)
-            self.assertEqual(data[:8], b"OOAPMC\x01" + bytes([bank]))
+            self.assertEqual(data[:8], b"OOAPMC\x02" + bytes([bank]))
             self.assertEqual(struct.unpack_from("<I", data, len(data) - 4)[0], zlib.crc32(data[:-4]))
-            self.assertEqual(data[16:25], (0x3000320100000000AB).to_bytes(9, "big"))
+            self.assertEqual(data[48:57], (0x3000320100000000AB).to_bytes(9, "big"))
             got = mcfile.parse_mc(data)
             self.assertEqual((got.bank, got.revision, got.words, got.mapping, got.crom),
                              (mc.bank, mc.revision, mc.words, [tuple(e) for e in mc.mapping], mc.crom))
@@ -80,7 +80,7 @@ class Files(unittest.TestCase):
         refused(mcfile.MC(1, 0, [0], [(0x00, 0x1000)], b""), "bank 1's to name")
         refused(mcfile.MC(0, 0, [0], [(0x10, 0), (0x10, 1)], b""), "out of order or named twice")
         refused(mcfile.MC(0, 0, [0], [(0x10, 0x1000)], b""), "outside bank 0")
-        refused(mcfile.MC(1, 0, [0], [], b"\0" * 5), "no constant ROM")
+        refused(mcfile.MC(1, 0, [0], [(0x180, 0x1000)], b"\0" * 5), "no constant ROM")
         refused(mcfile.MC(0, 0, [0], [], b"\0" * 6), "5-byte words")
         refused(mcfile.MC(2, 0, [0], [], b""), "bank 2")
         with self.assertRaisesRegex(mcfile.LoadError, "bank 0, not 1"):
@@ -116,6 +116,104 @@ class Loading(unittest.TestCase):
         self.assertEqual(s.cstore[0x1000:], [0] * 4096)
         self.assertTrue(all(s.mapping[i] == mcfile.NO_ROUTINE for i in mcfile.OVERLAY_MAP))
         self.assertEqual(s.cstore[:3], sample().words)
+
+
+# -- UCLOAD's loader (ooap issue 29): a bare .MC with bank 1, checked whole, the entries written last ----------------
+
+def raw_mc(words=(0x3000320100000000AB,), mapping=((0x180, 0x1000),), *, version=2, bank=1, h=12, name=b"TEST    ",
+           calls=0, needs=0, reserved=b"", attrs=0, crc_fix=True):
+    """A .MC file's bytes as given, unchecked: the files a card must refuse, and ones with the fields a later
+    writer may set."""
+    out = bytearray(b"OOAPMC")
+    out += struct.pack("<BBBBHHH", version, bank, 3, h, len(words), len(mapping), 0)
+    out += name + struct.pack("<HHI", calls, 0, needs)
+    out += bytes(4 * h - len(out))
+    out[32:32 + len(reserved)] = reserved
+    for w in words:
+        out += w.to_bytes(9, "big")
+    for index, addr in mapping:
+        out += struct.pack("<HHI", index, addr, attrs)
+    out += struct.pack("<I", zlib.crc32(out) if crc_fix else 0)
+    return bytes(out)
+
+
+def booted(calls=13):
+    s = mcfile.Store()
+    s.boot(mcfile.MC(0, 1, [0, 0, 0], [(0x00, 2)], b"", calls=calls))
+    return s
+
+
+def bank_1_empty(t, s):
+    t.assertEqual(s.cstore[0x1000:], [0] * 4096)
+    t.assertTrue(all(s.mapping[i] == mcfile.NO_ROUTINE and i not in s.named for i in mcfile.OVERLAY_MAP))
+    t.assertEqual(s.ovinfo, bytes(8) + b" " * 8)
+
+
+class UCLoad(unittest.TestCase):
+    def refused(self, data, reason, status=mcfile.E_DATA, s=None):
+        s = s or booted()
+        s.overlay(raw_mc(mapping=((0x180, 0x1000), (0x181, 0x1000))))       # an old overlay first
+        with self.assertRaises(mcfile.LoadError) as cm:
+            s.overlay(data)
+        self.assertEqual((cm.exception.status, cm.exception.reason), (status, reason))
+        bank_1_empty(self, s)
+
+    def test_ucload_refuses_a_wrong_version(self):
+        v1 = bytearray(b"OOAPMC") + struct.pack("<BBBBHHH", 1, 1, 0, 0, 1, 1, 0)
+        v1 += (0x3000320100000000AB).to_bytes(9, "big") + struct.pack("<HH", 0x180, 0x1000)
+        v1 += struct.pack("<I", zlib.crc32(v1))
+        self.refused(bytes(v1), mcfile.R_VERSION)
+        self.refused(raw_mc(version=3), mcfile.R_VERSION)
+
+    def test_ucload_refuses_a_bad_crc_and_leaves_bank_1_empty(self):
+        good = raw_mc(words=[5, 6, 7], mapping=[(0x180, 0x1000), (0x190, 0x1002)])
+        bad = bytearray(good)
+        bad[50] ^= 0x10
+        self.refused(bytes(bad), mcfile.R_CRC)
+
+    def test_ucload_refuses_an_entry_past_the_last_word(self):
+        self.refused(raw_mc(words=[5, 6], mapping=[(0x180, 0x1002)]), mcfile.R_ENTRIES)
+        s = booted()
+        s.overlay(raw_mc(words=[5, 6], mapping=[(0x180, 0x1001)]))       # the last word itself is one
+        self.assertEqual(s.mapping[0x180], 0x1001)
+
+    def test_ucload_refuses_an_entry_outside_the_overlay_ops(self):
+        for index in (0x17F, 0x1C0, 0x043, 0x100):
+            self.refused(raw_mc(mapping=[(index, 0x1000)]), mcfile.R_ENTRIES)
+        self.refused(raw_mc(mapping=[(0x180, 0x0000)]), mcfile.R_ENTRIES)          # a microaddress in bank 0
+
+    def test_ucload_refuses_more_calls_than_the_firmware_has(self):
+        self.refused(raw_mc(calls=14), mcfile.R_CALLS, mcfile.E_UCNEED)
+        s = booted()
+        s.overlay(raw_mc(calls=13))
+        self.assertEqual(s.ovinfo[2:4], struct.pack("<H", 13))
+
+    def test_ucload_refuses_an_unknown_need_and_ignores_a_reserved_field(self):
+        self.refused(raw_mc(needs=0x2), mcfile.R_NEEDS, mcfile.E_UCNEED)
+        s = booted()
+        s.known_needs = 0                                   # a card without D6's LDPTR
+        self.refused(raw_mc(needs=mcfile.NEED_LDPTR), mcfile.R_NEEDS, mcfile.E_UCNEED, s)
+        later = raw_mc(h=14, reserved=b"\xAA" * 16, attrs=0x12345678)  # a longer header, set reserved fields
+        later = bytearray(later)
+        later[26] = 0x55
+        later[48:56] = b"\xEE" * 8
+        later[-4:] = struct.pack("<I", zlib.crc32(later[:-4]))
+        s = booted()
+        mc = s.overlay(bytes(later))
+        self.assertEqual((mc.words, s.mapping[0x180]), ([0x3000320100000000AB], 0x1000))
+        self.assertEqual(s.cstore[0x1000], 0x3000320100000000AB)
+
+    def test_ovinfo_names_the_loaded_overlay(self):
+        s = booted()
+        data = raw_mc(name=b"DOOM    ", calls=12)
+        s.overlay(data)
+        self.assertEqual(s.ovinfo, bytes([1, 3]) + struct.pack("<H", 12) + data[-4:] + b"DOOM    ")
+        other = raw_mc(name=b"WOLF    ", words=[9])
+        s.overlay(other)
+        self.assertEqual(s.ovinfo[4:], other[-4:] + b"WOLF    ")
+        self.assertNotEqual(data[-4:], other[-4:])
+        s.boot(mcfile.MC(0, 1, [0], [], b"", calls=13))         # FWRESTART
+        self.assertEqual(s.ovinfo, bytes(8) + b" " * 8)
 
 
 @unittest.skipUnless(HAVE_MPMATH, "no mpmath")

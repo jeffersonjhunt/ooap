@@ -1,6 +1,6 @@
 # Contract (b): the firmware image
 
-**Version 0.1 (AP6, 2026-12-18; drafted at AP2).** Before 1.0 this contract changes freely, each change in the change
+**Version 0.2 (ooap issue 29, 2026-12-29; 0.1 at AP6, 2026-12-18; drafted at AP2).** Before 1.0 this contract changes freely, each change in the change
 log below; from `ooap-1.0` it only grows ([the plan, section 3](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#3-the-contracts)). The first image
 is made at AP6, by `tools/make_fw.py`; `tools/mcfile.py` writes and loads both files as this contract says, and is
 the reference for a consumer's loader.
@@ -37,8 +37,9 @@ the constant ROM. The card fills its control store, mapping RAM and constant ROM
 FWRESTART, and sets STATUS's UCODE.
 
 **What the card checks** at FW_COMMIT, before it writes the image: the header's magic, vendor, device, version and
-both CRCs (the protocol's), and then the body's: the `.MC` magic, its format version, bank 0, the lengths and its
-CRC. Any failure is the protocol's `E_FIRMWARE`, and nothing is written.
+both CRCs (the protocol's), and then the body's: the `.MC` magic, its format version, bank 0, the lengths, its CRC,
+its entries, and its `needs` bits (a bit this firmware doesn't know). Any failure is the protocol's `E_FIRMWARE`, and
+nothing is written.
 
 **PROPOSED: the image is the microcode only.** A build's own front end (the FPGA's bitstream, a soft core's program,
 the discrete control board's microcontroller's program) is that build's, loaded by its own path, and isn't in the
@@ -47,41 +48,113 @@ the `.MC`, as an addition.
 
 ## The `.MC` file
 
-One file for the resident bank and for an overlay. Little-endian, except the words.
+One file for the resident bank and for an overlay, at **format version 2** (0.2; version 1 is retired). Little-endian,
+except the words.
 
 | Offset | Size | What |
 | --- | --- | --- |
 | 0 | 6 | `OOAPMC` in ASCII |
-| 6 | 1 | the format's version: 1 |
+| 6 | 1 | the format's version: 2 |
 | 7 | 1 | the bank: 0 resident, 1 overlay |
-| 8 | 1 | the microcode's revision; VER's low nibble reads its low nibble |
-| 9 | 1 | reserved, 0 |
+| 8 | 1 | the revision. Bank 0: the microcode's, whose low nibble VER reads. Bank 1: the overlay's own, shown in OVREV |
+| 9 | 1 | *h*, the header's length in 4-byte units: 12 (48 bytes) at version 2. A reader skips to 4*h*, whatever it knows of the header |
 | 10 | 2 | *n*, the words: 1-4,096 |
-| 12 | 2 | *m*, the mapping entries |
-| 14 | 2 | *c*, the constant ROM's bytes: bank 0 only, 0-40,960, a multiple of 5; 0 in an overlay |
-| 16 | 9*n* | the words, 9 bytes each, most significant byte first (bit 71 is the first byte's bit 7) |
-| … | 4*m* | the mapping entries: an index (2 bytes, 0-511), then a microaddress (2 bytes, 13 bits) |
+| 12 | 2 | *m*, the mapping entries. Bank 1: 1-64 |
+| 14 | 2 | *c*, the constant ROM's bytes: bank 0, 0-40,960, a multiple of 5; bank 1, 0 |
+| 16 | 8 | the name, ASCII, upper case, padded with spaces (`DOOM    `): OVNAME's and the debugger's |
+| 24 | 2 | *k*, the call table. Bank 0: the entries its table holds. Bank 1: the entries it uses (the highest called + 1, 0 for none) |
+| 26 | 2 | reserved, 0 |
+| 28 | 4 | `needs`: what the card must understand to run this file (below) |
+| 32 | 16 | reserved, 0 |
+| 4*h* | 9*n* | the words, 9 bytes each, most significant byte first (bit 71 is the first byte's bit 7) |
+| … | 8*m* | the mapping entries: an index (2 bytes, 0-511), a microaddress (2 bytes, 13 bits), the attributes (4 bytes, reserved, 0) |
 | … | *c* | the constant ROM |
 | … | 4 | the CRC-32 of everything before it |
 
-The file is exactly that long: nothing follows the CRC.
+The file is exactly that long: nothing follows the CRC. The largest overlay at version 2's own header is 37,428 bytes
+(48 + 9 × 4,096 + 8 × 64 + 4) and the smallest 69 (*n* = *m* = 1). UCLOAD takes up to 38,400: 4 × 255, the longest
+header *h* can name, + 9 × 4,096 + 8 × 64 + 4.
 
 - **The words** go to the bank's own addresses from its start: bank 0's to `$0000-$0FFF`, bank 1's to
   `$1000-$1FFF`. A word's fields are [docs/microword.md](../docs/microword.md)'s. The words past *n* are left as they
   are (bank 1's are left empty, all 0). A word of all 0 is JZ: a jump to `$0000`, the reset.
 - **The mapping entries:** index *n* is scalar command *n*'s routine (CMD's whole byte, so CMD `$43`, FMOV with the
   register bit, has an entry of its own), `$100` + *n* job operation *n*'s (the spec, section 8). The entries are in
-  ascending order of index, each index once. An entry's microaddress is in the file's own bank. **PROPOSED:** bank
-  0's file may name any index but `$180-$1BF`; an overlay's names only `$180-$1BF` (job operations `$80-$BF`), and
-  anything else makes it refused.
+  ascending order of index, each index once. An entry's microaddress is in the file's own bank, **and before word
+  *n***: an entry into the empty words past them would run JZ, the reset, in the middle of a job, which would never
+  reply. Bank 0's file may name any index but `$180-$1BF`; an overlay's names only `$180-$1BF` (job operations
+  `$80-$BF`), and anything else makes it refused. The attributes are kept for later per-operation facts (an
+  operation's results in its REPLY, say), so an entry never needs a new size.
 - **An entry not named** holds `$0001`, the kernel's no-routine trap (decided, 2026-12-18): a scalar command that reaches
   it ends with NOUCODE. The front end refuses a job whose entry wasn't named with `E_NOUCODE`, before it runs, so a
   job never reaches the trap. The resident microcode keeps `$0000` for its reset and `$0001` for the trap.
 - **The constant ROM** is 40,960 bytes at most, the discrete build's five 8K×8 parts: words of 40 bits, five bytes
   each, least significant byte first, word 0 first. The FPGA build holds what the file gives; a word past it reads
   0. Its layout is below.
-- **An overlay for UCLOAD** is a bare `.MC` with bank 1: no `OOFW` header. The card checks its magic, version, bank,
-  lengths, entries and CRC, and refuses a bad one whole (`E_DATA` in its XFERDONE).
+- **An overlay for UCLOAD** is a bare `.MC` with bank 1: no `OOFW` header. The card checks it as contracts/host.md's
+  UCLOAD says, and refuses a bad one whole, leaving bank 1 empty.
+
+**`needs`** names what the whole card must have to run the file: its hardware, its front end and its microcode, not
+only its loader. A card refuses a file with a bit it doesn't know: an overlay with `E_UCNEED`, a firmware image with
+`E_FIRMWARE`.
+
+| Bit | What |
+| --- | --- |
+| 0 | VMEM's LDPTR, with bounded address units ([docs/microword.md](../docs/microword.md#vmem-vector-memory-and-the-address-units)). `uasm.py` sets it when any word uses VMEM code 15 |
+
+The other bits are reserved, 0.
+
+**How the format grows without breaking:** a reserved field is written 0 and ignored on reading. A new field that an
+older card may safely ignore goes in reserved bytes, or in a longer header (*h*), at the same version. A new field
+the card must understand sets a `needs` bit. Only a change to the existing fields' meaning would be version 3, and
+the aim is never to need one.
+
+## The call table
+
+**An overlay calls bank 0 through a table of fixed entry points, never at a routine's own address,** so a firmware
+that moves a routine leaves every shipped overlay working. Entry *i* is one word at `$0080` + *i*, in the kernel's
+block, that jumps (CJP) to its routine (`ucode/calls.uc`): one microcycle a call. There is room for 128.
+
+- **Entry *i* never moves or changes meaning;** new entries go at the end. Bank 0's header says how many it holds
+  (*k*), and an overlay's how many it uses: an overlay that needs more than the card's has is refused (`E_UCNEED`).
+- **Its stack depth and what it changes are frozen with it,** and a later firmware may only shrink either. The
+  Am2910's stack is 5 deep, and a push when it is full silently writes over the top (docs/microword.md, "SEQ"), so
+  `uasm.py` works out from the words how deep each entry goes, and refuses an overlay operation whose deepest call
+  path, through the table's depths, goes past 5. The depth is what the entry pushes, below the overlay's own call
+  into it.
+- **A scalar routine goes at most 2 deep** (`uasm.py` refuses a deeper one in bank 0), so `jnext`, which serves one,
+  has a fixed depth: 3.
+- **Every entry is job-safe:** none reaches HOST DONE, TEXT or OPBUF (`uasm.py` refuses one that does), since those end
+  or write a *scalar* command and an overlay's operation is a job. A scalar command served at `jnext` is the one
+  exception, and is its own.
+- **What an entry changes** an overlay keeps nothing in across the call. The register rules are docs/microword.md's:
+  R12-R15 are the job's, kept across `jnext`; R8-R11 are anyone's within an element.
+- **`calls.sym`** (`make_fw.py --calls`, `uasm.py --calls`) lists each entry: its name, its address, its depth and
+  what it changes, and `noreturn` for `jend`. An overlay is assembled against it (`uasm.py --import calls.sym`), and
+  the kernel's names (RM, RW, RJ, the error bits) are `ucode/names.uc`, which an overlay includes.
+- **The constant ROM's tables** only add tables after them, so an overlay may read them by LDROM as they are.
+
+At bank 0's revision 2 (`ucode/` at host 0.3), as `calls.sym` gives it:
+
+| Entry | Name | Depth | Changes | What |
+| --- | --- | --- | --- | --- |
+| 0 | `jargs` | 0 | R8, R12, sticky, the format latch | a job's first call: its arguments into RJ (R12), then `jrest` |
+| 1 | `jrest` | 0 | R8, sticky, the format latch | RM from RJ, the format latch from the job's FMT, sticky clear |
+| 2 | `jnext` | 3 | R0-R7, R8-R11, Q, sticky, the flags, the format latch, the ROM index, the multiplier's latches | an element's end, or a step of a walk: a waiting scalar command served, then `jrest` |
+| 3 | `jend` | – (noreturn) | – | the job ends: its REPLY. Branched to (CJP) from the operation's top level, never called |
+| 4 | `norm` | 0 | R9, the flags | RW normalized (its mantissa not 0) |
+| 5 | `round` | 0 | R9, R10, sticky, the flags | RW rounded by RM's mode |
+| 6 | `range` | 0 | R9, the flags | RW held to MBF's range: OVF, UNF |
+| 7 | `zero` | 0 | R9 | RW = 0 |
+| 8 | `max` | 0 | R9, the flags | RW = ±max at RM's precision |
+| 9 | `denorm` | 0 | R9, Q, sticky, the flags | RW shifted right to RK's exponent |
+| 10 | `toint` | 1 | R9, R11, Q, sticky, the flags | RW to an integer of RT's exponent bits: OPERR when it saturates |
+| 11 | `fldv` | 1 | R9-R11, sticky, the flags, pointer A | RW = the element at pointer A, loaded by RM's FMT as FLD loads; A steps |
+| 12 | `fstv` | 2 | R8-R11, Q, sticky, the flags, the format latch, pointer D | the element at pointer D = RW, stored by RM's FMT as FST stores; D steps |
+
+`fldv` and `fstv` are FLD's and FST's job-safe entries: they share the scalar routines' format code (`fldcvt`,
+`fstcvt`) and end with CRTN. `fstv` may set SINGLE in RM (a store that rounds to 24 bits) and leaves the format
+latch at RM's FMT.
 
 ## The constant ROM's layout
 
@@ -115,22 +188,27 @@ What a consumer does with a file, and what the card does (`tools/mcfile.py` does
 1. **An `OOFW` image,** at FW_COMMIT: the header's magic, vendor `$4F4F`, device `$0051`, header version 1, its
    reserved fields 0 and its CRC; the body's length and CRC; then the body as a `.MC` with bank 0, below. Any failure
    is `E_FIRMWARE`, and nothing is written.
-2. **A `.MC`:** the magic; the format's version; the bank (0 in an image, 1 by UCLOAD); byte 9 0; the length, which
-   must be exactly what *n*, *m* and *c* give; the CRC; *n* 1-4,096; the mapping entries in order, each index once,
-   each the bank's to name, each microaddress in the bank; *c* a multiple of 5, at most 40,960, and 0 in an overlay.
+2. **A `.MC`,** in this order: the magic; the format's version, 2; the bank (0 in an image, 1 by UCLOAD); the
+   lengths: *h* 12 or more, *n* 1-4,096, *m* (an overlay's 1-64), *c* (a multiple of 5, at most 40,960, and 0 in an
+   overlay), and the file exactly what they give; the CRC; the mapping entries in order, each index once, each the
+   bank's to name, each microaddress in the bank and before word *n*; then the `needs` bits, and (an overlay) *k*
+   against bank 0's. The reserved fields and the header past what the reader knows are ignored.
 3. **Booting** (power-on and FWRESTART), from the image marked to boot: the control store's bank 0 from the words,
-   bank 1 emptied, every mapping entry set to `$0001` and then the file's entries written, the constant ROM from its
-   bytes, VER's low nibble from the revision; STATUS's UCODE set; the sequencer starts at `$0000`.
-4. **An overlay** (UCLOAD), checked whole before anything is written: bank 1 emptied and the entries `$180-$1BF` set
-   to `$0001`, then the file's words and entries written. A refused file leaves bank 1 empty.
+   bank 1 emptied and OVINFO none, every mapping entry set to `$0001` and then the file's entries written, the
+   constant ROM from its bytes, VER's low nibble from the revision, the call table's length from *k*; STATUS's UCODE
+   set; the sequencer starts at `$0000`.
+4. **An overlay** (UCLOAD), as contracts/host.md's UCLOAD says: bank 1 emptied, the entries `$180-$1BF` set to
+   `$0001` and OVINFO cleared when the transfer opens; the words written as they arrive; the file checked whole at
+   the transfer's end, and only then the entries written and OVINFO set. A refusal, an XABORT or a reset during the
+   transfer leaves bank 1 empty. DP_CTRL's RESET keeps a loaded overlay; FWRESTART empties it.
 
 A model may take a file from disk too, but the state it gives must be what the same file gives through the protocol
 (the spec, section 9).
 
 ## Versions
 
-- **The `.MC` format's version** is +6: 1 at this contract's 0.1. A new version of the format is a new version of
-  this contract.
+- **The `.MC` format's version** is +6: 2 at this contract's 0.2 (1 at 0.1, retired). A new version of the format is
+  a new version of this contract.
 - **An image's version** is the host contract's (+10-11) and a build (+12-13): `ap-0.1.7` implements host 0.1, build 7.
   Builds count up within a major.minor and never repeat.
 
@@ -138,7 +216,8 @@ A model may take a file from disk too, but the state it gives must be what the s
 
 - **`make_fw.py`** (AP6) builds `ap-<major>.<minor>.<build>.fw` from a tagged commit of this repository:
   `tools/make_fw.py --build N --release ooap-X.Y OUTDIR` assembles `ucode/bank0.uc`, adds the constant ROM, wraps it
-  and loads it back before it writes it. The build number and the commit are in the release's notes. `--dev`
+  and loads it back before it writes it; `--mc` writes the bare `.MC` (`ap.mc`) and `--calls` the call table's
+  symbols (`calls.sym`). The build number and the commit are in the release's notes. `--dev`
   builds from a tree as it is, for tests; such an image is never released.
 - **Where it goes:** `s3://assets.oneoffendeavors.com/ooap/<major>.<minor>/`, with a `.sha256` beside it; never
   Gitea's release assets.
@@ -148,9 +227,18 @@ A model may take a file from disk too, but the state it gives must be what the s
 
 - **ooe-6502** vendors the image, as it vendors a kit's ROM, and builds it into the model as slot A's image (APE5).
 - **A real card** takes it by FW_BEGIN and FW_COMMIT, from the ROM's monitor or OODOS's tool, and boots it on trial.
-- **An overlay** (`WOLF.MC` and later) is a program's own file, sent by UCLOAD.
+- **An overlay** is a program's own file, written by the program with the SDK's tools (`uasm.py`, the call table's
+  symbols, and `usim.py` with bank 0's image to test it), and sent by UCLOAD. It goes in the program's bundle,
+  `NAME.APP`, beside its `COMMAND.816`; its tables and constants are other files there, loaded into handles, not in
+  the `.MC`. No game's overlay lives in ooap: `ucode/examples/example.uc` is ooap's own small example, for its tests.
 
 ## Change log
+
+- **0.2 (2026-12-29, ooap issue 29), decided by the owner:** the `.MC` file's format version 2, for both banks, and
+  version 1 retired: a header length, a name, the call-table count *k*, the `needs` word (bit 0 LDPTR), reserved
+  room, and 8-byte mapping entries with attributes; an entry's microaddress before word *n*; the call table at
+  `$0080-$00FF`, each entry's depth and changes frozen and only shrinking, every entry job-safe, a scalar routine at
+  most 2 deep; UCLOAD's loading steps (bank 1 emptied at the open, the entries written last). `calls.sym`.
 
 - **0.1 (2026-12-06, AP2):** first draft: the protocol's `OOFW` header for the OO-AP, its version the host
   contract's, the `.MC` format from the OO-1's emulator spec (section 9) with bank 1 the only overlay bank. PROPOSED:

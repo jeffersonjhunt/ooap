@@ -1,5 +1,5 @@
-host      0.2
-firmware  0.1
+host      0.3
+firmware  0.2
 vectors   0.2
 gwbasic   0.1
 # the contracts' versions in this release, major.minor (docs/plan.md, section 3); each contract's change log is in
@@ -8,3 +8,6 @@ gwbasic   0.1
 # (make_fw.py): ooap-0.4 is the first release to carry it.
 # host 0.2 (JOB's FMT) and vectors 0.2 (the job records) came with AP7, decided by the owner on 2026-12-18: ooap-0.5 is
 # the first release to carry them.
+# host 0.3 (UCLOAD's checks and EMPTY, OVINFO, E_UCNEED, an overlay op's JOB) and firmware 0.2 (the .MC file's
+# version 2, the call table) came with ooap issue 29, decided by the owner on 2026-12-29: ooap-0.6 is the first
+# release to carry them.
