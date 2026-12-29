@@ -53,6 +53,10 @@ JOB_CMD, UCLOAD_CMD = 0x20, 0x30
 OVERLAY_OPS = range(0x80, 0xC0)
 E_BADJOB, E_NOUCODE = 0x44, 0x45
 FORMAT_BYTES = {0: 5, 1: 4, 2: 1, 3: 2, 4: 4, 5: 4, 6: 4, 7: 8}
+# what a VMEM write changes, by the format latch: (the first byte, the bytes), in a slot; under PACKED the same
+# length from the half's start. Format 8 (INT32HI) is bytes 4-7; 10 (BYTE) is the text pointer's byte, apart;
+# 9 and 11-15 write nothing (docs/microword.md, "The crossbar")
+WRITE_BYTES = {**{f: (0, n) for f, n in FORMAT_BYTES.items()}, 8: (4, 4)}
 
 
 def _code_names(table):
@@ -759,11 +763,12 @@ class Card:
             else:
                 buf = bytearray(8)
                 pack(self.fmt_latch, mr["y"], er["y"], sa, buf)
-                # only the format's bytes change (docs/microword.md, "The crossbar"), from the slot's start or,
-                # PACKED, from the half's: the rest of the slot keeps what it held
-                n = FORMAT_BYTES.get(self.fmt_latch, 8)
-                at = base + 4 * half if self.packed else base
-                self.vmem[at:at + min(n, 4 if self.packed else 8)] = buf[:min(n, 4 if self.packed else 8)]
+                # only the format's bytes change (docs/microword.md, "The crossbar"): its own offset and length in
+                # the slot, or, PACKED, from the half's start; formats 9 and 11-15 write nothing
+                lo, n = WRITE_BYTES.get(self.fmt_latch, (0, 0))
+                if n:
+                    at = base + 4 * half if self.packed else base + lo
+                    self.vmem[at:at + min(n, 4 if self.packed else 8)] = buf[lo:lo + min(n, 4 if self.packed else 8)]
             if vname.endswith("+"):
                 p.step(self.packed)
 

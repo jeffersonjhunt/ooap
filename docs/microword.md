@@ -111,7 +111,10 @@ the sign, exponent and mantissa, by the format latch: FMT's codes, and 8, its ow
 - **Storing** (HOST OPBUF, VMEM's writes): the mantissa's Y, the exponent's Y and R[A]'s sign, placed by the same
   rules backwards; a mantissa of 0 writes the format's zero. MBF32 and IEEE32 take bits 38-16, MBF40 38-8, MBF64
   38-8 then zeros; an integer the mantissa's low bits, negated with the sign. Only the format's bytes change. The
-  crossbar only places bits: the microcode rounds and ranges first.
+  crossbar only places bits: the microcode rounds and ranges first. **A VMEM write's bytes** in a slot, by the
+  format latch: MBF40 0-4; MBF32, INT32, FIXED and IEEE32 0-3; INT8 0; INT16 0-1; MBF64 0-7; 8 (INT32HI) 4-7; 10
+  (BYTE) the text pointer's byte (below); 9 and 11-15 none, the write dropped with no exception. Under PACKED the
+  same number of bytes from the half's start, at most its 4 (ooap issue 39).
 - **The format latch** is FMT when the command is served (its CJV; FMT as it was at CMD's write), the job's format at
   the job's JMAP (when its routine starts, so a command the idle loop serves between the job's handover and its JMAP
   doesn't leave its FMT there), and VMEM's LDFMT's.
@@ -291,8 +294,10 @@ changes `microword.py`'s fields or codes: each uses one of the format latch's fr
 **1. How a job's FLAGS and PARAM reach the microcode.**
 
 - **What the front end sets** when a job passes its checks: the address units (each pointer's index, its stride,
-  PACKED's halves), the element counter (COUNT), the format latch (JOB's FMT; for VCONV, PARAM's low nibble), and
-  a **job argument latch** holding OP, FLAGS, SCALAR, PARAM and FMT. Then "job pending", and JMAP. SCALAR already
+  PACKED's halves), the element counter (COUNT) and a **job argument latch** holding OP, FLAGS, SCALAR, PARAM and
+  FMT. Then "job pending", and JMAP, **which loads the format latch with JOB's FMT** for every operation (above,
+  "The format latch"; ooap issue 39). VCONV, which ignores FMT, loads its two formats from PARAM by LDFMT in its own
+  routine: the low nibble before its first read, the high nibble before its store. SCALAR already
   reaches the slices through RSEL (above).
 - **How the microcode reads the latch:** format code **9, ARGS** (it was JOBARG). With the format latch at 9, DSRC
   OPBUF takes the argument latch instead of OPBUF, as an integer, the sign 0:

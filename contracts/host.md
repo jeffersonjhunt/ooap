@@ -48,7 +48,7 @@ effect.
 | `$01` | VER | read | the hardware's revision (high nibble); the resident microcode's revision (low nibble), 0 for none |
 | `$02` | STATUS | read | the bits below |
 | `$03` | CONTROL | read/write | the bits below; `$02` after any reset |
-| `$04` | CMD | write | a scalar command: writing it starts the command and sets BUSY in the same cycle; a running job's element isn't disturbed: the command's REGSEL, FMT and text take effect when it is served, between elements |
+| `$04` | CMD | write | a scalar command: writing it starts the command and sets BUSY in the same cycle, and takes FMT and CONTROL's mode as they are then; REGSEL and TEXT are read when the card serves it, between a running job's elements, so the job's element isn't disturbed |
 | `$05` | REGSEL | write | the destination register *d* (high nibble) and the source *s* (low nibble), 0-7 |
 | `$06` | FMT | write | the format of OPBUF's loads and stores |
 | `$07` | ERRCODE | read | the bits below; cleared by the next CMD write and by any reset |
@@ -458,6 +458,8 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
 
 ## Change log
 
+- **0.3, wording (ooap issues 37 and 39), no change:** CMD's row says when FMT and the mode are taken (at the write)
+  and when REGSEL and TEXT are read (when the command is served).
 - **0.3 (2026-12-29, ooap issue 29), decided by the owner:** UCLOAD's +1 bit 0, `OOAP_U_EMPTY`; its reserved bits
   and +2-3 checked (`E_PARAM`, which changes nothing), and its length 69-38,400; bank 1 emptied when the transfer
   opens, the words in as they arrive, the entries written only after every check; the checks' order and the reason

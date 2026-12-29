@@ -308,7 +308,7 @@ class Programs(unittest.TestCase):
         .mapjob $01 jx
     """
 
-    def test_usim_a_command_written_mid_element_takes_effect_when_jnext_serves_it(self):
+    def test_usim_a_command_written_mid_element_takes_effect_when_it_is_served(self):
         # a host writes CMD while a job is mid-element: until the command is served, the job keeps its own RSEL,
         # format latch, arguments and text pointer; BUSY is set from the write
         src = pathlib.Path(self.tmp.name) / "mid.uc"
