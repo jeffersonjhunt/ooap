@@ -251,6 +251,45 @@ class Programs(unittest.TestCase):
         self.assertEqual(struct.unpack("<4i", c.mem_read(2)), (0, 40, 0, 0))
         self.assertEqual(struct.unpack("<4i", c.mem_read(1)), (10, 20, 30, 40))
 
+    def test_usim_vmem_write_changes_only_the_formats_bytes(self):
+        # a store in a narrow format leaves the rest of the slot (or, PACKED, of the half and the other half) as it
+        # was: a record's other fields, a byte buffer's neighbours
+        for fmt, n in ((2, 1), (3, 2), (1, 4), (0, 5), (4, 4)):
+            with self.subTest(fmt=fmt):
+                c = self.card()
+                c.vmem[0:8] = bytes([0x41, 0, 0, 0, 0x7F, 0, 0, 0])      # A: a value in each format
+                c.vmem[8:16] = bytes(range(0xE0, 0xE8))                    # D: something in every byte
+                self.assertTrue(c.submit_job(0x01, 1, a=(0, 1), d=(1, 1), fmt=fmt))
+                c.run(lambda k: k.job is None, 1000)
+                self.assertEqual(bytes(c.vmem[8 + n:16]), bytes(range(0xE0 + n, 0xE8)))
+        c = self.card()
+        c.vmem[0:8] = bytes([0x41, 0, 0, 0, 0x42, 0, 0, 0])
+        c.vmem[8:16] = bytes(range(0xE0, 0xE8))
+        self.assertTrue(c.submit_job(0x01, 1, a=(1, 1), d=(3, 1), flags=0x10, fmt=2))  # A's high half to D's high
+        c.run(lambda k: k.job is None, 1000)
+        self.assertEqual(bytes(c.vmem[8:16]), bytes([0xE0, 0xE1, 0xE2, 0xE3, 0x42, 0xE5, 0xE6, 0xE7]))
+
+    def test_usim_a_command_served_before_a_jobs_jmap_leaves_the_jobs_format(self):
+        # the idle loop serves a waiting command before it takes a waiting job: the job's routine must still start
+        # with the job's format in the latch, not the command's FMT
+        c = self.card()
+        c.vmem[0:8] = struct.pack("<h", -2) + bytes(6)                       # A: INT16 -2
+        self.assertTrue(c.submit_job(0x01, 1, a=(0, 1), d=(1, 1), fmt=3))
+        c.command(0x01, regsel=0x00, fmt=7, opbuf=bytes(8))                   # FLD, MBF64, R0 <- 0
+        c.run(lambda k: k.job is None, 1000)
+        self.assertFalse(c.status & usim.ST_BUSY)                              # the command was served first
+        self.assertEqual(bytes(c.vmem[8:16]), struct.pack("<h", -2) + bytes(6))
+        self.assertEqual(c.replies, [(0x01, 0, 1, usim.NO_EXCEPTION)])
+
+    def test_usim_regsel_takes_three_bits(self):
+        # REGSEL's s and d are 0-7: bit 3 of a nibble must not reach the kernel's R8-R15
+        c = self.card()
+        c.mant.ram[0], c.exp.ram[0], c.signs[0] = 0x8123456789, 5, 1
+        c.mant.ram[8], c.mant.ram[9] = 0x11, 0x22
+        self.assertIsNotNone(c.scalar(0x43, regsel=0x98))                    # FMOV R[d] <- R[s]: R1 <- R0
+        self.assertEqual((c.mant.ram[1], c.exp.ram[1], c.signs[1]), (0x8123456789, 5, 1))
+        self.assertEqual((c.mant.ram[8], c.mant.ram[9]), (0x11, 0x22))
+
     def test_cond_reads_the_last_cycles_flags(self):
         nop_or_d = uw.slice_i("NOP", "OR", "DZ")
         words = [uw.encode({"SEQ": uw.SEQ["CJP"], "COND": uw.COND["Z"], "NEXT": 5, "MI": nop_or_d,

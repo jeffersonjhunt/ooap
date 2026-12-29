@@ -623,7 +623,7 @@ class Card:
         """The A and B addresses: the microword's, or REGSEL's s and d while a scalar command runs, and the job's
         scalar register otherwise (RSEL)."""
         if self.status & ST_BUSY:
-            s, d = self.regsel & 0x0F, self.regsel >> 4
+            s, d = self.regsel & 7, (self.regsel >> 4) & 7      # 0-7 each: bit 3 of a nibble isn't used
         else:
             s = d = self.job.scalar if self.job else 0
         return (s if f["RSEL"] & 1 else f["A"]), (d if f["RSEL"] & 2 else f["B"])
@@ -759,10 +759,11 @@ class Card:
             else:
                 buf = bytearray(8)
                 pack(self.fmt_latch, mr["y"], er["y"], sa, buf)
-                if self.packed:
-                    self.vmem[base + 4 * half:base + 4 * half + 4] = buf[:4]
-                else:
-                    self.vmem[base:base + 8] = buf
+                # only the format's bytes change (docs/microword.md, "The crossbar"), from the slot's start or,
+                # PACKED, from the half's: the rest of the slot keeps what it held
+                n = FORMAT_BYTES.get(self.fmt_latch, 8)
+                at = base + 4 * half if self.packed else base
+                self.vmem[at:at + min(n, 4 if self.packed else 8)] = buf[:min(n, 4 if self.packed else 8)]
             if vname.endswith("+"):
                 p.step(self.packed)
 

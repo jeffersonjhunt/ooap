@@ -110,7 +110,9 @@ the sign, exponent and mantissa, by the format latch: FMT's codes, and 8, its ow
   rules backwards; a mantissa of 0 writes the format's zero. MBF32 and IEEE32 take bits 38-16, MBF40 38-8, MBF64
   38-8 then zeros; an integer the mantissa's low bits, negated with the sign. Only the format's bytes change. The
   crossbar only places bits: the microcode rounds and ranges first.
-- **The format latch** is FMT when CMD is written, the job's format when a job starts, and VMEM's LDFMT's.
+- **The format latch** is FMT when CMD is written, the job's format at the job's JMAP (when its routine starts, so
+  a command the idle loop serves between the job's handover and its JMAP doesn't leave its FMT there), and VMEM's
+  LDFMT's.
 
 ## ALIGN: the aligner and the multiplier's latches
 
@@ -190,6 +192,10 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
   is kept for the REPLY), and the job runs on. For reads that is VGATHER's rule; the dropped write is new.
   A unit whose JOB handle is 0 has no elements, so it starts the job outside: every read through it gives 0 and
   every write is dropped, each with OPERR, and since its bounds are its handle's, no LDPTR brings it inside.
+  **While a unit is outside, its index is the last one it held inside its handle** (the step or LDPTR that would
+  have left it is not taken; a handle-0 unit's is 0), so COND's packed half (`D`, pointer A's half bit) reads that
+  index's half; and **a dropped BYTE-format write doesn't step the text pointer** (`tools/usim.py` does both so;
+  ooap issue 37).
 - **A file that uses it says so:** `needs` bit 0 in its `.MC` header ([contracts/firmware.md](../contracts/firmware.md)),
   which `uasm.py` sets for any word with VMEM 15, so a card without LDPTR refuses it with `E_UCNEED`.
 - **Its cost:** a 2-bit decode of NEXT, gated by VMEM 15; the full-width check is Y's top 24 bits all equal to its sign,
