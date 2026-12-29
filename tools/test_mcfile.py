@@ -289,6 +289,64 @@ class Firmware(unittest.TestCase):
                     path.write_text(text)
                     self.assertEqual(make_fw.build(3, frozen=path)[0], self.image)
 
+    def release_tree(self, tmp, calls_sym):
+        """A tagged copy of this tree, ooap-9.9, whose contracts/calls.sym is calls_sym (None: no file)."""
+        import shutil
+        import subprocess
+        tree = pathlib.Path(tmp) / "ooap"
+        for d in ("tools", "ucode", "ref", "contracts"):
+            shutil.copytree(ROOT / d, tree / d, ignore=shutil.ignore_patterns("__pycache__"))
+        frozen = tree / "contracts" / "calls.sym"
+        if calls_sym is None:
+            frozen.unlink()
+        else:
+            frozen.write_text(calls_sym)
+        for args in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "r"], ["tag", "-a", "-m", "r", "ooap-9.9"]):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                            "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-C", str(tree), *args],
+                           check=True, capture_output=True)
+        return tree
+
+    def make_fw_in(self, tree, *args):
+        import subprocess
+        r = subprocess.run([sys.executable, "-I", str(tree / "tools" / "make_fw.py"), "--build", "1", *args,
+                            str(tree.parent / "out")], capture_output=True, text=True)
+        return r.returncode, r.stderr
+
+    def test_make_fw_release_refuses_a_frozen_table_unlike_the_built_one(self):
+        # a release's tag must carry its own table as the frozen record, not the last release's or a hand-edited one
+        frozen = (ROOT / "contracts" / "calls.sym").read_text()
+        last = frozen.splitlines()[-1]
+        # each holds as a frozen table (the build only shrinks or grows at its end against it), but isn't this one;
+        # noreturn can't differ that way: the frozen check itself refuses it
+        stale = {"an entry missing": (frozen.replace(last + "\n", ""), "isn't the table this release builds"),
+                 "a depth": (frozen.replace("toint = $008A depth=1", "toint = $008A depth=2"),
+                             "isn't the table this release builds"),
+                 "the changes": (frozen.replace("norm = $0084 depth=0 changes=R9,flags",
+                                                "norm = $0084 depth=0 changes=R9,R10,flags"),
+                                 "isn't the table this release builds"),
+                 "noreturn": (frozen.replace("mb noreturn", "mb"), "no longer returns")}
+        for why, (text, has) in stale.items():
+            with self.subTest(why), tempfile.TemporaryDirectory() as tmp:
+                tree = self.release_tree(tmp, text)
+                rc, err = self.make_fw_in(tree, "--release", "ooap-9.9")
+                self.assertEqual(rc, 1, err)
+                self.assertIn(has, err)
+                self.assertEqual(self.make_fw_in(tree, "--dev")[0], 0 if has.startswith("isn't") else 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = self.release_tree(tmp, frozen)
+            self.assertEqual(self.make_fw_in(tree, "--release", "ooap-9.9"), (0, ""))
+
+    def test_make_fw_release_refuses_a_tree_with_a_call_table_but_no_frozen_one(self):
+        # a missing contracts/calls.sym must not switch the frozen check off without a word
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = self.release_tree(tmp, None)
+            for how in (["--release", "ooap-9.9"], ["--dev"]):
+                with self.subTest(how=how[0]):
+                    rc, err = self.make_fw_in(tree, *how)
+                    self.assertEqual(rc, 1, err)
+                    self.assertIn("calls.sym is missing", err)
+
 
 if __name__ == "__main__":
     unittest.main()
