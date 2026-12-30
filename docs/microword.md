@@ -296,7 +296,7 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
 - **Its cost** (grown with H3's 20-bit indices, RD46-9): a 2-bit decode of NEXT, gated by VMEM 15; the check is Y's
   top 20 bits all equal to its sign, leaving Y 21 bits signed; the start less the handle's first element is 20 bits
   unsigned (a byte handle has up to 2^20 elements); their sum, a 22-bit signed add, compared with 0 and the size; and
-  a compare on every access. **The three modes** (above) add a multiplier, for an indexed unit's LDPTR: Y's 21
+  a compare on every access. **The three modes** (above) add one product, for an indexed unit's LDPTR: Y's 21
   bits by the stride's 16, signed (× *w* is a shift of 0-2 bits), one for the three units, as a word loads one
   unit. A 21 × 16 product doesn't fit one of the ECP5's 18 × 18 multipliers, so it takes two (Y's low 17 bits,
   unsigned, by the stride, and its high 4 bits, signed, by the stride, the second shifted 17 and added): on the
