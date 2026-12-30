@@ -219,10 +219,6 @@ def edge_pairs(fmt):
     pairs += [tuple(x.decode(x.MBF32, bytes.fromhex(h)) for h in pair) for pair in
               (("3ebb4f81", "6cb22081"), ("4b3a7d81", "629d2b7d"), ("00000081", "01008068"), ("b3ac2781", "0e893d7c"),
                ("0000c0ff", "00004081"))]
-    # MBF mode at 32 bits (ooap issue 62): an FMUL whose product's extension byte is $9F, which $ROUNS's mask makes
-    # $80, a tie kept even (bit 4 counted would round it up); and an FMUL whose exponents sum to -127 exactly, the
-    # product still in range, which the underflow test before the product lets through
-    pairs += [(F(0xF8255D, 2 ** 24), F(0x8B21FB, 2 ** 24)), (F(3, 2 ** 65), F(3, 2 ** 66))]
     core = [F(0), F(1), F(-3, 2), m, t]
     pairs += [(a, b) for a in core for b in core]
     out = []
@@ -234,6 +230,15 @@ def edge_pairs(fmt):
     for s in float_specials(fmt):
         out += [(s, one), (two, s)]
     return dedupe(out)
+
+
+def edge_pairs_32(fmt):
+    """(A, B) for the modes without SINGLE (ooap issue 62): an FMUL whose product's extension byte is $9F, which
+    $ROUNS's 32-bit mask makes $80, a tie kept even (bit 4 counted would round it up); and an FMUL whose exponents
+    sum to -127 exactly, the product still in range, which MBF mode's underflow test before the product lets
+    through. Not under SINGLE: the MBF32 files there are the ones GW-BASIC's answers (gwbasic/) were made from."""
+    pairs = [(F(0xF8255D, 2 ** 24), F(0x8B21FB, 2 ** 24)), (F(3, 2 ** 65), F(3, 2 ** 66))]
+    return [(try_encode(fmt, a), try_encode(fmt, b)) for a, b in pairs]
 
 
 def compare_pairs(fmt):
@@ -1193,7 +1198,10 @@ def plan():
                     edge = [(bytes(4), v, rfmt) for v in edge_singles(fmt)]
                     rand = [(bytes(4), random_float(rng, fmt), rfmt) for _ in range(RANDOM_UNARY)]
                 else:
-                    edge = [(a, b, rfmt) for a, b in (compare_pairs(fmt) if op == x.FCMP else edge_pairs(fmt))]
+                    pairs = compare_pairs(fmt) if op == x.FCMP else edge_pairs(fmt)
+                    if op != x.FCMP and not mode & x.SINGLE:
+                        pairs += [p for p in edge_pairs_32(fmt) if p not in pairs]
+                    edge = [(a, b, rfmt) for a, b in pairs]
                     count = RANDOM_UNARY if op == x.FCMP else RANDOM_BINARY
                     rand = []
                     for _ in range(count):
