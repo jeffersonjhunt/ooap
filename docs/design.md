@@ -16,8 +16,8 @@ its job ring and its host software are gone, and the corrections of [the plan's 
 ## Overview and goals
 
 OO-AP is a microcoded floating-point array processor card for the OO-2 (65816), modelled on 1970s attached array
-processors and bit-slice FPUs. It is built three times from one microcode source: a model in the emulator
-(ooe-6502, native and WASM), then an FPGA card, then a discrete-logic card. On the OO-2's bus it is module 5, a card
+processors and bit-slice FPUs. It is built twice from one microcode source: a model in the emulator
+(ooe-6502, native and WASM), then an FPGA card (Lattice ECP5, the LFE5U-45F). On the OO-2's bus it is module 5, a card
 in a slot that takes the device protocol, class 4.
 
 **Goals**
@@ -26,11 +26,10 @@ in a slot that takes the device protocol, class 4.
   6502 Microsoft BASICs, so values cross with no conversion. Inside, every value is a 40-bit mantissa.
 - Two modes: low-latency scalar commands (one operation per command, used like an FPU) and vector jobs (SAXPY, dot
   product, FFT passes, matrix multiply) that run from on-card memory.
-- One host interface for every build, versioned as a contract, so the emulator's model, the FPGA card and the
-  discrete card are the same card to a program.
-- A datapath shaped like period hardware (bit-slice ALU, sequencer, pipeline register, microcode store), so every
-  module in the FPGA has a direct discrete equivalent.
-- One microcode binary and one test-vector suite shared by the emulator, the FPGA and the discrete card.
+- One host interface for both builds, versioned as a contract, so the emulator's model and the FPGA card are the
+  same card to a program.
+- A datapath shaped like period hardware (bit-slice ALU, sequencer, pipeline register, microcode store).
+- One microcode binary and one test-vector suite shared by the emulator and the FPGA card.
 - Two programs to use it soon: GW-BASIC's singles, and C's `float` (oocc's stage CF).
 
 **Non-goals**
@@ -136,17 +135,17 @@ The design's reasons:
 
 The datapath is 13 Am2901-style 4-bit slices (3 for the exponent, 10 for the mantissa) on a shared D input bus and Y output bus. Around them sit a byte aligner, a table multiplier, a constant ROM and a leading-zero counter. Every unit is fed directly by microword fields. There is no instruction decode in the datapath.
 
-| Unit | Function | FPGA | Discrete |
-| --- | --- | --- | --- |
-| Mantissa slices | 40-bit ALU (add, subtract, AND, OR, XOR), Q register, 1-bit up/down shift | 2901 behavioural model × 10 | Am2901 / IDT39C01 × 10 + 74F182 carry lookahead |
-| Exponent slices | 12-bit add, subtract, compare; constant input from the microword | 2901 model × 3 | Am2901 / IDT39C01 × 3 |
-| Register file | 16 floats: R0–R7 host-visible, R8–R11 the scalar unit's scratch, R12–R15 the jobs' scratch | Inside the slice models | Inside the slices; 16 sign bits in a 74F189 |
-| Byte aligner | Shift the D bus 0–4 bytes left or right; bytes shifted out set sticky | Mux | 74F244/74F157 byte lanes + 74F32 sticky OR |
-| Leading-zero counter | Count of leading zeros on Y, for normalize | Priority encoder | 74F148 × 6 |
-| Multiplier | 8 × 8 → 16-bit product by table lookup | DSP block (same timing as the table) | 2 × 64K×8 ROM + byte-select muxes |
-| Constant ROM | CORDIC tables, π, ln 2, divide and sqrt seeds, powers of ten | Block RAM | 5 × 8K×8 ROM |
-| Load/store crossbar | Maps memory byte lanes to sign, exponent and mantissa fields by format code | Mux | 22V10 GAL + 74F244 lanes |
-| Flags | Z, N, C, V, normalized (bit 39), exponent sign, sticky, loop zero, host and job requests | Registers | 74F74 / 74F174 |
+| Unit | Function | In the FPGA |
+| --- | --- | --- |
+| Mantissa slices | 40-bit ALU (add, subtract, AND, OR, XOR), Q register, 1-bit up/down shift | 2901 behavioural model × 10 |
+| Exponent slices | 12-bit add, subtract, compare; constant input from the microword | 2901 model × 3 |
+| Register file | 16 floats: R0–R7 host-visible, R8–R11 the scalar unit's scratch, R12–R15 the jobs' scratch | Inside the slice models |
+| Byte aligner | Shift the D bus 0–4 bytes left or right; bytes shifted out set sticky | Mux |
+| Leading-zero counter | Count of leading zeros on Y, for normalize | Priority encoder |
+| Multiplier | 8 × 8 → 16-bit product by table lookup | DSP block (same timing as the table) |
+| Constant ROM | CORDIC tables, π, ln 2, divide and sqrt seeds, powers of ten | Block RAM |
+| Load/store crossbar | Maps memory byte lanes to sign, exponent and mantissa fields by format code | Mux |
+| Flags | Z, N, C, V, normalized (bit 39), exponent sign, sticky, loop zero, host and job requests | Registers |
 
 **The register file's split** (the plan's question 6): a scalar command can run between a job's elements, so the
 two never share scratch registers. R8–R11 are the scalar routines', R12–R15 the job loops'; the microassembler
@@ -156,7 +155,7 @@ checks it.
 
 - Alignment for an add: the exponent difference is computed in the exponent slices, then split into a byte part (done by the aligner in one cycle) and a bit part (0–7 cycles of 2901 1-bit shifts). Differences of 40 or more skip the shift and set sticky.
 - Normalize: the leading-zero count gives a byte part (aligner, left) and a bit part (2901 shifts, left). The exponent slices subtract the same count.
-- The average is about 4–5 microcycles per shift, which costs about 25 chips instead of the roughly 60 a full 40-bit barrel shifter would need. A CPLD barrel shifter can replace it later without any microcode changes (see Open questions).
+- The average is about 4–5 microcycles per shift. The shifter is being redesigned for the FPGA (see ooap issue 46).
 
 **Multiply**
 
@@ -195,11 +194,11 @@ The exact bit positions, and each field's codes, are [the spec's section 8](spec
 
 **Sequencer**
 
-- Behaves like an Am2910: its sixteen instructions, a 12-bit microaddress (plus BANK for 8K words), a 5-deep return stack and a 12-bit loop counter. In the discrete build it is an Am2910 if one can be found. Otherwise it is 74F163 counters, a 74F157 next-address mux and a small stack built from SRAM.
+- Behaves like an Am2910: its sixteen instructions, a 12-bit microaddress (plus BANK for 8K words), a 5-deep return stack and a 12-bit loop counter.
 - A **mapping R**AM (512 × 13), loaded with the microcode, turns a host scalar opcode or a job opcode into a routine entry address for JMAP.
-- A separate 16-bit **element counter** (74F163 × 4) counts vector jobs, because the 2910 counter is only 12 bits.
-- **Pipelining:** conditions sample the flags from the previous microcycle. The microassembler enforces the one-cycle delay, so the emulator, the RTL and the discrete card all run the same binary.
-- **Clock targets:** emulator — the card's clock modelled exactly; FPGA 25 MHz; discrete 6 MHz.
+- A separate 16-bit **element counter** counts vector jobs, because the 2910 counter is only 12 bits.
+- **Pipelining:** conditions sample the flags from the previous microcycle. The microassembler enforces the one-cycle delay, so the emulator, the RTL and the FPGA card all run the same binary.
+- **Clock targets:** emulator — the card's clock modelled exactly; FPGA 25 MHz.
 
 **Microroutines** (cycle counts are design estimates; the microcode's measured counts replace them)
 
@@ -335,11 +334,9 @@ update. The microcode doesn't run it: it is too slow a place for a ring parser a
 
 - **The FPGA card:** the FPGA's own logic, or a small soft core in it, designed with the RTL. It must answer the
   bus within the I/O wait state and keep answering while the firmware restarts, as the protocol asks.
-- **The discrete card:** a microcontroller on the control board, with the rings in memory both it and the bus can
-  reach, and the two firmware images in its flash or a flash beside it.
-- **Either way** the front end hands the datapath its work through the same two paths the OO-1's host had: the
-  scalar registers, and a job's arguments and a "job pending" condition. So the microcode is the same on every
-  build.
+- **Either way,** logic or soft core, the front end hands the datapath its work through the same two paths the
+  OO-1's host had: the scalar registers, and a job's arguments and a "job pending" condition. So the microcode is
+  the same in the model and on the card.
 
 ## On the bus
 
@@ -351,11 +348,8 @@ update. The microcode doesn't run it: it is too slow a place for a ring parser a
   WIDE). DP_DATA takes words, so a WIDE grant moves a word a cycle.
 - **Wait states:** none in a slot within the I/O wait state; the card pulls /WAIT only where its front end must.
 - **The interrupt:** IRQL bit 5, its vector IVBASE + 20, first in the bus's fixed priority.
-- **The discrete build** needs more current and board space than a slot gives. Its control board is the slot card;
-  the arithmetic and memory boards ride its private ribbon, with their own supply. It uses none of the backplane's
-  BR0–BR2, which stay reserved for a bridged expansion bus.
-- **The bus is 5 V only.** The FPGA build uses 74LVC245-class level translation on the card, as the video card does;
-  the discrete build is 5 V native.
+- **The backplane's BR0–BR2** stay reserved for a bridged expansion bus; the card uses none of them.
+- **The bus is 5 V only.** The FPGA card uses 74LVC245-class level translation, as the video card does.
 
 The bus's own signals and timing are oo-2's (`hw/design.md`, "Module decode", "DMA", and the bus's wait states).
 
@@ -442,17 +436,17 @@ Both engines use integer 16.16 fixed-point math with no floating point at all, s
 
 ## Implementation path
 
-The card is built three times (emulator, FPGA, discrete) from one microcode binary. Each build has to pass the
-previous build's tests before the next starts. Phases are in order, not to a schedule; the milestones are [the
+The card is built twice (emulator, FPGA) from one microcode binary. Each stage has to pass the previous stage's
+tests before the next starts. Phases are in order, not to a schedule; the milestones are [the
 plan's section 6](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#6-the-milestones-by-repository).
 
 ```
-Each build must match the previous one before the next begins
+Each stage must match the previous one before the next begins
 
-[0 Spec] --spec reviewed--> [1 Model] --vectors pass--> [2 FPGA RTL] --CYCLE-EXACT--> [3 FPGA card] --benchmarks met--> [4 Discrete] --matches FPGA
- docs/, contracts/          ooe-6502: HLE, then          rtl/: cocotb,                  LFE5U-25F prototype,             control board
- ref/, vectors              the microcode engine         Verilator, the trace           then the LFE5U-45F card          arithmetic board
- uasm.py, usim.py           all microroutines            diffed against the model       on the OO-2's bus                memory board
+[0 Spec] --spec reviewed--> [1 Model] --vectors pass--> [2 FPGA RTL] --CYCLE-EXACT--> [3 FPGA card] --benchmarks met
+ docs/, contracts/          ooe-6502: HLE, then          rtl/: cocotb,                  LFE5U-25F prototype,
+ ref/, vectors              the microcode engine         Verilator, the trace           then the LFE5U-45F card
+ uasm.py, usim.py           all microroutines            diffed against the model       on the OO-2's bus
 ```
 
 The cycle-exact gate is the one that matters most: once the RTL matches the model's microcode engine microcycle for
@@ -466,7 +460,6 @@ microcycle, every later hardware bug is a wiring or timing bug, not a design bug
 | Vectors pass | Every microroutine matches the reference model on the full vector suite, under `usim.py` and the model's `check` engine |
 | Cycle-exact | RTL simulation matches the model's microword trace and cycle counts |
 | Benchmarks met | The FPGA card runs APTEST and APBENCH on a real OO-2; GW-BASIC's or C's floats run through the card |
-| Matches FPGA | Discrete card gives the same results and cycle counts at its own clock speed |
 
 **Phase notes**
 
@@ -475,24 +468,20 @@ microcycle, every later hardware bug is a wiring or timing bug, not a design bug
    between them. It is a device on the emulator's device-protocol base, and builds native and WASM like the rest.
    Which engine the apps use by default is decided on a measurement, brought to the owner once (the plan's
    question 7).
-2. **FPGA RTL** (AP11): one Verilog module per discrete chip group (sequencer, 2901 slice, aligner, LZC, multiplier table, crossbar, address generators), plus the front end. No FPGA-only shortcuts except the DSP multiplier, which keeps the table's timing. cocotb testbenches drive each module from the reference model and the vectors; Verilator runs the whole card, diffs traces against the model, and is wrapped in ooe-6502 as `engine=rtl` (APE7).
+2. **FPGA RTL** (AP11): one Verilog module per unit of the datapath (sequencer, 2901 slice, aligner, LZC, multiplier, crossbar, address generators), plus the front end. The DSP multiplier keeps the table's timing (being redesigned, see ooap issue 46). cocotb testbenches drive each module from the reference model and the vectors; Verilator runs the whole card, diffs traces against the model, and is wrapped in ooe-6502 as `engine=rtl` (APE7).
 3. **FPGA card** (AP12-AP13, the plan's question 13): first the prototype, the LFE5U-25F on the iCESugar-Pro module
    (the video card's, and on hand), with the core on chip and the vector memory in the module's SDRAM, the
    microclock slowed until a slot's access fits a microcycle. Then the card: the LFE5U-45F in caBGA-256 (the video
    card's part and footprint), with the vector memory in 64 bits of external 10 ns SRAM, level shifters, and the
    front end. This is where OODOS's device group, C's float and GW-BASIC's are brought up on hardware.
-4. **Discrete card, one board at a time** (AP14):
-   1. Control board first, with the FPGA standing in for the arithmetic and memory boards over the private bus. Prove microcode loading, stepping and branching.
-   2. Arithmetic board next, replacing the FPGA's datapath. Run the scalar vectors.
-   3. Memory board last. Run the vector jobs and benchmarks.
 
 The FPGA's parts, its memory budget and its simulation and debug tools are [the plan's section
 7](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#7-the-fpga).
 
 ## Verification and debug
 
-One reference model and one test-vector suite gate every build. The model in ooe-6502, the FPGA and the discrete
-card must all match it bit for bit, and from the RTL on must report the same microcycle count for each routine.
+One reference model and one test-vector suite gate both builds. The model in ooe-6502 and the FPGA card must both
+match it bit for bit, and from the RTL on must report the same microcycle count for each routine.
 
 **Reference model and vectors**
 
@@ -513,8 +502,6 @@ card must all match it bit for bit, and from the RTL on must report the same mic
 | UBRK breakpoint | Halt when the microaddress matches |
 | Register and flag dump | A microcode debug routine copies R0–R15, Q and the flags to vector memory |
 | Microword trace (model, RTL and FPGA) | Log every microword with bus values, in `docs/trace.md`'s format; the FPGA uses an on-chip logic analyzer of our own, read over JTAG or a UART |
-| Logic analyzer headers (discrete) | Microaddress, D bus, Y bus and flags on 2 × 20 headers |
-| Microaddress LEDs (discrete) | Visible on stream; shows the card thinking |
 
 **Benchmarks** (recorded for each build; numbers to be measured)
 
@@ -522,36 +509,6 @@ card must all match it bit for bit, and from the RTL on must report the same mic
 - SAXPY throughput for 1,000 elements, including the transfers.
 - 256-point FFT, start to finish.
 - One Mandelbrot frame at 320 × 240.
-
-## Discrete build parts list (estimate)
-
-The discrete card comes to roughly 165–175 ICs on three boards. All counts are planning estimates from memory of the part families; check each datasheet before layout.
-
-| Board | Function | Parts | ICs |
-| --- | --- | --- | --- |
-| Control | Control store, 8K × 72 | 9 × fast SRAM (8K×8, 15–25 ns) + load counter/latches | 12 |
-| Control | Pipeline register | 74F574 × 9 | 9 |
-| Control | Sequencer | Am2910, or 74F163/74F157 + SRAM stack | 1–10 |
-| Control | Mapping RAM, bank stack, condition mux, element counter | 512 × 13 SRAM, 74F151 × 2, 74F163 × 4 | 8 |
-| Control | Host interface | 74F245 × 2 (D0–D15, for WIDE grants), 74F574 latches, 22V10 decode (the module select, /DMA, A0–A11), /WAIT and /DREQ drivers, synchronisers | 15 |
-| Control | Front end (the device protocol) | A 5 V microcontroller, its flash for the two firmware images, a small dual-ported SRAM (or the micro's own, if the bus can reach it within the I/O wait state) for the rings; the part chosen with the RTL | 3–5 |
-| Control | Clock, reset, debug | Oscillator, 74F74, LED drivers, headers | 8 |
-| Arithmetic | Mantissa and exponent slices | Am2901 / IDT39C01 × 13, 74F182 × 4 | 17 |
-| Arithmetic | Sign bits and flags | 74F189, 74F174, 74F74 | 5 |
-| Arithmetic | Byte aligner and sticky | 74F244/74F157 lanes, 74F32 | 22 |
-| Arithmetic | Leading-zero counter | 74F148 × 6 | 6 |
-| Arithmetic | Multiplier | 2 × 64K×8 ROM + byte-select muxes | 10 |
-| Arithmetic | Constant ROM | 5 × 8K×8 ROM | 5 |
-| Arithmetic | Load/store crossbar | 22V10 + 74F244 lanes | 10 |
-| Memory | Vector SRAM, 256 KB | 8 × 32K×8 SRAM | 8 |
-| Memory | Address generators A/B/D + the front end's pointer | 74F283 adders, 74F574 registers, muxes | 24 |
-
-**Notes**
-
-- **Power:** bipolar Am2901s and 74F parts are hungry. Prefer the CMOS IDT39C01 and 74ACT where the timing allows. Budget several amps at 5 V and measure on the first board.
-- **Sourcing:** Am2901, IDT39C01 and Am2910 are NOS or pulled parts. Buy spares and test them in a socket before committing a board. All other parts are current production or easy to find.
-- **Boards:** three cards on a private ribbon or stacking bus (control, arithmetic, memory). Only the control card touches the OO-2's bus, in a backplane slot (see On the bus).
-- **Allowed modern parts:** fast SRAM, flash in place of PROM, 22V10 GALs, and the front end's microcontroller. A CPLD is allowed only where Open questions says so.
 
 ## Open questions and decisions
 
@@ -568,8 +525,10 @@ The discrete card comes to roughly 165–175 ICs on three boards. All counts are
 - [x] **A job's rounding:** CONTROL's at its start (question 9).
 - [x] **Transcendentals:** CORDIC within 1 ulp; GW-BASIC's polynomials possible as an overlay (question 10).
 - [x] **Packed jobs:** an offset's bit 15 is the half; strides count elements (question 11).
-- [x] **The front end:** the FPGA's logic or a soft core; a microcontroller on the discrete control board (question 12).
+- [x] **The front end:** the FPGA's logic or a soft core (question 12).
 - [x] **FPGA part:** the ECP5, the video card's family: the LFE5U-25F on the iCESugar-Pro to prototype, the LFE5U-45F in caBGA-256 with external vector SRAM for the card (question 13).
+- [x] **FPGA only** (the owner, 2026-12-29, ooap issue 46): two builds, the model and the FPGA card; the discrete
+  bit-slice card is dropped.
 - [x] **Licence:** MIT for everything here; the OOE logo all rights reserved (question 14).
 - [x] **`usim.py`:** yes (question 15).
 - [x] **DP_FWVER:** the host contract's version (question 16).
@@ -578,15 +537,13 @@ The discrete card comes to roughly 165–175 ICs on three boards. All counts are
 
 **Still open:**
 
-- [ ] **Shifter in the discrete build:** byte aligner + 1-bit slice shifts (period-correct, about 25 chips), or a CPLD barrel shifter (faster, fewer chips, not period)?
-- [ ] **Am2910 vs discrete sequencer:** commit to sourcing the Am2910, or design the 74F version from the start?
 - [ ] **Video card draw commands:** a scaled-column command (Wolfenstein 3D walls and sprites) and textured column/span commands with colormap lighting (DOOM). These belong in the video card's spec; OO-AP only produces their parameters. Approach decided: add them one at a time during the Wolfenstein 3D port, then the DOOM port.
 - [ ] **First game target:** Wolfenstein 3D first, then DOOM; started by the owner (AP10).
 - [ ] **Name:** OO-AP (One Off Array Processor) is a working name.
 
 ## Change log
 
-Every change to the microword after AP8's kernel runs is recorded here, with why: the FPGA and discrete builds
+Every change to the microword after AP8's kernel runs is recorded here, with why: the model and the FPGA card
 depend on it.
 
 - **2026-12-29, ooap issue 29 follow-up (ooap issue 37), decided by the owner:** no field changes. When a CMD write

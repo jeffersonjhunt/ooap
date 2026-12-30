@@ -210,7 +210,7 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
   leaving Y 17 bits signed; the start less the handle's first element is 17 bits unsigned (a packed handle has up to
   2^17 elements), so their sum takes 19 bits signed to hold (from -2^16 to under 3 × 2^16), a 19-bit add, and its check
   a compare of that sum with 0 and the size; and a compare on every access. A "× stride" would have been an 8 × 17-bit
-  multiply in one microcycle, more parts than the discrete build has room for, which is why there is none.
+  multiply in one microcycle; there is none (LDPTR is being redesigned, see ooap issue 46).
 
 ## HOST: the host's side
 
@@ -317,8 +317,8 @@ changes `microword.py`'s fields or codes: each uses one of the format latch's fr
   scratch), and LDFMT back from R12's FMT byte (`jargs`); ACC and COMPLEX are then tests of R12 (AND with IMM, Z).
   A scalar routine's into R8 (`args`); the mode and FMT are tests of its exponent (AND with IMM, the exponent
   zero). A routine that needs none of them reads nothing.
-- **Why this way:** DSRC's eight codes and COND's sixteen are all used; the discrete build's Am2901s can't be
-  written from outside the slices, so the front end can't put the arguments in R12 itself; and choosing a routine
+- **Why this way:** DSRC's eight codes and COND's sixteen are all used; the front end doesn't write the slices'
+  registers, so it can't put the arguments in R12 itself (being redesigned, see ooap issue 46); and choosing a routine
   for each combination of the flags through the mapping RAM would take an entry for each operation and
   combination. The crossbar's free format codes cost no microword bits. The alternative, DSRC widened to 4 bits
   from the reserved bit 0, costs the last spare bit for one read a job.
@@ -333,7 +333,7 @@ changes `microword.py`'s fields or codes: each uses one of the format latch's fr
   loop does (CJS to a CJV). Its return lands on a restore of two or three words: LDFMT from R12's FMT, and LDROM
   where the routine indexes the ROM. A job with no scalar traffic never runs it.
 - **The alternative,** a second format latch owned by the job, chosen by the crossbar while a job's VMEM access
-  runs, is more logic in three builds (the RTL, the discrete crossbar's control, the HLE's model) to save those
+  runs, is more logic in both builds (the RTL and the HLE's model) to save those
   words, and the ROM index would still need its restore. Not recommended.
 
 **3. A path for the microcode to read text (ATOF), and to write it to vector memory (the job's FTOA).**
