@@ -428,7 +428,7 @@ arithmetic's rules say, and the job runs on.
 | Status | Meaning |
 |---|---|
 | 0 | done, no exception |
-| `$40-$43` (`E_OVF`, `E_UNF`, `E_DZ`, `E_OPERR`) | done, every element written; the status is the first exception's |
+| `$40-$43` (`E_OVF`, `E_UNF`, `E_DZ`, `E_OPERR`) | done, every element written; the status is the lowest class (OVF, UNF, DZ, OPERR, in that order) that the first element with an exception raises, which may be other than the first it raises |
 | `$44-$45`, or the protocol's | refused before it ran; nothing written |
 
 | Results | What |

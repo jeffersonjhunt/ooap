@@ -601,10 +601,16 @@ class Card:
         return True
 
     def job_exception(self, bit):
-        """A job's exception at the element it is on (ERRCODE's bit: OVF 0, UNF 1, DZ 2, OPERR 3): the first is
-        kept for the REPLY, and the job runs on."""
-        if self.job and self.job.first == NO_EXCEPTION:
-            self.job.first, self.job.status = self.job.done, dict(JOB_ERRORS)[bit]
+        """A job's exception at the element it is on (ERRCODE's bit: OVF 0, UNF 1, DZ 2, OPERR 3), and the job runs
+        on. The first element with one is kept for the REPLY, with the lowest class it raises: a later exception on
+        that element with a lower class replaces the status (one compare in the card)."""
+        if not self.job:
+            return
+        status = dict(JOB_ERRORS)[bit]
+        if self.job.first == NO_EXCEPTION:
+            self.job.first, self.job.status = self.job.done, status
+        elif self.job.first == self.job.done and status < self.job.status:
+            self.job.status = status
 
     # -- the front end: handles, the ring, UCLOAD's transfer (contracts/host.md) -----------------------------------
 

@@ -314,7 +314,7 @@ any number of words after the operation that set them. Bits 2-0:
 | 1 | OPBUF | OPBUF ← the Y bus, through the crossbar |
 | 2 | TEXT | TEXT's next byte ← Y's low byte; the pointer goes back to 0 at each CMD |
 | 3 | DONE | the scalar command ends: BUSY clears, DONE and IRQ set |
-| 4 | ERR | while a command is served, Y's low byte ORed into ERRCODE, ERR and IRQ set when that byte isn't 0 (host.md's STATUS; ooap issues 42 and 44); otherwise, in a job, the first exception's class (OVF, UNF, DZ, OPERR, in that order of bits) and its element kept for the REPLY |
+| 4 | ERR | while a command is served, Y's low byte ORed into ERRCODE, ERR and IRQ set when that byte isn't 0 (host.md's STATUS; ooap issues 42 and 44); otherwise, in a job, the first element with an exception kept for the REPLY, with the lowest class that element raises (OVF, UNF, DZ, OPERR, in that order of bits): while the kept exception is on the element the job is on, a later ERR of a lower class replaces the status (one compare in the card) |
 | 5 | CLRSTK | sticky ← 0 (an aligner's or RAMD's bits in the same word still go in) |
 | 6 | ENDEL | the element ends: the element counter less 1, the elements done plus 1 |
 | 7 | JOBEND | the job ends: the front end queues its REPLY |
@@ -355,8 +355,8 @@ AP8 (ooap issue 16) adds:
 - **`jargs`**, a job routine's first call: the argument latch into R12, then **`jrest`**: R8 from R12, the format
   latch from R12's FMT byte, sticky clear.
 - **`jnext`**, called by a job's loop at each element's end: a waiting scalar command is served by the idle loop's
-  own call, then `jrest` puts back what the job keeps. **`jend`**: JOBEND, the REPLY with the first exception HOST
-  ERR kept.
+  own call, then `jrest` puts back what the job keeps. **`jend`**: JOBEND, the REPLY with the exception HOST ERR
+  kept.
 
 **The call table** (ooap issue 29), `$0080-$00FF` (`ucode/calls.uc`): an overlay's interface to bank 0, an entry a
 word that jumps to its routine. Its entries, their stack depths and what each changes are [contracts/firmware.md,
