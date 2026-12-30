@@ -517,6 +517,8 @@ class Card:
             p = Pointer(index, sext(stride, 16), lo, size, index, False, width, modes >> 2 * k & 3,
                         (param >> 8) & 0xFF, sext(pitches[k], 24))
             p._place(index)
+            if p.mode == CIRCULAR:      # a circular unit's start is its first element as placed, modulo its handle,
+                p.start = p.index       # so LDPTR counts from that element (R51-1)
             p.row = p.index
             self.ptr[name] = p
         self.text_ptr = self.ptr["A"].address % 8
