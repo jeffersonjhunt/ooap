@@ -192,6 +192,9 @@ class Refused(Case):
                 self.refused(f"dsrc=PROD sgn={sgn} a=1 b=2 mi=RAMQU,ADD,AB flags\n", line=1, has="sgn= and dsrc=PROD")
                 self.refused(f"dsrc=PROD msel=FIX sgn={sgn} b=2 mi=RAMF,OR,DZ flags\n", line=1,
                              has="sgn= and dsrc=PROD")
+        # DSTEP adds or subtracts by the latched N, which only a word with HOST's FLAGS latches: without it the
+        # word would assemble and give a wrong quotient (ooap issue 52, R51-2)
+        self.refused("sgn=DSTEP a=1 b=2 mi=RAMQU,ADD,AB\n", line=1, has="give flags")
 
     def test_the_pipeline(self):
         self.refused("x: seq=CJP cond=Z next=x mi=NOP,OR,ZA flags\n", line=1, has="reads the last cycle's")

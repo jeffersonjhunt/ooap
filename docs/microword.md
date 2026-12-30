@@ -247,7 +247,9 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
   the mantissa group's 40-bit two's complement value, in elements of the unit's width. The sum is checked as the
   20-bit units do it (below), with no wrap and no truncation, against [0, the handle's elements). A circular unit
   is checked the same way, not taken modulo (**PROPOSED**, ooap issue 46's step 3: a modulo of any Y is a divide,
-  where the step's wrap is one compare and subtract); a bit-reversed unit's next step goes on from its row's next
+  where the step's wrap is one compare and subtract). A circular unit's job start is its first element as placed,
+  taken modulo the handle at the job's start, so a first element past the handle's end counts from the element it
+  lands on, and LDPTR 0 is that element (ooap issue 52); a bit-reversed unit's next step goes on from its row's next
   element as its mode says. **There is no multiply by the stride:** the stride is kept, for stepping (RDB+ walks a
   record's fields after an LDPTR to it); an overlay scales Y by its record's size itself, by shifts or the
   multiplier.

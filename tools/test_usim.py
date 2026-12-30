@@ -1121,6 +1121,13 @@ class NewCodes(unittest.TestCase):
                         c.mant.ram[1], c.exp.ram[1] = y, n
                         self.steps(c, 2)
                         self.assertEqual((c.mant.ram[2], c.sticky), want)
+            for n in (41, 2047):        # REXP's difference above 40: everything goes, to 0 and sticky (R51-3)
+                with self.subTest(y=hex(y), n=n, mode="REXP"):
+                    c = self.card({"A": 1, "MI": self.YA, "EI": self.YA},
+                                  {"DSRC": uw.DSRC["ALIGN"], "ALIGN": uw.ALIGN["REXP"], "B": 2, "MI": self.TO})
+                    c.mant.ram[1], c.exp.ram[1] = y, n
+                    self.steps(c, 2)
+                    self.assertEqual((c.mant.ram[2], c.sticky), (0, 1))
         c = self.card({"A": 1, "MI": self.YA, "EI": self.YA},
                       {"DSRC": uw.DSRC["ALIGN"], "ALIGN": uw.ALIGN["REXP"], "B": 2, "MI": self.TO})
         c.mant.ram[1], c.exp.ram[1] = 0xC000000001, -7 & usim.E_MASK
@@ -1151,25 +1158,29 @@ class NewCodes(unittest.TestCase):
                 self.assertEqual(c.mant.q & 0x1FFFF, n // d)
 
     def test_usim_raw_formats_roundtrip(self):
-        # element 1 of a unit of width 1, 2 or 4 read raw into R3, then written raw through D: R3 holds it
-        # sign- or zero-extended to 32 bits at bits 39-8, and D's element alone takes its bytes back
-        for w, code in ((1, 3), (2, 2), (4, 1)):
+        # element 1 of a unit of width 1, 2, 4 or 8 read raw into R3, then written raw through D: R3 holds it
+        # sign- or zero-extended to 32 bits at bits 39-8, and D's element alone takes its bytes back; a slot-width
+        # element's are its bytes 0-3 alone, read and written (ooap issue 52, R51-3)
+        for w, code in ((1, 3), (2, 2), (4, 1), (8, 0)):
+            span = max(8, 2 * w)            # A's elements 0 and 1 in the first span, D's element in the second
             for pattern in (b"\x00\x00\x00\x00", b"\x7f\xff\xff\x7f", b"\x80\x00\x00\x80", b"\xff\xff\xff\xff",
                             b"\x5a\xa5\x3c\xc3"):
-                elem = pattern[:w]
+                elem = pattern[:min(w, 4)]
                 for fmt in (usim.FMT_RAWS, usim.FMT_RAWU):
                     with self.subTest(width=w, elem=elem.hex(), fmt=fmt):
                         c = self.card(self.ldfmt(fmt), {"VMEM": uw.VMEM["RDA"]},
                                       {"DSRC": uw.DSRC["VMEM"], "B": 3, "MI": self.TO},
                                       {"A": 3, "MI": self.YA, "VMEM": uw.VMEM["WRD"]})
-                        c.vmem[0:8] = bytes([0x11] * w) + elem + bytes([0x22] * (8 - 2 * w))
-                        c.vmem[8:16] = bytes([0xEE] * 8)
+                        c.vmem[0:span] = (bytes([0x11] * w) + elem + bytes([0x33] * (w - len(elem)))
+                                          + bytes([0x22] * (span - 2 * w)))
+                        c.vmem[span:2 * span] = bytes([0xEE] * span)
                         widths = code | code << 2 | code << 4
-                        c.submit_job(0x01, 1, a=(1, 1), d=(8 // w + 1, 1), widths=widths)
+                        c.submit_job(0x01, 1, a=(1, 1), d=(span // w + 1, 1), widths=widths)
                         self.steps(c, 4)
                         v = int.from_bytes(elem, "little", signed=fmt == usim.FMT_RAWS)
                         self.assertEqual(c.mant.ram[3], (v & 0xFFFFFFFF) << 8)
-                        self.assertEqual(bytes(c.vmem[8:16]), bytes([0xEE] * w) + elem + bytes([0xEE] * (8 - 2 * w)))
+                        self.assertEqual(bytes(c.vmem[span:2 * span]),
+                                         bytes([0xEE] * w) + elem + bytes([0xEE] * (span - w - len(elem))))
 
     def test_usim_tstlt_signed_order(self):
         # a - b with INT32s at bits 39-8 (RAWS's place): TSTLT's N is a < b, signed, also where the subtraction

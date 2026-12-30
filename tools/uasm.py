@@ -490,6 +490,9 @@ class Assembler:
             if c is not None:
                 f["MSEL"] = c
         sgn = next((k for k, c in uw.SGN.items() if c == f["MSEL"]), None) if dsrc != "PROD" else None
+        if sgn == "DSTEP" and not f["HOST"] & uw.HOST_FLAGS:
+            self.err(ln, "sgn=DSTEP adds or subtracts by the latched N, which only a word with flags latches: "
+                         "give flags (ooap issue 52)")
 
         # NEXT: a branch target or a count (next=, count=), or IMM (imm=, crom=)
         uses_imm = dsrc in uw.DSRC_USES_IMM or align in uw.ALIGN_USES_IMM
