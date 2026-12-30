@@ -286,8 +286,9 @@ the exception's element, and nothing written)
    formats don't take them; an integer format on an operation with no integer rule (VSQRT, the transcendentals,
    VATAN2, VPOLY, FFTPASS); R[s] and the registers after it that the operation uses past R7; PARAM's high byte not
    0 without a bit-reversed operand (but MATMUL's and VPOLY's, whose PARAM is all 16 bits), and with one, its bits
-   outside 1-20 or COUNT not a multiple of 2^bits, or a bit-reversed operand on MATMUL, VPOLY, FTOA, ATOF or
-   VGATHER's B; an integer multiply's PARAM bits 6-7 (FIXED's low byte not 0); and the operations' own: FFTPASS's and
+   outside 1-20 or COUNT not a multiple of 2^bits, or a bit-reversed operand on MATMUL, VPOLY, FTOA or ATOF, or on
+   a B whose run isn't COUNT elements (VGATHER's, FFTPASS's and MAT4's); an integer multiply's PARAM bits 6-7
+   (FIXED's low byte not 0); and the operations' own: FFTPASS's and
    BITREV's COUNT, FFTPASS's pass, MATMUL's *n* 0, FTOA's and ATOF's COUNT, ROWS and modes (linear), VGATHER's
    PARAM. Only the operands, registers, offsets and formats an operation uses are checked; the others are ignored.
 2. **`E_NOUCODE`:** an overlay's operation (`$80-$BF`) with no overlay loaded. The reference has no overlay; an
