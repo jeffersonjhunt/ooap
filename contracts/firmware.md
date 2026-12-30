@@ -151,7 +151,7 @@ block, that jumps (CJP) to its routine (`ucode/calls.uc`): one microcycle a call
   the kernel's names (RM, RW, RJ, the error bits) are `ucode/names.uc`, which an overlay includes.
 - **The constant ROM's tables** only add tables after them, so an overlay may read them by LDROM as they are.
 
-At bank 0's revision 2 (`ucode/` at host 0.3), as `calls.sym` gives it:
+At bank 0's revision 2, as `calls.sym` gives it, entries 0-12:
 
 | Entry | Name | Depth | Changes | What |
 | --- | --- | --- | --- | --- |
@@ -169,20 +169,26 @@ At bank 0's revision 2 (`ucode/` at host 0.3), as `calls.sym` gives it:
 | 11 | `fldv` | 1 | R9-R11, sticky, the flags, pointer A | RW = the element at pointer A, loaded by RM's FMT as FLD loads; A steps |
 | 12 | `fstv` | 2 | R8-R11, Q, sticky, the flags, the format latch, pointer D | the element at pointer D = RW, stored by RM's FMT as FST stores; D steps |
 
-**New at 0.3** (ooap issue 46), after entry 12 and in this order, for overlays built on the new datapath. Their
-depths, what each changes and the registers each takes are `calls.sym`'s when bank 0 has them (ooap issue 46's step
-4), and they are frozen then as the rest are:
+**New at 0.3** (ooap issue 46, step 4), after entry 12 and in this order, for overlays built on the new datapath
+(`ucode/fixint.uc`, and `jargs2` in `ucode/kernel.uc`), as `calls.sym` gives them and frozen with the rest. An
+integer here is **raw**: a 32-bit value at mantissa bits 39-8, bits 7-0 0, as the RAWS and RAWU formats load it;
+two's complement, or unsigned where an entry reads RM's UNSIGNED (the job's FLAGS, which `jrest` puts in RM's
+mantissa; SAT likewise). The registers' sign bits aren't the value's. The arithmetic entries take RW and RT and answer in
+RW, and none of the eight calls another routine:
 
-| Entry | Name | What |
-| --- | --- | --- |
-| 13 | `fxmul` | FixedMul, exact, on the one-cycle multiplier |
-| 14 | `fxdiv` | FixedDiv, exact, by DSTEP, with host.md's answers and flags where id's code has none |
-| 15 | `imul` | a 32-bit integer multiply: the full product, its parts by MSEL's codes |
-| 16 | `idiv` | a 32-bit integer divide, truncated toward zero, by DSTEP |
-| 17 | `ildv` | the element at pointer A loaded raw (RAWS or RAWU) by its unit's width; A steps |
-| 18 | `istv` | the element at pointer D stored raw, its low bytes by its unit's width; D steps |
-| 19 | `icmp` | a signed or unsigned integer compare, by TSTLT |
-| 20 | `jargs2` | the job's second argument latch, ARGS2 (PARAM, ROWS and MODES), into a register |
+| Entry | Name | Depth | Changes | What |
+| --- | --- | --- | --- | --- |
+| 13 | `fxmul` | 0 | R9, the multiplier's latches | RW = FixedMul(RW, RT), exact (the product's FIX part) |
+| 14 | `fxdiv` | 0 | R9-R11, Q, sticky, the flags | RW = FixedDiv(RW, RT), exact, by DSTEP, with host.md's answers and flags where id's code has none: OPERR, and DZ for RT = 0 |
+| 15 | `imul` | 0 | R9, R11, sticky, the flags, the multiplier's latches | the 64-bit product of RW and RT: its low 32 bits in RW, its high 32 in RK; signed, or unsigned with RM's UNSIGNED |
+| 16 | `idiv` | 0 | R9, R10, Q, sticky, the flags | RW = RW ÷ RT, truncated toward zero, by DSTEP; signed, or unsigned with RM's UNSIGNED. RT = 0: DZ, and 0 for RW = 0, else the largest or smallest by RW's sign. INT32_MIN ÷ −1 wraps, or with RM's SAT gives INT32_MAX with OVF |
+| 17 | `ildv` | 0 | R9, sticky, the flags, the format latch, pointer A | RW = the element at pointer A, raw by its unit's width: sign-extended (RAWS), or zero-extended with RM's UNSIGNED (RAWU); A steps |
+| 18 | `istv` | 0 | sticky, the format latch, pointer D | the element at pointer D = RW, raw: its low bytes by D's width; D steps |
+| 19 | `icmp` | 0 | the flags | RW against RT, by TSTLT: Z equal; N RW < RT signed; C RW ≥ RT unsigned |
+| 20 | `jargs2` | 0 | R13, sticky, the format latch | the job's second argument latch, ARGS2 (PARAM in bytes 0-1, ROWS in 2-3, MODES in 4), into R13 (RJ2); after `jargs` |
+
+`ildv`, `istv` and `jargs2` put the format latch back after them (to RM's FMT, and `jargs2` to RJ's), so `fldv`
+and `fstv` go on working between them.
 
 `fldv` and `fstv` are FLD's and FST's job-safe entries: they share the scalar routines' format code (`fldcvt`,
 `fstcvt`) and end with CRTN. `fstv` may set SINGLE in RM (a store that rounds to 24 bits) and leaves the format

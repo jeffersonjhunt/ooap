@@ -781,7 +781,7 @@ class Overlays(unittest.TestCase):
         entries = 48 + 9 * len(self.example.mc.words)
         cases[mcfile.R_ENTRIES] = fixed(good[:entries] + struct.pack("<H", 0x17F) + good[entries + 2:])
         cases[mcfile.R_NEEDS] = fixed(good[:28] + struct.pack("<I", 0x3) + good[32:])
-        cases[mcfile.R_CALLS] = fixed(good[:24] + struct.pack("<H", 14) + good[26:])
+        cases[mcfile.R_CALLS] = fixed(good[:24] + struct.pack("<H", len(self.calls) + 1) + good[26:])  # bank 0's + 1
         for reason, data in cases.items():
             c = self.card(self.data)
             status = mcfile.E_UCNEED if reason in (mcfile.R_NEEDS, mcfile.R_CALLS) else mcfile.E_DATA
@@ -907,6 +907,57 @@ class Overlays(unittest.TestCase):
         c.post(usim.JOB_CMD, job(0x81, 4, a=1, aoff=3, stra=-1, b=1, d=2))
         c.service()
         self.assertEqual([r[1] for r in c.replies], [0, 0])
+
+    NEW_CALLS = ["fxmul", "fxdiv", "imul", "idiv", "ildv", "istv", "icmp", "jargs2"]   # contracts/firmware.md's
+
+    def test_calls_new_entries_job_safe(self):
+        # The call table's entries 13-20 (ooap issue 46, step 4), each called from an overlay's job under usim on
+        # inputs that take its branches (the divides' saturations, OPERR and DZ; signed and unsigned; each width).
+        # Watched word by word as it runs, not from uasm's own walk: no word reached ends or writes a scalar
+        # command (HOST DONE, TEXT or OPBUF), OPBUF, TEXT and STATUS's DONE are as they were, the job replies, and
+        # the stack goes no deeper below the overlay's call than contracts/calls.sym, the frozen table, says.
+        self.assertEqual([c.name for c in sorted(self.calls.values(), key=lambda c: c.index)][13:], self.NEW_CALLS)
+        frozen = uasm.read_calls(ROOT / "contracts" / "calls.sym")
+        lo, hi, edge = -2 ** 31, 2 ** 31 - 1, 65536
+        pairs = [(7, 2), (-7, 2), (7, -2), (0, 0), (-5, 0), (5, 0), (lo, 1), (lo, -1), (lo, edge - 1),
+                 (lo, -edge), (lo, edge), (lo, -edge - 1), (lo, lo), (5, lo), (hi, 1), (1 << 20, 3), (123, 456)]
+        flags = (0, 0x08, 0x10, 0x18)                                    # none, SAT, UNSIGNED, both
+        scalar = (uw.HOST["DONE"], uw.HOST["TEXT"], uw.HOST["OPBUF"])
+        for name in self.NEW_CALLS:
+            pre = "seq=CJS next=jargs2" if name == "jargs2" else ""
+            ops = self.assemble(f"""
+                op:     seq=CJS next=jargs
+                        {pre}
+                        seq=CJS next={name}
+                        host=ENDEL
+                        seq=CJP next=jend
+                .mapjob $80 op
+            """)
+            for (x, y), fl, code in ((p, f, w) for p in pairs for f in flags for w in (3, 2, 1, 0)):
+                if code and name not in ("ildv", "istv"):
+                    continue                                             # the widths are the raw loads' alone
+                with self.subTest(name=name, x=x, y=y, flags=fl, width=code):
+                    c = self.card(ops)
+                    c.mem_alloc(1, 2)
+                    c.mem_write(1, struct.pack("<ii", x, y))
+                    c.opbuf[:] = b"OPBUF ok"
+                    c.text[:] = bytes(range(len(c.text)))
+                    opbuf, text = bytes(c.opbuf), bytes(c.text)
+                    c.mant.ram[9], c.mant.ram[10] = (x & 0xFFFFFFFF) << 8, (y & 0xFFFFFFFF) << 8
+                    widths = code | code << 2 | code << 4
+                    self.assertTrue(c.submit_job(0x80, 1, (0, 1), (0, 1), (1, 1), flags=fl, fmt=INT32,
+                                                 widths=widths, param=0xBEEF))
+                    deepest, reached = 0, set()
+                    while c.job is not None and c.cycle < 10000:
+                        f = uw.decode(c.store.cstore[c.upc])
+                        if (f["HOST"] & 7) in scalar:
+                            reached.add(c.upc)
+                        c.step()
+                        deepest = max(deepest, len(c.seq.stack))
+                    self.assertIsNone(c.job, "the job never replied")
+                    self.assertEqual(reached, set(), "a word that ends or writes a scalar command")
+                    self.assertEqual((bytes(c.opbuf), bytes(c.text), c.status & usim.ST_DONE), (opbuf, text, 0))
+                    self.assertLessEqual(deepest - 1, frozen[name].depth)    # less the overlay's own call
 
     def test_an_overlay_unit_with_handle_0_starts_outside(self):
         # R30-1: B and D with handle 0 have no elements, so before any LDPTR they are outside: the write through D

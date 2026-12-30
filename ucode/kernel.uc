@@ -79,6 +79,14 @@ jrest:  a=RJ b=RM mi=RAMF,OR,ZA ei=RAMF,OR,ZA
         dsrc=ALIGN align=RIMM imm=24 mi=NOP,OR,DZ vmem=LDFMT
         seq=CRTN host=CLRSTK
 
+; jargs2: the job's second argument latch (ARGS2, ooap issue 46: PARAM in its mantissa's bytes 0-1, ROWS in 2-3,
+; MODES in 4; FMT and the mode in its exponent) into RJ2 (R13), then the format latch put back from RJ's FMT byte.
+; Called after jargs, by a job that needs PARAM, ROWS or MODES (call-table entry 20).
+jargs2: dsrc=IMM imm=FMT_ARGS2 mi=NOP,OR,DZ vmem=LDFMT
+        dsrc=OPBUF b=RJ2 mi=RAMF,OR,DZ ei=RAMF,OR,DZ
+        a=RJ mi=NOP,OR,ZA
+        dsrc=ALIGN align=RIMM imm=24 mi=NOP,OR,DZ vmem=LDFMT seq=CRTN
+
 ; jnext: a job's loop calls it at each element's end (spec, section 6): a scalar command that waits is served, by
 ; the same call the idle loop makes, and the job's state put back.
 jnext:  seq=CJP cond=HOST next=jserve

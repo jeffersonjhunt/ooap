@@ -4,7 +4,8 @@
 ;
 ; AP8 writes it a group at a time (the plan's section 6). Group 1 (ooap issue 16): the kernel, the primitives, and
 ; FLD and FST, the scalar entries that run the primitives over the FLD vectors; and the call table (ooap issue
-; 29), with fldv and fstv, FLD's and FST's job-safe entries.
+; 29), with fldv and fstv, FLD's and FST's job-safe entries; the call table's exact integer entries (ooap issue
+; 46, step 4), fixint.uc.
 
         .bank 0
         .revision 2
@@ -13,3 +14,4 @@
         .include "calls.uc"
         .include "prim.uc"
         .include "sfloat.uc"
+        .include "fixint.uc"

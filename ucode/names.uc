@@ -17,6 +17,8 @@
         .equ FMT_RAWS     11            ; an element's raw bits, sign-extended, at mantissa bits 39-8
         .equ FMT_RAWU     12            ; the same, zero-extended
         .equ FMT_ARGS2    13            ; the job's PARAM, ROWS and MODES
+        .equ FLAG_SAT      $08          ; a job's FLAGS (ARGS's byte 0: RJ's and RM's mantissa): integers saturate
+        .equ FLAG_UNSIGNED $10          ; the integer formats read unsigned
 
 ; The registers the routines share (spec, section 8: R0-R7 the host's). The scalar unit's scratch R8-R11 holds
 ; them; a job's routine may use them too within an element, and keeps nothing there across an element's end.
@@ -25,3 +27,4 @@
         .equ RT  10     ; a temporary
         .equ RK  11     ; a temporary
         .equ RJ  12     ; a job's arguments, kept for its whole run (R12-R15 are the jobs')
+        .equ RJ2 13     ; a job's second arguments (ARGS2), for a job that reads them (jargs2)
