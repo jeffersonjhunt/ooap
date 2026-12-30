@@ -177,7 +177,8 @@ writes.
 - **The direct mode's state** (a run under way, the vector registers, the prepared programs, its pointers and
   DSTAT) follows contract (a)'s reset table ("The direct mode"): CONTROL's RESET doesn't touch it; STOP and DP_CTRL's
   RESET stop a run and reset the pointers but keep the registers and the programs; FREEALL, FWRESTART and power-on
-  clear the registers and free the programs.
+  clear the registers and free the programs; PROG_FREE of all with CLEAR, which OODOS's `AP_CLOSE` sends, frees the
+  programs, clears the registers and resets the pointers, VL, DCTL and DSTAT.
 - **The interrupt:** STATUS's IRQ is set by a scalar command's DONE or ERR. The scalar unit interrupts while IRQ and
   CONTROL's IEN are both set, shown as DP_ISR's OWN. CONTROL's IACK clears IRQ. A job's end is its REPLY, an event,
   never STATUS's IRQ.
@@ -342,6 +343,9 @@ operation gives element by element (contract (a)'s "Integer arithmetic").
   between a job's elements.
 - **During a UCLOAD** lane instructions run as usual; a step that names an overlay's operation waits for the load's
   end, as a JOB does, and fails with `E_NOUCODE` if bank 1 is left empty.
+- **Bounded like the address units:** after a DSEEK, a DIN write past the handle's end is dropped and a VLD or
+  VST whose VL lanes don't fit the handle from its offset moves nothing (each `E_RANGE`); a VGATHER index outside its
+  table reads 0 with OPERR.
 - **The hand-off** of a JOB step loads the address units from its record, checked at its PROG_DEF, then starts its
   routine as the ring's job would.
 

@@ -458,7 +458,7 @@ DRUN ("The direct mode"). There are up to 31, numbered 1-31.
 | Bytes | What |
 | --- | --- |
 | +0 | the program, 1-31, or 0 for all |
-| +1 | bit 0 CLEAR (`OOAP_PF_CLEAR`): clear the vector registers to 0 too (for OODOS's `AP_CLOSE`); bits 1-7 reserved, 0 |
+| +1 | bit 0 CLEAR (`OOAP_PF_CLEAR`): clear the vector registers to 0 too, and reset the direct mode (DWPTR and DRPTR at V0's byte 0, DSEEK off, VL 16, DCTL 0, DSTAT, DERR and DELEM 0), for OODOS's `AP_CLOSE`; bits 1-7 reserved, 0 |
 
 A program number past 31 or a reserved bit is `E_PARAM`. Freeing a program not defined is no error. PROG_FREE waits
 for a run under way to end.
@@ -598,7 +598,7 @@ needs neither the slices nor the ring. How it shares the card is [the spec, sect
   (DERR, below), VL unchanged.
 - **DIN** (`$60-$61`): each write of a byte goes to DWPTR's byte of DWPTR's register, which then steps by one; so a
   16-bit store writes the next two bytes. After a DSEEK, DIN writes go to the seek's handle at its offset, which
-  steps the same way, until the next run.
+  steps the same way, until the next run; a write past the handle's end is dropped (ERR, DERR `E_RANGE`).
 - **DWIN** (`$30-$3F`): 16 bytes of DRPTR's register from DRPTR's byte on; past the register's last byte it reads
   `$FF`. **Reading it has no side effect**, as for every register here: the host moves the window by writing
   DRPTR.
@@ -615,8 +615,10 @@ needs neither the slices nor the ring. How it shares the card is [the spec, sect
   arithmetic"'s rules. An operation's B is the second source, or the constant in every lane; what a job's form
   takes from R[s] (VFILL, VSCALE) is the constant, or the second source's lane 0. A reduction (VSUM, VDOT, VMAX,
   VMIN) writes the destination's lane 0, and VMAX's and VMIN's index lane 1. VLD loads VL lanes into the
-  destination, and VST stores the first source's, at DSEEK's handle and offset; VGATHER loads each destination lane
-  from the table at DSEEK's handle, by the index in the first source's lane. **Open** (ooap issue 46): where SAXPY,
+  destination, and VST stores the first source's, at DSEEK's handle and offset: one whose VL lanes don't fit inside
+  the handle from that offset is refused (ERR, DERR `E_RANGE`) and moves nothing. VGATHER loads each destination
+  lane from the table at DSEEK's handle, by the index in the first source's lane: an index outside the table reads 0
+  for that lane and raises OPERR, as a bounded address unit does. **Open** (ooap issue 46): where SAXPY,
   VLERP, VCLAMP and VSEL, which take three inputs, find their third; until it is settled they are `E_BADJOB` in a
   DOP.
 - **DRUN** (`$6C`): writing *n* runs prepared program *n* (PROG_DEF), BUSY set in the same cycle. A program whose AUTO
@@ -646,6 +648,9 @@ needs neither the slices nor the ring. How it shares the card is [the spec, sect
 | A write to any direct register but DCTL while BUSY | ignored; ERR set, DERR the protocol's `E_BUSY`; the run goes on |
 | DIN past a register's last byte | the write is dropped; ERR, DERR `E_RANGE`; DWPTR stays at the end |
 | DSEEK naming a handle the card doesn't have, or an offset past its end | refused at the seek; ERR, DERR the protocol's `E_HANDLE` or `E_RANGE`; DIN writes are dropped until a good seek or the next run |
+| DIN, after a good DSEEK, past the seek's handle's end | the write is dropped; ERR, DERR `E_RANGE` |
+| VLD or VST whose VL lanes don't fit inside DSEEK's handle from its offset | refused; ERR, DERR `E_RANGE`; nothing moved |
+| VGATHER with an index outside the table at DSEEK's handle | that lane reads 0 and the instruction runs on; OPERR, the first kept in DSTAT and DELEM |
 | DRUN of a program not defined, or DOP with an unknown operation or bad bits | refused; ERR, DERR `E_BADJOB`; nothing changes |
 | An exception inside a run (OVF and the rest) | the run goes on, as a job does; the first is kept in DSTAT, DELEM and DPSTEP |
 
@@ -659,6 +664,7 @@ needs neither the slices nor the ring. How it shares the card is [the spec, sect
 | FREEALL | stops as at STOP; then every program freed, then every handle (so no `E_BUSY`) | cleared to 0 | all freed | reset |
 | FWRESTART, power-on | gone | cleared to 0 | all freed | reset, DSTAT 0 |
 | MEM_FREE of a handle a program names | not touched | – | the program keeps it; MEM_FREE answers `E_BUSY` | – |
+| OODOS's `AP_CLOSE` (PROG_FREE of all, with CLEAR) | OODOS waits for BUSY to clear | cleared to 0 | all freed | reset, DSTAT, DERR and DELEM 0 |
 
 "Reset" is DWPTR and DRPTR at V0's byte 0, DSEEK off, VL 16 (`OOAP_VL_INIT`) and DCTL 0, DSTAT's DONE, IRQ, the class
 and DERR as the row says.
@@ -669,8 +675,8 @@ loads a level through the ring waits for its XFERDONE before its first question.
 job runs, without stopping it. Nothing else is promised.
 
 **One set per card.** The card can't tell its users apart: OODOS's `AP_DIRECT` gives the direct registers to one
-program until its `AP_CLOSE`, which waits for BUSY to clear and frees the programs and clears the registers by
-PROG_FREE with CLEAR (oodos issue 272); a program's threads take turns, one question at a time.
+program until its `AP_CLOSE`, which waits for BUSY to clear and sends PROG_FREE of all with CLEAR (oodos issue
+272), so the next holder sees nothing of the last one's: no programs, the registers 0 and the direct mode reset; a program's threads take turns, one question at a time.
 
 ## The class's errors
 

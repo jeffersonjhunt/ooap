@@ -827,7 +827,7 @@ name = "PF_CLEAR"
 value = 0x01
 radix = "hex"
 digits = 2
-doc = "clear the vector registers too (OODOS's AP_CLOSE)"
+doc = "clear the vector registers too and reset the direct mode (OODOS's AP_CLOSE)"
 
 [[group]]
 id = "ucload"

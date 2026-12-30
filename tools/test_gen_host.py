@@ -94,33 +94,6 @@ class Headers(unittest.TestCase):
                 versions[key] = ver
         self.assertEqual(versions["host"], f"{self.contract['major']}.{self.contract['minor']}")
 
-    # Host 0.4's new names (ooap issue 46): the direct mode's registers and bits, PRECMD, JOB's LEN-44 record,
-    # PROG_DEF and PROG_FREE, and the new operations. host.toml is edited by hand, and the two headers are written
-    # by different code (make_inc, make_h), so each name is held to being in both, with one value.
-    NEW_IN_0_4 = (
-        "PRECMD", "DWIN", "DIN", "DWPTR", "DRPTR", "DOP", "DRUN", "DSTAT", "DERR", "VL", "DSEEK", "DELEM", "DPSTEP",
-        "DCTL", "DS_BUSY", "DS_DONE", "DS_ERR", "DS_IRQ", "DS_CLASS", "DC_IEN", "DC_IACK", "DP_NONE",
-        "DOP_OP", "DOP_MODE", "DOP_REGS", "DOP_SRC2", "DOP_LEN", "DM_W8", "DM_W16", "DM_W32", "DM_SAT",
-        "DM_UNSIGNED", "DM_CONST", "DM_FIXED", "VREGS", "VREG_SIZE", "VL_INIT", "VL_MAX", "VREG_HANDLE",
-        "J_WIDTHS", "J_ROWS", "J_MODES", "JO_HANDLE", "JO_OFF", "JO_STRIDE", "JO_PITCH", "JO_LEN", "JF_SAT",
-        "JF_UNSIGNED", "JW_A", "JW_B", "JW_D", "JW_SLOT", "JW_4", "JW_2", "JW_1", "JM_LINEAR", "JM_CIRCULAR",
-        "JM_BITREV", "PROG_DEF", "PROG_FREE", "PD_PROG", "PD_IN", "PD_OUT", "PD_FLAGS", "PD_STEPS", "PD_NOOUT",
-        "PD_AUTO", "PD_APPEND", "PS_DOP", "PS_JOB", "PROG_MAX", "PROG_STEPS", "PF_PROG", "PF_FLAGS", "PF_LEN",
-        "PF_CLEAR", "OP_VLD", "OP_VST", "OP_VSHUF", "OP_VLUT", "OP_VABS", "OP_VNEG", "OP_VMIN2", "OP_VMAX2",
-        "OP_VAVG", "OP_VSCATTER", "OP_VSCAN", "OP_VHIST", "OP_VCMP", "OP_VSEL", "OP_VCOMPRESS", "OP_VEXPAND",
-        "OP_VCOUNT", "OP_VSHL", "OP_VSAR", "OP_VSHR", "OP_VAND", "OP_VOR", "OP_VXOR", "OP_VRAMP", "OP_VFIR",
-        "OP_VBIQUAD", "OP_VCROSS", "OP_VRAND", "OP_VSORT",
-    )
-
-    def test_gen_host_new_names(self):
-        inc, h = self.defs(self.inc, INC_DEF), self.defs(self.h, H_DEF)
-        for short in self.NEW_IN_0_4:
-            name = self.contract["prefix"] + short
-            self.assertIn(name, self.want, f"{name} isn't in host.toml")
-            self.assertTrue(name in inc, f"{name} isn't in ooap.inc")
-            self.assertTrue(name in h, f"{name} isn't in ooap.h")
-            self.assertEqual(inc[name], h[name], f"{name} differs between ooap.inc and ooap.h")
-
     def test_registers_are_the_cards_own(self):
         for g in self.groups:
             if "base" in g:

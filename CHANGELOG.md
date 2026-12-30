@@ -12,8 +12,8 @@ firmware contract 0.3, changed in place** (no OO-AP has shipped). Vectors 0.2 an
   and pitches, circular and bit-reversed modes, a 16-bit PARAM, SAT and UNSIGNED); the format decides the
   arithmetic, exact on the integer formats and FIXED; FixedDiv's answers where id's code has none (OPERR, DZ); the
   operations renumbered, VFXMUL and VFXDIV gone and the new ones added; PRECMD; the direct mode's registers, errors
-  and resets; PROG_DEF and PROG_FREE; DP_MEMSIZE 16 (1 MB). The headers gain the new names; `tools/test_gen_host.py`
-  holds each to being in both headers with one value.
+  and resets, its accesses after DSEEK bounded, and AP_CLOSE's reset by PROG_FREE with CLEAR; PROG_DEF and
+  PROG_FREE; DP_MEMSIZE 16 (1 MB). The headers gain the new names.
 - `contracts/firmware.md`: the microword's new codes (U1-U6), with no `needs` bit for them, and the call table's
   entries 13-20.
 - `docs/spec.md` and `docs/design.md`: the lane unit, the direct mode, the one-cycle multiplier, the barrel shifter
