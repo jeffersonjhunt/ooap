@@ -358,8 +358,8 @@ The same record for a built-in operation and an overlay's (0.4: it was 24 bytes)
   pitches are unused. So a transpose is a 2-D VCOPY with A's stride and pitch swapped.
 - **A circular operand** wraps at its handle's end: the handle's whole length is the buffer, and each index (its
   first element too) is taken modulo the handle's length in elements. So it never runs past its handle. An
-  operand that A's indices index, VGATHER's B and VSCATTER's and VHIST's D, is `E_BADJOB` circular (ooap issue 46):
-  an index outside its handle is OPERR, never wrapped.
+  operand that A's values index (VGATHER's B, VSCATTER's and VHIST's D) may not be circular (`E_BADJOB`; ooap issue
+  46): an index outside its handle is OPERR, never wrapped.
 - **A bit-reversed operand** (ooap issue 49) takes, for element index *i* of a row (0 to COUNT − 1), *i* with its
   low *b* bits reversed and the bits above them as they are, *b* PARAM's high byte (1-20), as an FFT's reorder
   wants: the element is the row's start (its first element, plus its pitch for each row before) plus that index
