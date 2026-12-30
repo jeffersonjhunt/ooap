@@ -11,8 +11,8 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 - **Error distributions** of the card's transcendentals are recorded here at each microcode release: none yet.
 - **The check:** `tools/vecgen.py --check vectors` makes the set again and compares it byte for byte (`tools/check.sh` runs it).
 
-531 files, 26049 records, 2990464 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `635b5ceafc7b`, `7309ce93ad07`, `8e7f71872b58`, `910920cb4ef3`, `b34a3cf8d6f8`, `b58fcd84d576`, `bdde1f49a746`, `c435e33600e0`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
-`9cf446bcf8e90e92eb0df07a9f89fde5701bca7771038c28beeb9d09e8b77f0b`.
+531 files, 26050 records, 2990688 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `635b5ceafc7b`, `7309ce93ad07`, `8e7f71872b58`, `910920cb4ef3`, `ad6df9226b44`, `b34a3cf8d6f8`, `b58fcd84d576`, `bdde1f49a746`, `c435e33600e0`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
+`d00717821a95281d406acd28c4831451210cc2e583fad3a330693c1e3df233dc`.
 
 | File | Records | Made at | sha256 |
 |---|---:|---|---|
@@ -396,7 +396,7 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `job/vavg-mbf-single.vec` | 3 | `c435e33600e0` | `436252826ea76cd6831a15b496a5ce747094184e0f7e916511f79269cd3d21da` |
 | `job/vavg-mbf.vec` | 12 | `c435e33600e0` | `f7b30afdbc581429f0e5e696c9a74acfc4bf4abb0ba75df6bc388450fb7a531e` |
 | `job/vavg-ne-single.vec` | 3 | `c435e33600e0` | `a3e894607aef2cd09fc5ce71cf5fded6eefb462329ef072f438a1219a8ba93c5` |
-| `job/vavg-ne.vec` | 3 | `c435e33600e0` | `3d16ef69f144d91189a21245b175e01a10b30487a897a1f521241c63f4e41972` |
+| `job/vavg-ne.vec` | 4 | `ad6df9226b44` | `fb8fccf37b80520b467b9b281d983d6b6979bb0f7266ef96e76874d07c44a5e2` |
 | `job/vbiquad-mbf-single.vec` | 4 | `7309ce93ad07` | `ec514ff7686d675d5ef181ef9e7374a56195c6a5535b7ec33420355607190d4a` |
 | `job/vbiquad-mbf.vec` | 7 | `7309ce93ad07` | `32bf9c0961243d285374a34e51c8a45e110ef8765d27603aa2af3c72ad28531b` |
 | `job/vbiquad-ne-single.vec` | 4 | `7309ce93ad07` | `b22af8a92a3e5b150a36ed5e802dd9421e6c508e248bd214fb0d9d41d617d532` |
