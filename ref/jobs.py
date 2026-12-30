@@ -32,9 +32,13 @@ from ref import exact as x
 VCOPY, VFILL, VCONV = 0x01, 0x02, 0x03
 VADD, VSUB, VMUL, VDIV, VSCALE, SAXPY, VLERP, VCLAMP = range(0x10, 0x18)
 VFXRECIP = 0x18
+VABS, VNEG, VMIN2, VMAX2, VAVG = range(0x19, 0x1E)
 VSUM, VDOT, VMAX, VMIN, VGATHER = range(0x20, 0x25)
+VSCATTER, VSCAN, VHIST, VCMP, VSEL, VCOMPRESS, VEXPAND, VCOUNT = range(0x25, 0x2D)
 VSQRT, VSIN, VCOS, VEXP, VLN, VATAN2 = range(0x30, 0x36)
+VSHL, VSAR, VSHR, VAND, VOR, VXOR = range(0x38, 0x3E)
 VPOLY = 0x40
+VRAMP, VFIR, VBIQUAD, VCROSS, VRAND = range(0x41, 0x46)
 MATMUL, MAT4 = 0x50, 0x51
 FFTPASS, BITREV = 0x60, 0x61
 FTOA, ATOF = 0x70, 0x71
@@ -45,7 +49,11 @@ NAMES = {VCOPY: "vcopy", VFILL: "vfill", VCONV: "vconv", VADD: "vadd", VSUB: "vs
          VSCALE: "vscale", SAXPY: "saxpy", VLERP: "vlerp", VCLAMP: "vclamp", VFXRECIP: "vfxrecip", VSUM: "vsum",
          VDOT: "vdot", VMAX: "vmax", VMIN: "vmin", VGATHER: "vgather", VSQRT: "vsqrt", VSIN: "vsin", VCOS: "vcos",
          VEXP: "vexp", VLN: "vln", VATAN2: "vatan2", VPOLY: "vpoly", MATMUL: "matmul", MAT4: "mat4",
-         FFTPASS: "fftpass", BITREV: "bitrev", FTOA: "ftoa", ATOF: "atof", SYNC: "sync"}
+         FFTPASS: "fftpass", BITREV: "bitrev", FTOA: "ftoa", ATOF: "atof", SYNC: "sync",
+         VABS: "vabs", VNEG: "vneg", VMIN2: "vmin2", VMAX2: "vmax2", VAVG: "vavg", VSCATTER: "vscatter",
+         VSCAN: "vscan", VHIST: "vhist", VCMP: "vcmp", VSEL: "vsel", VCOMPRESS: "vcompress", VEXPAND: "vexpand",
+         VCOUNT: "vcount", VSHL: "vshl", VSAR: "vsar", VSHR: "vshr", VAND: "vand", VOR: "vor", VXOR: "vxor",
+         VRAMP: "vramp", VFIR: "vfir", VBIQUAD: "vbiquad", VCROSS: "vcross", VRAND: "vrand"}
 
 # FLAGS, WIDTHS, MODES (contracts/host.md, "JOB"), the REPLY
 ACC, COMPLEX, SAT, UNSIGNED = 0x02, 0x04, 0x08, 0x10
@@ -86,6 +94,7 @@ class Shape:
     acc: bool = False
     fmt: bool = True               # FMT names its elements' format
     floats: bool = False           # the integer formats are E_BADJOB: an operation with no integer rule
+    ints: bool = False             # the float formats are E_BADJOB: the integer formats only
 
 
 SHAPES = {
@@ -103,9 +112,20 @@ SHAPES = {
     VPOLY: Shape("ABD", acc=True, floats=True), MATMUL: Shape("ABD"), MAT4: Shape("ABD"),
     FFTPASS: Shape("ABD", complex=True, floats=True), BITREV: Shape("AD", complex=True),
     FTOA: Shape("D", 1, fmt=False), ATOF: Shape("A", 1, fmt=False), SYNC: Shape("", fmt=False),
+    # host 0.4's new operations (ooap issue 46): docs/ref.md, "Jobs"
+    VABS: Shape("AD"), VNEG: Shape("AD"), VMIN2: Shape("ABD"), VMAX2: Shape("ABD"), VAVG: Shape("ABD"),
+    VSCATTER: Shape("ABD"), VSCAN: Shape("AD"), VHIST: Shape("ABD", acc=True), VCMP: Shape("ABD"),
+    VSEL: Shape("ABD", 1), VCOMPRESS: Shape("ABD", 1), VEXPAND: Shape("ABD"), VCOUNT: Shape("A", 1),
+    VSHL: Shape("ABD", ints=True), VSAR: Shape("ABD", ints=True), VSHR: Shape("ABD", ints=True),
+    VAND: Shape("ABD", ints=True), VOR: Shape("ABD", ints=True), VXOR: Shape("ABD", ints=True),
+    VRAMP: Shape("D", 2), VFIR: Shape("ABD"), VBIQUAD: Shape("ABD", 5, floats=True), VCROSS: Shape("ABD"),
+    VRAND: Shape("D", 1, ints=True),
 }
 TRANS = {VSIN: x.FSIN, VCOS: x.FCOS, VEXP: x.FEXP, VLN: x.FLN}
-WHOLE_PARAM = (MATMUL, VPOLY)                      # PARAM is all 16 bits: no bit-reversed operand
+WHOLE_PARAM = (MATMUL, VPOLY, VFIR)                # PARAM is all 16 bits: no bit-reversed operand
+SHIFTS = (VSHL, VSAR, VSHR)
+INDEXED = (VGATHER, VSCATTER, VHIST)               # PARAM's low nibble the indices' format, at A
+MASKED = (VSEL, VCOMPRESS, VEXPAND)                # B is a mask: an element is set when it isn't 0
 INT_MULTIPLY = (VMUL, VSCALE, SAXPY, VLERP, VDOT)  # PARAM's low byte the product's shift, on the integer formats
 INT_NO_COMPLEX = (VMUL, VDOT)                      # a complex product has no integer rule here
 
@@ -314,13 +334,22 @@ class Unit:
         return self.start + row * self.pitch + k * self.stride * self.w
 
 
+def operands(j):
+    """The operands the job uses: its shape's, less VHIST's B without ACC and a shift's B with handle 0 (the
+    amount is PARAM's then)."""
+    used = SHAPES[j.op].operands
+    if (j.op == VHIST and not j.flags & ACC) or (j.op in SHIFTS and not j.b):
+        used = used.replace("B", "")
+    return used
+
+
 def element_formats(j):
     """{operand: the format its elements hold}, for the operands the operation uses."""
     shape = SHAPES[j.op]
-    f = {o: j.fmt for o in shape.operands}
+    f = {o: j.fmt for o in operands(j)}
     if j.op == VCONV:
         f.update(A=j.param & 0x0F, D=j.param >> 4 & 0x0F)
-    elif j.op == VGATHER:
+    elif j.op in INDEXED:
         f["A"] = j.param & 0x0F
     elif j.op == VFXRECIP:
         f = {"A": x.FIXED, "D": x.FIXED}
@@ -347,7 +376,7 @@ def badjob(j):
         return True
     if j.count * max(j.rows, 1) > MAX_ELEMENTS:
         return True
-    used = shape.operands
+    used = operands(j)
     if any(j.mode(o) == 3 for o in used):
         return True
     fmts = element_formats(j)
@@ -358,12 +387,12 @@ def badjob(j):
         return True
     if acc and not (shape.acc or (j.op == SAXPY and integer)):
         return True
-    if integer and shape.floats:
+    if (integer and shape.floats) or (shape.ints and not integer):
         return True
     vals = set(fmts.values())
     if (sat and not vals & set(INTEGER)) or (uns and not vals & set(INTS)):
         return True
-    regs = shape.regs or (1 if acc else 0)
+    regs = shape.regs or (1 if acc and j.op != VHIST else 0)
     if cplx and (j.op in (VFILL, VSUM, VDOT) or (acc and j.op != SAXPY)):
         regs = 2                                    # a pair in R[s] and R[s+1]
     if regs and j.scalar + regs > 8:
@@ -381,7 +410,11 @@ def badjob(j):
     low = j.param & 0xFF
     if integer and j.op in INT_MULTIPLY and (low if j.fmt == x.FIXED else low >> 6):
         return True
-    if j.op == VGATHER and low >> 4:
+    if j.op in INDEXED and low >> 4:
+        return True
+    if (j.op == VCMP and low > 4) or (j.op in SHIFTS and j.b and low):
+        return True
+    if j.op == VFIR and j.param == 0:
         return True
     if j.op in (FFTPASS, BITREV):
         n = log2_exact(j.count)
@@ -401,7 +434,7 @@ def units(j, memory=None):
     rows = max(j.rows, 1)
     w = 2 if j.flags & COMPLEX or j.op == FFTPASS else 1
     out = {}
-    for o in shape.operands:
+    for o in operands(j):
         h, off, stride, pitch = j.operand(o)
         u = Unit(h, off, stride, pitch, j.width(o), j.mode(o), bitrev_bits(j), w)
         if memory is not None and h in memory:
@@ -416,6 +449,16 @@ def units(j, memory=None):
         out["B"][2] = j.param + 1
     elif j.op == VGATHER:
         out["B"][2] = 1                             # each lookup is checked as it is made
+    elif j.op in (VSCATTER, VHIST):
+        out["D"][2] = 1
+    elif j.op == VFIR:                              # each result reads PARAM of A's from its own; one row of taps
+        out["A"][2] = j.count + j.param - 1
+        out["B"][1:] = [1, j.param]
+    elif j.op == VBIQUAD:
+        out["B"][1:] = [1, 5]
+    elif j.op == VCROSS:
+        out["A"][0].w = out["B"][0].w = 2
+        out["D"][0].w = 1
     elif j.op == MATMUL:                            # A m x n, B n x p, D m x p: ROWS m, PARAM n, COUNT p
         m, n, p = rows, j.param, j.count
         out["A"][1:] = [m, n]
@@ -1035,8 +1078,308 @@ def _atof(m, j, ops):
     m.note(0, f)
 
 
+# --- host 0.4's new operations (ooap issue 46), on the integer formats and, where they take them, the floats --------
+
+def _get(m, fmt, u, r, k, p=0):
+    """An element: an integer format's bits as its integer, a float's value as FLD loads it. (value, flags)."""
+    if fmt in INTEGER:
+        return m.iload(fmt, u, r, k, p), 0
+    return m.load(fmt, u, r, k, p)
+
+
+def _set(m, fmt, u, r, k, v, p=0):
+    """An element stored: an integer's bits, or a float as FST stores it. Returns the store's flags."""
+    if fmt in INTEGER:
+        m.istore(fmt, u, r, k, v, p)
+        return 0
+    return m.store(fmt, u, r, k, v, p)
+
+
+def _reg(m, s, fmt):
+    """R[s] as the job reads it: an integer job's as FST would store it, a float job's as it is."""
+    return m.ireg(s, fmt) if fmt in INTEGER else (m.r[s], 0)
+
+
+def _sign(c):
+    return (c > 0) - (c < 0)
+
+
+def _elementwise(m, j, ops):
+    """VABS, VNEG, VMIN2, VMAX2, VAVG, VCMP and VSEL, one element at a time. On the integer formats: VABS and VNEG
+    exact, then wrapped or saturated (the most negative's absolute value wraps to itself); VAVG (A + B) >> 1, which
+    never overflows; VCMP -1, 0 or 1, or with PARAM 1-4 a mask (-1 or 0) for <, <=, =, != (on FIXED, the raw -1 is all
+    ones); VSEL A where B's element isn't 0, else R[s]. On the floats: VABS and VNEG exact, VAVG the add and then the
+    halving, each rounded, VCMP's results -1.0, 0 or 1.0."""
+    fmt, a, b, d = j.fmt, ops["A"], ops.get("B"), ops["D"]
+    integer = fmt in INTEGER
+    cond = {1: lambda c: c < 0, 2: lambda c: c <= 0, 3: lambda c: c == 0, 4: lambda c: c != 0}
+    for r, k, e in m.elements():
+        va, f = _get(m, fmt, a, r, k)
+        vb, fl = _get(m, fmt, b, r, k) if b and j.op != VSEL else (None, 0)
+        f |= fl
+        if j.op == VSEL:
+            mask, fl = _get(m, fmt, b, r, k)
+            f |= fl
+            if not mask:
+                va, fl = _reg(m, j.scalar, fmt)
+                f |= fl
+            n = va
+        elif j.op == VCMP:
+            c = _sign(va - vb)
+            low = j.param & 0xFF
+            n = c if low == 0 else (-1 if cond[low](c) else 0)
+            n = n if integer else Fraction(n)
+        elif j.op in (VMIN2, VMAX2):
+            n = min(va, vb) if j.op == VMIN2 else max(va, vb)
+        elif j.op == VAVG:
+            if integer:
+                n = (va + vb) >> 1
+            else:
+                t, f1 = m.add(va, vb)
+                n, f2 = m.mul(t, Fraction(1, 2))
+                f |= f1 | f2
+        else:                                       # VABS, VNEG
+            n = (abs(va) if j.op == VABS else -va)
+            if integer:
+                n, fl = fit_int(n, fmt, m.uns, m.sat)
+                f |= fl
+        f |= _set(m, fmt, d, r, k, n)
+        m.note(e, f)
+
+
+def _bits(fmt):
+    return 8 * x.FORMAT_BYTES[fmt]
+
+
+def _shift_logic(m, j, ops):
+    """VSHL, VSAR, VSHR, VAND, VOR and VXOR, the integer formats only (FIXED by its 32 bits). A shift's amount is
+    PARAM's low byte, or with B's handle not 0 B's element read unsigned; an amount of the width or more shifts every
+    bit out (VSAR leaves the sign in each). VSHL wraps (its low bits), or with SAT saturates with OVF when a bit
+    that differs from the result's sign is lost; VSAR and VSHR never overflow. VSHR shifts the bits as unsigned."""
+    fmt, a, b, d = j.fmt, ops["A"], ops.get("B"), ops["D"]
+    w = _bits(fmt)
+    mask = (1 << w) - 1
+    for r, k, e in m.elements():
+        va = m.iload(fmt, a, r, k)
+        f = 0
+        if j.op in SHIFTS:
+            amount = (m.iload(fmt, b, r, k) & mask) if b else j.param & 0xFF
+            if j.op == VSHL:
+                n, f = fit_int(va << amount, fmt, m.uns, m.sat)
+            elif j.op == VSAR:
+                n = va >> amount
+            else:
+                n, _ = fit_int((va & mask) >> amount, fmt, m.uns)
+        else:
+            vb = m.iload(fmt, b, r, k)
+            n = va & vb if j.op == VAND else va | vb if j.op == VOR else va ^ vb
+            n, _ = fit_int(n, fmt, m.uns)
+        m.istore(fmt, d, r, k, n)
+        m.note(e, f)
+
+
+def _ramp(m, j, ops):
+    """VRAMP: D = R[s] + i x R[s+1], i the element's number across rows. Exact on the integer formats, then wrapped or
+    saturated once; on the floats the product rounded, then the sum."""
+    fmt, d = j.fmt, ops["D"]
+    start, f0 = _reg(m, j.scalar, fmt)
+    step, f1 = _reg(m, j.scalar + 1, fmt)
+    for r, k, e in m.elements():
+        f = f0 | f1 if e == 0 else 0
+        if fmt in INTEGER:
+            n, fl = fit_int(start + e * step, fmt, m.uns, m.sat)
+        else:
+            p, fl = m.mul(Fraction(e), step)
+            n, fl2 = m.add(start, p)
+            fl |= fl2
+        f |= fl | _set(m, fmt, d, r, k, n)
+        m.note(e, f)
+
+
+def xorshift32(state):
+    """One step of Marsaglia's 32-bit xorshift (13, 17, 5): 0 stays 0."""
+    state ^= (state << 13) & 0xFFFFFFFF
+    state ^= state >> 17
+    state ^= (state << 5) & 0xFFFFFFFF
+    return state
+
+
+def _rand(m, j, ops):
+    """VRAND: the state is R[s] read as an unsigned 32-bit integer (as FST to INT32 with UNSIGNED would store it);
+    each element, in order, steps it once by xorshift32 and takes its low bits in D's format (FIXED all 32). At the
+    end the state goes back to R[s] as FLD loads it (rounded to 24 bits under SINGLE). A state of 0 stays 0."""
+    fmt, d = j.fmt, ops["D"]
+    state, f = to_int(m.r[j.scalar], x.INT32, True)
+    for r, k, e in m.elements():
+        state = xorshift32(state)
+        m.istore(fmt, d, r, k, state)
+        m.note(e, f if e == 0 else 0)
+    m.r[j.scalar], fl = x.fit(Fraction(state), x.prec(m.mode), x.conversion_rule(m.mode))
+    m.note(m.last(), fl)
+
+
+def _index(m, j, a, r, k):
+    """VGATHER's, VSCATTER's and VHIST's index: A's element in PARAM's low nibble's format, truncated toward 0."""
+    fi = j.param & 0x0F
+    if fi in INTEGER:
+        return int(int_value(fi, m.iload(fi, a, r, k))), 0
+    v, f = m.load(fi, a, r, k)
+    return int(v), f
+
+
+def _indexed(m, j, ops):
+    """VSCATTER: D's element i (D's first plus i by its stride, in the row) = B's element; VHIST: D's element i plus 1,
+    or with ACC plus B's element, by the integer rules or the scalar add. i is _index's; an i outside D's handle
+    writes nothing, with OPERR. In element order, so a repeated index takes every add, and a scatter's last write
+    wins."""
+    fmt, a, b, d = j.fmt, ops["A"], ops.get("B"), ops["D"]
+    for r, k, e in m.elements():
+        i, f = _index(m, j, a, r, k)
+        if b:
+            vb, fl = _get(m, fmt, b, r, k)
+            f |= fl
+        else:
+            vb = 1 if fmt in INTEGER else Fraction(1)
+        if fmt == x.FIXED and not b:
+            vb = 65536                              # 1.0
+        pos = d.index(r, i)
+        if not 0 <= pos < d.size:
+            m.note(e, f | x.OPERR)
+            continue
+        if j.op == VHIST:
+            old, fl = _get(m, fmt, d, r, i)
+            f |= fl
+            if fmt in INTEGER:
+                vb, fl = fit_int(old + vb, fmt, m.uns, m.sat)
+            else:
+                vb, fl = m.add(old, vb)
+            f |= fl
+        f |= _set(m, fmt, d, r, i, vb)
+        m.note(e, f)
+
+
+def _scan(m, j, ops):
+    """VSCAN: D = the running sum of A over the whole job, in element order. On the integer formats the running sum
+    is held to the format at each element (wrapped, or saturated with OVF), and that is what the next adds to; on
+    the floats each add is the scalar add."""
+    fmt, a, d = j.fmt, ops["A"], ops["D"]
+    acc = 0 if fmt in INTEGER else Fraction(0)
+    for r, k, e in m.elements():
+        va, f = _get(m, fmt, a, r, k)
+        if fmt in INTEGER:
+            acc, fl = fit_int(acc + va, fmt, m.uns, m.sat)
+        else:
+            acc, fl = m.add(acc, va)
+        f |= fl | _set(m, fmt, d, r, k, acc)
+        m.note(e, f)
+
+
+def _pack(m, j, ops):
+    """VCOMPRESS: the A whose mask at B is set go to D's elements 0, 1, 2 ... in order, and their count to R[s];
+    VEXPAND: the D whose mask at B is set take A's elements 0, 1, 2 ... in order, the others kept; VCOUNT: R[s] = the
+    elements of A that aren't 0. D's or A's packed element n is row n // COUNT's element n % COUNT."""
+    fmt, a, b, d = j.fmt, ops["A"], ops.get("B"), ops.get("D")
+    n = 0
+    for r, k, e in m.elements():
+        if j.op == VCOUNT:
+            v, f = _get(m, fmt, a, r, k)
+            n += bool(v)
+            m.note(e, f)
+            continue
+        mask, f = _get(m, fmt, b, r, k)
+        if mask:
+            src = (r, k) if j.op == VCOMPRESS else divmod(n, j.count)
+            dst = divmod(n, j.count) if j.op == VCOMPRESS else (r, k)
+            v, fl = _get(m, fmt, a, *src)
+            f |= fl | _set(m, fmt, d, *dst, v)
+            n += 1
+        m.note(e, f)
+    if j.op != VEXPAND:
+        m.r[j.scalar] = Fraction(n)                 # at most 65,535: exact in every mode
+
+
+def _fir(m, j, ops):
+    """VFIR: D's element k = the sum over t = 0 to PARAM - 1 of B's tap t times A's element k + t, in t's order. On the
+    integer formats the multiply-accumulate's rule, with no shift (FIXED's products each FixedMul's); on the floats
+    each product and add rounded, from 0. A may be circular."""
+    fmt, a, b, d = j.fmt, ops["A"], ops["B"], ops["D"]
+    integer = fmt in INTEGER
+    taps = []
+    f0 = 0
+    for t in range(j.param):
+        v, fl = _get(m, fmt, b, 0, t)
+        taps.append(v)
+        f0 |= fl
+    for r, k, e in m.elements():
+        f = f0 if e == 0 else 0
+        terms = []
+        for t in range(j.param):
+            v, fl = _get(m, fmt, a, r, k + t)
+            terms.append((taps[t], v))
+            f |= fl
+        if integer:
+            n, fl = _idot(m, terms)
+        else:
+            n, fl = _dot(m, terms)
+        f |= fl | _set(m, fmt, d, r, k, n)
+        m.note(e, f)
+
+
+def _biquad(m, j, ops):
+    """VBIQUAD, the float formats: a direct-form-I section. B's elements 0-4 are b0, b1, b2, a1, a2; R[s+1]-R[s+4] hold
+    x[n-1], x[n-2], y[n-1], y[n-2] (R[s] isn't used). Each element: y = b0 x + b1 x[n-1] + b2 x[n-2] - a1 y[n-1] -
+    a2 y[n-2], each product and each add or subtract rounded, in that order; y goes to D and the state moves on. The
+    state is written back at the end."""
+    fmt, a, b, d, s = j.fmt, ops["A"], ops["B"], ops["D"], j.scalar
+    coef, f0 = [], 0
+    for t in range(5):
+        v, fl = m.load(fmt, b, 0, t)
+        coef.append(v)
+        f0 |= fl
+    x1, x2, y1, y2 = m.r[s + 1:s + 5]
+    for r, k, e in m.elements():
+        xv, f = m.load(fmt, a, r, k)
+        f |= f0 if e == 0 else 0
+        y, fl = m.mul(coef[0], xv)
+        f |= fl
+        for c, v, op in ((coef[1], x1, m.add), (coef[2], x2, m.add), (coef[3], y1, m.sub), (coef[4], y2, m.sub)):
+            p, f1 = m.mul(c, v)
+            y, f2 = op(y, p)
+            f |= f1 | f2
+        f |= m.store(fmt, d, r, k, y)
+        x1, x2, y1, y2 = xv, x1, y, y1
+        m.note(e, f)
+    m.r[s + 1:s + 5] = [x1, x2, y1, y2]
+
+
+def _cross(m, j, ops):
+    """VCROSS: D = -1, 0 or 1, the sign of ax by - ay bx, exact, A's and B's elements (x, y) pairs; D's element in D's
+    format (an integer, or -1.0, 0 or 1.0)."""
+    fmt, a, b, d = j.fmt, ops["A"], ops["B"], ops["D"]
+    for r, k, e in m.elements():
+        f = 0
+        vals = []
+        for u in (a, b):
+            for p in (0, 1):
+                v, fl = _get(m, fmt, u, r, k, p)
+                vals.append(v)
+                f |= fl
+        ax, ay, bx, by = vals
+        c = _sign(ax * by - ay * bx)
+        f |= _set(m, fmt, d, r, k, c if fmt in INTEGER else Fraction(c))
+        m.note(e, f)
+
+
+_NEW_OPS = {op: _elementwise for op in (VABS, VNEG, VMIN2, VMAX2, VAVG, VCMP, VSEL)}
+_NEW_OPS.update({op: _shift_logic for op in (VSHL, VSAR, VSHR, VAND, VOR, VXOR)})
+_NEW_OPS.update({VRAMP: _ramp, VRAND: _rand, VSCATTER: _indexed, VHIST: _indexed, VSCAN: _scan, VCOMPRESS: _pack,
+                 VEXPAND: _pack, VCOUNT: _pack, VFIR: _fir, VBIQUAD: _biquad, VCROSS: _cross})
+
+
 _OPS = {"map": _map, VCONV: _conv, VFXRECIP: _recip, VSUM: _reduce, VDOT: _reduce, VMAX: _extreme, VMIN: _extreme,
         VGATHER: _gather, VATAN2: _atan2, VPOLY: _poly, MATMUL: _matmul, MAT4: _mat4, FFTPASS: _fftpass,
         BITREV: _bitrev, FTOA: _ftoa, ATOF: _atof, SYNC: lambda m, j, ops: None}
 _INT_OPS = {op: _imap for op in (VCOPY, VFILL, VADD, VSUB, VMUL, VDIV, VSCALE, SAXPY, VLERP, VCLAMP)}
 _INT_OPS.update({VSUM: _ireduce, VDOT: _ireduce})
+_OPS.update(_NEW_OPS)
+_INT_OPS.update(_NEW_OPS)

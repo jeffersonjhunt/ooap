@@ -256,6 +256,24 @@ rules above on an integer format)
 | FTOA | R[s]'s text, as the scalar FTOA writes TEXT, and its NUL, at D's offset's byte (offset × width); COUNT 1 |
 | ATOF | R[s] = the text at A's offset's byte, read to its NUL or 32 bytes, as the scalar ATOF reads TEXT; COUNT 1 |
 | SYNC | nothing |
+| VABS, VNEG | D = \|A\|, −A: exact, then on the integer formats wrapped (the most negative's is itself) or saturated |
+| VMIN2, VMAX2 | D = the smaller, the larger of A and B |
+| VAVG | integers: D = (A + B) >> 1, floor, which never overflows; floats: (A + B) then × ½, each rounded |
+| VCMP | D = −1, 0 or 1 as A <, =, > B; with PARAM 1-4, −1 where A <, ≤, =, ≠ B, else 0 (PARAM 5 or more is `E_BADJOB`). Integers: the integer (on FIXED its raw bits, so −1 is all ones); floats: −1.0, 0, 1.0 |
+| VSEL | D = A where B's element isn't 0, else R[s] |
+| VSCATTER | D's element DOFF + *i* × STRD = B, *i* A's index as VGATHER's; an *i* outside D's handle writes nothing, with OPERR. In element order: a repeated index's last write wins |
+| VHIST | D's element *i* (as VSCATTER's) plus 1 (1.0 on FIXED), or with ACC plus B; in element order, so a repeated index takes each add; outside, nothing and OPERR |
+| VSCAN | D = the running sum of A over the whole job; on the integers the running sum is held to the format at each element, wrapped or saturated, and that is what the next adds to |
+| VCOMPRESS | the A whose mask (B's element not 0) is set go to D's elements 0, 1, 2 … in order, the rest of D kept; R[s] = their count |
+| VEXPAND | each D whose mask at B is set takes A's next element, A's elements 0, 1, 2 … in order; the others kept |
+| VCOUNT | R[s] = the elements of A that aren't 0 |
+| VSHL, VSAR, VSHR | integers only (FIXED by its 32 bits): A shifted by PARAM's low byte, or with B's handle not 0 by B's element read unsigned (PARAM's low byte then 0). An amount of the width or more shifts every bit out (VSAR leaves the sign). VSHL wraps, or with SAT saturates with OVF where the true A × 2^*n* is outside the range; VSAR and VSHR never overflow; VSHR shifts the bits as unsigned |
+| VAND, VOR, VXOR | integers only: A AND, OR, XOR B, on their bits |
+| VRAMP | D = R[s] + *e* × R[s+1], *e* the element's number across rows; integers exact, then wrapped or saturated; floats the product rounded, then the sum |
+| VFIR | D's element *k* = Σ over *t* = 0 to PARAM − 1 of B's tap *t* × A's element *k* + *t*, in *t*'s order; integers the multiply-accumulate's rule with no shift; floats each product and add rounded, from 0. PARAM all 16 bits, 1 or more; A may be circular |
+| VBIQUAD | floats only: direct form I. B's elements 0-4 are b0, b1, b2, a1, a2; R[s+1]-R[s+4] hold x[n−1], x[n−2], y[n−1], y[n−2], and R[s] isn't used. y = b0·x + b1·x[n−1] + b2·x[n−2] − a1·y[n−1] − a2·y[n−2], each product and each add or subtract rounded in that order; the state is written back at the end |
+| VCROSS | D = −1, 0 or 1, the sign of *ax* × *by* − *ay* × *bx*, exact, A's and B's elements (*x*, *y*) pairs (a stride counts pairs), D's one element each |
+| VRAND | integers only: the state is R[s] read as an unsigned 32-bit integer; each element in order steps it by xorshift32 (13, 17, 5) and takes its low bits in D's format (FIXED all 32); the state goes back to R[s] as FLD loads it, so under SINGLE it is rounded to 24 bits. A state of 0 stays 0 |
 
 - **A complex product** is four products and two sums: (*ar* × *br* − *ai* × *bi*, *ar* × *bi* + *ai* × *br*), the
   products in that order. VMUL, VDOT and FFTPASS use it, on the float formats alone. VADD, VSUB, VCOPY, VCONV,
@@ -268,6 +286,8 @@ rules above on an integer format)
 
 **Which operations take ACC, COMPLEX, SAT and UNSIGNED** (otherwise the flag is `E_BADJOB`)
 
+- **The new operations** take no ACC or COMPLEX but VHIST's ACC (D[*i*] += B). VBIQUAD is `E_BADJOB` on the integer
+  formats, and VSHL, VSAR, VSHR, VAND, VOR, VXOR and VRAND on the floats.
 - **ACC:** VCOPY, VCONV, VADD, VSUB, VMUL, VDIV, VSQRT, VSIN, VCOS, VEXP, VLN and VPOLY add each result, as it is
   before its store, into R[s] (and im into R[s+1]); VSUM and VDOT start from R[s]; SAXPY on an integer format is the
   fused multiply-accumulate above. Not the other operations that read R[s] (VFILL, VSCALE, VLERP, VCLAMP), nor SAXPY
@@ -296,7 +316,13 @@ the exception's element, and nothing written)
 4. **`E_RANGE`** (13): an operand's run, the first and last elements of its first and last rows and their widths,
    outside its handle. A handle holds its size ÷ the operand's width elements. A circular operand is never outside.
    VPOLY's B covers PARAM + 1 elements, FFTPASS's B COUNT ÷ 2 pairs, MATMUL's operands their whole matrices,
-   MAT4's B 16 elements, and VGATHER's B its first element only (each lookup is checked as it is made).
+   MAT4's B 16 elements, VGATHER's B and VSCATTER's and VHIST's D their first element only (each lookup is checked as
+   it is made), VFIR's A COUNT + PARAM − 1 elements and its B PARAM, VBIQUAD's B 5 elements, and VCROSS's A and B
+   COUNT pairs.
+
+**The lane unit** (`ref.lanes`, [ref/lanes.py](../ref/lanes.py)) runs the "L" operations on the integer formats a
+slot at a time, as the hardware does, and gives these elements' results bit for bit: `ref/test_lanes.py` holds each
+against `ref.jobs`. Its reductions sum lane by lane, then across the lanes, exactly, so their order changes nothing.
 
 **Measured, not pinned:** `vectors/job/`, one file an operation and mode, every record answered by `ref.jobs` and
 regenerated byte for byte by `vecgen.py --check`.

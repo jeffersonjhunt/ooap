@@ -765,11 +765,13 @@ def refusals(op, mode, rng):
     first = shape.operands[0] if shape.operands else None
     if first is None:
         return out
-    fmt = x.MBF40 if shape.fmt else 0
+    fmt = x.INT32 if shape.ints else x.MBF40 if shape.fmt else 0
     mem = {h: full(rng, 4, x.MBF40, False, mode, op) for h in (1, 2, 3)}
     base = dict(a=1, b=2, d=3, fmt=fmt, scalar=0, param=0x60 if op == J.VCONV else (3 if op == J.FFTPASS else 0))
     if op == J.MATMUL:
         base.update(param=2, rows=2, apitch=2, bpitch=2, dpitch=2)
+    if op in (J.VFIR, J.VBIQUAD, J.VCROSS):
+        base.update(param=1 if op == J.VFIR else 0, scalar=2 if op == J.VBIQUAD else 0)
     count = {J.FFTPASS: 4, J.BITREV: 4, J.FTOA: 1, J.ATOF: 1, J.MATMUL: 2, J.MAT4: 1}.get(op, 4)
     if op == J.FFTPASS:
         base["param"] = 0
@@ -784,11 +786,116 @@ def refusals(op, mode, rng):
     return out
 
 
+NEW_OPS = (J.VABS, J.VNEG, J.VMIN2, J.VMAX2, J.VAVG, J.VSCATTER, J.VSCAN, J.VHIST, J.VCMP, J.VSEL, J.VCOMPRESS,
+           J.VEXPAND, J.VCOUNT, J.VSHL, J.VSAR, J.VSHR, J.VAND, J.VOR, J.VXOR, J.VRAMP, J.VFIR, J.VBIQUAD, J.VCROSS,
+           J.VRAND)
+INT_ONLY_MODE_0 = (J.VSHL, J.VSAR, J.VSHR, J.VAND, J.VOR, J.VXOR)
+
+
+def masked(rng, n):
+    """A mask's elements: about half set, some to other values than -1."""
+    return [rng.choice((0, 0, -1, 1, 7)) for _ in range(n)]
+
+
+def new_op_cases(op, mode, rng):
+    """Host 0.4's new operations (ooap issue 46): on the floats in every mode where they take them (MBF40 in slots,
+    MBF32 in 4-byte elements from an odd element), and in mode `mbf` on the integer formats (INT8 wrapping, INT16
+    unsigned, INT32 saturating, FIXED), with each operation's own edges: masks empty and full, indices repeated and
+    out of range, a filter over a circular A, a zero seed."""
+    shape = J.SHAPES[op]
+    out = []
+    sm = x.MBF32 if mode & x.SINGLE else x.MBF40
+
+    def mem_for(fmt, n, w, uns=False, edges=False):
+        if fmt in J.INTEGER:
+            return ints_handle(rng, fmt, n, uns, edges)
+        return full(rng, -(-n * w // 8), fmt, w == 4, mode, op, edges)
+
+    def case(fmt, flags=0, n=8, code=None, param=0, regs=None, edges=False, alloc=None, **kw):
+        uns = bool(flags & J.UNSIGNED)
+        code = code if code is not None else INT_WIDTH.get(fmt, J.W8)
+        w = J.WIDTH_BYTES[code]
+        al = alloc or n
+        mem = {1: mem_for(fmt, al, w, uns, edges), 2: mem_for(fmt, al, w, uns, not edges), 3: mem_for(fmt, al, w, uns)}
+        if op in J.INDEXED:                         # A: INT8 indices, repeated and out of range
+            mem[1] = handle(2, x.INT8, 1, [rng.choice((0, 1, 3, 3, n - 1, -1, n, 2)) for _ in range(16)])
+            param = x.INT8
+            kw.setdefault("widths", J.widths(J.W1, code, code))
+        if op in J.MASKED:
+            mask = masked(rng, al) if not edges else [0] * (al // 2) + [-1] * (al - al // 2)
+            mem[2] = handle(-(-al * w // 8), fmt, w, mask if fmt in J.INTEGER else [F(v) for v in mask])
+        if op == J.VFIR:
+            param = 3
+            mem[1] = mem_for(fmt, max(al, n + 2), w, uns, edges)
+            mem[2] = handle(-(-3 * w // 8), fmt, w, [1, -2, 3] if fmt in J.INTEGER else [F(1, 2), F(-2), F(3)])
+        if op == J.VBIQUAD:
+            mem[2] = handle(-(-5 * w // 8), fmt, w, [F(1, 2), F(1, 4), F(1, 8), F(-1, 2), F(1, 4)])
+        if op == J.VCROSS:
+            mem[1], mem[2] = mem_for(fmt, 2 * al, w, uns, edges), mem_for(fmt, 2 * al, w, uns, not edges)
+        if op in J.SHIFTS and "b" not in kw:
+            kw["b"] = 0
+        used = J.operands(J.Job(op, flags, b=kw.get("b", 2)))
+        for o, h in (("A", 1), ("B", 2), ("D", 3)):
+            if o not in used:
+                mem.pop(h, None)
+        job = J.Job(op, flags, count=n, a=1 if 1 in mem else 0, b=2 if 2 in mem else 0, d=3 if 3 in mem else 0,
+                    fmt=fmt, param=param, scalar=kw.pop("scalar", 2),
+                    widths=kw.pop("widths", J.widths(code, code, code)), **{k: v for k, v in kw.items() if k != "b"})
+        out.append((job, regs or job_regs(rng, mode, r2=3, r3=-7), mem))
+
+    if not shape.ints:                              # the floats
+        case(sm, n=8)
+        case(sm, edges=True, n=8)
+        case(x.MBF32, n=6, code=J.W4, aoff=3, stra=2, alloc=32)
+        if op == J.VCMP:
+            for p in (1, 2, 3, 4):
+                case(sm, param=p, edges=True)
+        if op == J.VHIST:
+            case(sm, J.ACC)
+        if op == J.VFIR:
+            case(sm, n=6, modes=J.modes(J.CIRCULAR))
+        if op == J.VBIQUAD:
+            case(sm, regs=job_regs(rng, mode, r2=0, r3=1, r4=-1, r5=2, r6=0))
+    if (mode == 0 or op == J.VRAND) and not shape.floats:    # the integer formats (VRAND's state in every mode)
+        regs = job_regs(rng, 0, r2=100, r3=-7)
+        if op == J.VRAND:
+            for seed in (2463534242, 1, 0, 2 ** 32 - 1):
+                for fmt, fl in ((x.INT8, 0), (x.INT16, J.UNSIGNED), (x.INT32, 0), (x.FIXED, 0)):
+                    case(fmt, fl, regs=job_regs(rng, mode, r2=seed))
+            return out
+        case(x.INT8, edges=True, regs=regs)
+        case(x.INT16, J.UNSIGNED, edges=True, regs=regs)
+        case(x.INT32, J.SAT, edges=True, regs=regs)
+        case(x.FIXED, edges=True, regs=regs)
+        case(x.INT16, J.SAT | J.UNSIGNED, regs=regs)
+        case(x.INT8, J.SAT, n=8, rows=2, apitch=8, dpitch=8, bpitch=8, regs=regs, alloc=32)
+        if op in J.SHIFTS:
+            for p in (1, 7, 8, 15, 31, 40):
+                case(x.INT16, J.SAT, param=p, edges=True)
+                case(x.INT32, J.UNSIGNED, param=p, edges=True)
+            case(x.INT8, J.SAT, b=2, edges=True)
+            case(x.INT32, 0, b=2)
+        if op == J.VCMP:
+            for p in (1, 2, 3, 4):
+                case(x.INT16, J.UNSIGNED, param=p, edges=True)
+                case(x.FIXED, param=p, edges=True)
+        if op == J.VHIST:
+            case(x.INT16, J.ACC | J.SAT, edges=True, regs=regs)
+        if op == J.VFIR:
+            case(x.INT16, J.SAT, n=6, modes=J.modes(J.CIRCULAR), edges=True)
+        if op == J.VRAMP:
+            case(x.INT16, regs=job_regs(rng, 0, r2=32760, r3=3))
+            case(x.FIXED, J.SAT, regs=job_regs(rng, 0, r2=-1, r3=F(1, 2)))
+    return out
+
+
 def job_cases(op, mode, rng):
     """Each operation's cases in a mode; the refusals with mode 0's."""
     bits = x.prec(mode)
     sm = x.MBF32 if mode & x.SINGLE else x.MBF40
-    if op in MAP_OPS:
+    if op in NEW_OPS:
+        out = new_op_cases(op, mode, rng)
+    elif op in MAP_OPS:
         out = map_cases(op, mode, rng)
     elif op == J.VFXRECIP:
         def fx(n, edges=False):
@@ -1054,7 +1161,7 @@ def refused_cases(rng):
 def job_plan():
     files = []
     for op in sorted(J.SHAPES):
-        modes = (0,) if op in (J.VFXRECIP, J.SYNC) else x.MODES
+        modes = (0,) if op in (J.VFXRECIP, J.SYNC) + INT_ONLY_MODE_0 else x.MODES
         for mode in modes:
             seed = SEED_BASE + ((JOB_OP + op) << 16) + (mode << 8) + JOB_FORMATS
             cases = job_cases(op, mode, random.Random(seed))
