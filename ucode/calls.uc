@@ -21,3 +21,11 @@
         .call toint
         .call fldv                      ; 11: RW = A's element, loaded by the job's format; A steps
         .call fstv                      ; 12: D's element = RW, stored by the job's format; D steps
+        .call fxmul                     ; 13-19: exact integers and fixed point, raw at bits 39-8 (fixint.uc)
+        .call fxdiv
+        .call imul
+        .call idiv
+        .call ildv
+        .call istv
+        .call icmp
+        .call jargs2                    ; 20: the job's ARGS2 into RJ2 (R13), after jargs

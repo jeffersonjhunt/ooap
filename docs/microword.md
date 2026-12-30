@@ -330,10 +330,13 @@ DONE, TEXT or OPBUF, and no scalar routine goes more than 2 deep on the stack or
 (never R12-R15, a pointer or the Am2910's counter), so `jnext` has a fixed depth (3) and fixed changes. The table
 only shrinks against `contracts/calls.sym`, the frozen one.
 `fldv` and `fstv` (`ucode/sfloat.uc`) are FLD's and FST's job-safe entries, through pointers A and D; FLD and FST
-share their format code with them (`fldcvt`, `fstcvt`).
+share their format code with them (`fldcvt`, `fstcvt`). The exact integer entries (`ucode/fixint.uc`, ooap issue 46's
+step 4: `fxmul`, `fxdiv`, `imul`, `idiv`, `ildv`, `istv`, `icmp`) work on raw 32-bit values at bits 39-8, on the
+product's parts, DSTEP, TSTLT and the raw formats; `jargs2` (`kernel.uc`) puts ARGS2 in R13.
 
 **The registers the routines share** (`kernel.uc`'s names, in `ucode/names.uc`, which an overlay includes too): R8 (RM) the mode word, the argument latch as read,
-FMT and the mode in its exponent; R9 (RW) the working value; R10 and R11 (RT, RK) temporaries.
+FMT and the mode in its exponent; R9 (RW) the working value; R10 and R11 (RT, RK) temporaries; R12 (RJ) and R13
+(RJ2) a job's arguments, when it reads them.
 
 **The primitives** (`ucode/prim.uc`, `$0100`) work on RW, with the precision (SINGLE: 24 bits, else 32) and the rule
 (ROUND: to even, else away from zero) from RM's exponent: `norm` (by the LZC and the aligner, then a bit at a time),
@@ -374,8 +377,8 @@ changes `microword.py`'s fields or codes: each uses one of the format latch's fr
 
   A routine that needs them reads them once: a job's with LDFMT 9, one word that writes D into R12 (the jobs'
   scratch), and LDFMT back from R12's FMT byte (`jargs`); ACC and COMPLEX are then tests of R12 (AND with IMM, Z).
-  A routine that needs PARAM, ROWS or MODES reads ARGS2 the same way (the call table's `jargs2`, ooap issue 46's
-  step 4).
+  A routine that needs PARAM, ROWS or MODES reads ARGS2 the same way, into R13 (the call table's `jargs2`, ooap
+  issue 46's step 4).
   A scalar routine's into R8 (`args`); the mode and FMT are tests of its exponent (AND with IMM, the exponent
   zero). A routine that needs none of them reads nothing.
 - **Why this way:** DSRC's eight codes and COND's sixteen are all used; the front end doesn't write the slices'
