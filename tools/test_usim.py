@@ -1237,6 +1237,124 @@ class LDPTR(unittest.TestCase):
             self.assertEqual((self.value(c), c.job.status), (100 + 2 * per, 0))
 
 
+class Units(unittest.TestCase):
+    """The address units' three modes (docs/microword.md, VMEM; ooap issue 46) against ref.jobs.units' Unit.index."""
+
+    JOBS_PER_OP = 200
+
+    @staticmethod
+    def layout(op, rng):
+        """A random JOB for op that ref.jobs accepts, with handles it fits: strides -3 to 3, rows 0-3, pitches up to
+        40 either way, any widths and modes, COMPLEX where the operation takes it. (job, memory) or None."""
+        shape = J.SHAPES[op]
+        for _ in range(2000):
+            j = J.Job(op, rng.choice([0, J.COMPLEX] if shape.complex else [0]))
+            j.fmt = rng.choice([exact.MBF40, exact.MBF32, exact.IEEE32, exact.INT16, exact.INT32, exact.FIXED,
+                                exact.INT8])
+            j.widths, j.modes = rng.randrange(64), rng.choice([0, 0, rng.randrange(64)])
+            bits = rng.randrange(1, 4)
+            if op in (J.FFTPASS, J.BITREV):
+                j.count = 1 << rng.randrange(1, 5)
+            elif j.modes:
+                j.count = (1 << bits) * rng.randrange(1, 4)
+            else:
+                j.count = rng.randrange(1, 9)
+            j.rows = rng.choice([0, 1, 2, 3])
+            if op in (J.MATMUL, J.VPOLY, J.VFIR):
+                j.param = rng.randrange(1, 5)
+            elif op == J.FFTPASS:
+                j.param = rng.randrange(J.log2_exact(j.count))
+            elif op in J.INDEXED:
+                j.param = rng.choice([exact.INT16, exact.INT32, exact.MBF40])
+            elif op == J.VCONV:
+                j.param = rng.choice([0x10, 0x21, 0x52])
+            if any(j.mode(o) == J.BITREVERSED for o in "ABD"):
+                j.param = (j.param & 0xFF) | bits << 8
+            for k, o in enumerate("abd"):
+                setattr(j, "str" + o, rng.randrange(-3, 4))
+                setattr(j, o + "pitch", rng.randrange(-40, 41))
+                setattr(j, o, k + 1)
+            if J.badjob(j):
+                continue
+            for _ in range(200):
+                memory = {}
+                for k, o in enumerate("ABD"):
+                    circ = j.mode(o) == J.CIRCULAR
+                    slots = rng.randrange(1, 8) if circ else 4096
+                    memory[k + 1] = bytes(8 * slots)
+                    n = 8 * slots // j.width(o)
+                    setattr(j, o.lower() + "off", rng.randrange(3 * n if circ else n // 2))
+                if J.check(j, memory) is None:
+                    return j, memory
+        return None
+
+    @staticmethod
+    def card_units(j, memory):
+        """The units as the front end sets them for j, its handles placed one after another from slot 0."""
+        c = usim.Card()
+        c.store.named = {0x100 + j.op}
+        c.control, c.status, c.ptr = 0x02, 0, {}
+        ptrs, bounds, pitches, slot = [], [], [], 0
+        for k, o in enumerate("ABD"):
+            _, off, stride, pitch = j.operand(o)
+            w, slots = j.width(o), len(memory[k + 1]) // 8
+            ptrs.append((slot * 8 // w + off, stride))
+            bounds.append((slot * 8 // w, slots * 8 // w))
+            pitches.append(pitch)
+            slot += slots
+        assert c.submit_job(j.op, j.count, *ptrs, j.flags, j.scalar, j.param, j.fmt, bounds, widths=j.widths,
+                            modes=j.modes, rows=j.rows, pitches=pitches)
+        return c.ptr
+
+    def test_units_modes_match_ref_jobs_units(self):
+        # guards: a unit's element address differing from ref.jobs.units' Unit.index in any mode: a pair's or a
+        # vector's group at a stride (a), a packed operand over rows (b), an indexed element in a row (c)
+        own_rows = {J.VCOMPRESS: "D", J.VEXPAND: "A"}
+        for op in sorted(J.SHAPES):
+            if not J.SHAPES[op].operands:
+                continue
+            rng = random.Random(4600 + op)
+            for _ in range(self.JOBS_PER_OP):
+                found = self.layout(op, rng)
+                self.assertIsNotNone(found, f"no layout for ${op:02X}")
+                j, memory = found
+                ptr = self.card_units(j, memory)
+                for o, (u, rows, n) in J.units(j, memory).items():
+                    p, got, want = ptr[o], [], []
+                    with self.subTest(op=J.NAMES.get(op), job=j, operand=o):
+                        self.assertEqual((p.w, bool(p.own_rows), p.indexed),
+                                         (u.w, own_rows.get(op) == o, J.INDEXED_OPERAND.get(op) == o))
+                        here = lambda: None if p.outside else p.index - p.lo     # noqa: E731
+                        if p.indexed:               # (c): LDPTR Y in each row, inside and outside the handle
+                            for r in range(max(j.rows, 1)):
+                                for y in [rng.randrange(-8, 40) for _ in range(4)] + [rng.randrange(-(1 << 22),
+                                                                                                    1 << 22)]:
+                                    p.ldptr(y)
+                                    for part in range(u.w):
+                                        pos = u.index(r, y, part)
+                                        got.append(here())
+                                        want.append(pos if 0 <= pos < u.size else None)
+                                        if part + 1 < u.w:
+                                            p.step()
+                                p.next_row()
+                        elif p.own_rows:            # (b): ROWS x COUNT groups by its own steps, no row change
+                            for m in range(max(j.rows, 1) * j.count):
+                                for part in range(u.w):
+                                    got.append(here())
+                                    want.append(u.index(m // j.count, m % j.count, part))
+                                    p.step()
+                        else:                       # (a): each row's groups by steps, then the row change
+                            for r in range(rows):
+                                for k in range(n):
+                                    for part in range(u.w):
+                                        got.append(here())
+                                        want.append(u.index(r, k, part))
+                                        if not (k == n - 1 and part == u.w - 1):
+                                            p.step()
+                                p.next_row()
+                        self.assertEqual(got, want)
+
+
 class NewCodes(unittest.TestCase):
     """The microword's codes changed and added by ooap issue 46 (U1-U6) and the address units' widths, rows and
     modes (H2-H5), word by word, from docs/microword.md."""

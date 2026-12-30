@@ -357,7 +357,9 @@ The same record for a built-in operation and an overlay's (0.4: it was 24 bytes)
   to its row's start plus its pitch, ROWS times (each operand's own pitch, in the same step). With ROWS 0 or 1 the
   pitches are unused. So a transpose is a 2-D VCOPY with A's stride and pitch swapped.
 - **A circular operand** wraps at its handle's end: the handle's whole length is the buffer, and each index (its
-  first element too) is taken modulo the handle's length in elements. So it never runs past its handle.
+  first element too) is taken modulo the handle's length in elements. So it never runs past its handle. An
+  operand that A's indices index, VGATHER's B and VSCATTER's and VHIST's D, is `E_BADJOB` circular (ooap issue 46):
+  an index outside its handle is OPERR, never wrapped.
 - **A bit-reversed operand** (ooap issue 49) takes, for element index *i* of a row (0 to COUNT − 1), *i* with its
   low *b* bits reversed and the bits above them as they are, *b* PARAM's high byte (1-20), as an FFT's reorder
   wants: the element is the row's start (its first element, plus its pitch for each row before) plus that index
@@ -789,6 +791,8 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
   run, DERR and DPSTEP naming it; an overlay's step runs whatever the overlay loaded at the run has for its number,
   the host's to define again after another UCLOAD; AUTO, and the registers, on an APPEND record are ignored;
   UNSIGNED with FIXED in a DOP is `E_BADJOB`.
+- **0.4, the address units' modes (ooap issue 46; the owner, 2026-12-30: "yes and yes"), in place:** a circular
+  operand that A's indices index (VGATHER's B, VSCATTER's and VHIST's D) is `E_BADJOB`.
 - **0.4, the float routines' follow-ups (ooap issue 62; the owner, 2026-12-30), in place:** a 32-bit register used
   under SINGLE is undefined; FMT 16 and up sets BADOP on a load or a store, as 8-15 do (the front end had taken
   FMT's low 4 bits).

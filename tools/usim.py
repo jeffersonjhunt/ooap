@@ -333,7 +333,13 @@ class Pointer:
     modulo the handle's elements) or bit-reversed (a row's element n at the row's start plus n with its low `bits`
     bits reversed, times the stride). A unit outside its handle, by LDPTR or a step, or from the job's start (a
     handle of 0), is `outside`: a read through it gives 0 and a write is dropped, each with OPERR, until an LDPTR
-    or a row's start inside the handle."""
+    or a row's start inside the handle.
+
+    The front end also sets, from a built-in operation (ooap issue 46, the units' three modes; ref.jobs' Unit and
+    units): its group width `w` (1; 2 for a pair, 4 for MAT4's vector), whose elements a step goes through before
+    the unit moves on by stride x w, a row moving by pitch x w; `own_rows`, COUNT where the unit runs its rows by
+    its own steps (VCOMPRESS's D, VEXPAND's A), else 0; and `indexed`, where its LDPTR places it at the row's start
+    plus Y x stride x w (VSCATTER's and VHIST's D, VGATHER's B). An overlay's units have none of these."""
     index: int = 0
     stride: int = 0
     lo: int = 0
@@ -345,54 +351,114 @@ class Pointer:
     bits: int = 0
     pitch: int = 0
     row: int = 0            # the row's start, an index
-    n: int = 0              # the element's number in its row (the bit-reversed mode's)
+    n: int = 0              # the group's number in its row (the bit-reversed mode's)
+    w: int = 1              # the group width (mode a)
+    own_rows: int = 0       # COUNT, where the unit runs its rows by its own steps (mode b)
+    indexed: bool = False   # LDPTR places by Y x stride x w (mode c)
+    group: int = 0          # the group's first element, an index
+    part: int = 0           # the element's place in its group
+    own: int = 0            # the groups stepped in this row (mode b)
 
     def __post_init__(self):
-        self.row = self.start
+        self.row = self.group = self.start
 
     @property
     def address(self):
         return self.index * self.width
 
+    def _wrap(self, index):
+        """A circular unit's index taken modulo its handle; any other's as it is."""
+        return self.lo + (index - self.lo) % self.size if self.mode == CIRCULAR and self.size else index
+
     def _place(self, index):
         """The index, if it is inside the handle (a circular unit's taken modulo it); else outside, the index kept."""
-        rel = index - self.lo
-        if self.mode == CIRCULAR and self.size:
-            rel %= self.size
+        rel = self._wrap(index) - self.lo
         if 0 <= rel < self.size:
             self.index, self.outside = self.lo + rel, False
         else:
             self.outside = True
 
+    def _at(self, index):
+        """Placed at the first element of a group (an LDPTR's)."""
+        self.group, self.part = self._wrap(index), 0
+        self._place(index)
+
     def step(self):
-        if self.mode == BITREV:
-            self.n += 1
-            target = self.row + bitrev(self.n, self.bits) * self.stride
+        """To the group's next element; from its last, on by stride x w to the next group (a bit-reversed unit to
+        its row's start plus its next group's number, bit-reversed, by stride x w), or, in a unit that runs its rows
+        by its own steps, after COUNT groups to its next row's start."""
+        if self.part + 1 < self.w:
+            self.part += 1
         else:
-            target = self.index + self.stride
+            self.part = 0
+            if self.own_rows:
+                self.own += 1
+                if self.own == self.own_rows:
+                    self.next_row()
+                    return
+            if self.mode == BITREV:
+                self.n += 1
+                self.group = self.row + bitrev(self.n, self.bits) * self.stride * self.w
+            else:
+                self.group = self._wrap(self.group + self.stride * self.w)
         was = self.outside
-        self._place(target)
+        self._place(self.group + self.part)
         self.outside |= was         # a step never brings a unit back inside: only LDPTR and a row's start do
 
     def next_row(self):
-        """At a row's end (H4): the row's start plus its pitch."""
-        self.row += self.pitch
-        if self.mode == CIRCULAR and self.size:
-            self.row = self.lo + (self.row - self.lo) % self.size
-        self.n = 0
+        """At a row's end (H4), or a unit's own (mode b): the row's start plus its pitch x w."""
+        self.row = self._wrap(self.row + self.pitch * self.w)
+        self.n = self.own = self.part = 0
+        self.group = self.row
         self._place(self.row)
 
     def ldptr(self, y):
         """The index <- the job's start + y, y the mantissa's 40-bit two's complement, checked as the unit's
         20-bit indices are (H3): y's top bits all its sign (21 bits signed), the start less the handle's first
         element (20 bits unsigned), their sum (22 bits signed) against 0 and the handle's elements. No wrap, no
-        truncation, and no modulo, in any mode."""
+        truncation, and no modulo, in any mode.
+
+        An indexed unit (mode c) instead goes to its row's start + y x stride x w (y's low `bits` bits reversed
+        in a bit-reversed unit, as ref.jobs' Unit.index does), checked against its handle the same way, never
+        taken modulo: a circular indexed operand is E_BADJOB (ref.jobs.badjob, which the front end runs)."""
+        if self.indexed:
+            k = bitrev(y, self.bits) if self.mode == BITREV else y
+            target = self.row + k * self.stride * self.w
+            self.group, self.part = target, 0
+            if 0 <= target - self.lo < self.size:
+                self.index, self.outside = target, False
+            else:
+                self.outside = True
+            return
         if -(1 << 20) <= y < 1 << 20:
             rel = self.start - self.lo + y
             if 0 <= rel < self.size:
-                self.index, self.outside = self.lo + rel, False
+                self._at(self.lo + rel)
                 return
         self.outside = True
+
+
+def unit_modes(op, count, flags, param, fmt, widths, modes, rows, strides, pitches):
+    """The units' modes the front end sets from a built-in operation (ooap issue 46): {unit: (group width, COUNT
+    where it runs its rows by its own steps else 0, indexed)}; {} for an overlay's or an operation the reference
+    doesn't know, whose units keep today's rules. The group widths are ref.jobs.units' own, imported, so there is
+    one source; which unit runs its rows by its own steps (VCOMPRESS's D, VEXPAND's A: ref.jobs' _pack, packed
+    element n at row n // COUNT) is named here, as ref.jobs reads it; which is indexed (VGATHER's B, VSCATTER's and
+    VHIST's D) is ref.jobs.INDEXED_OPERAND."""
+    from ref import jobs as J
+    if op not in J.SHAPES:
+        return {}
+    jj = J.Job(op, flags, count, a=1, b=1, d=1, stra=strides[0], strb=strides[1], strd=strides[2], param=param,
+               fmt=fmt, widths=widths, modes=modes, rows=rows, apitch=pitches[0], bpitch=pitches[1],
+               dpitch=pitches[2])
+    out = {o: (u.w, 0, False) for o, (u, _, _) in J.units(jj).items()}
+    own = {J.VCOMPRESS: "D", J.VEXPAND: "A"}.get(op)
+    if own in out:
+        out[own] = (out[own][0], count & 0xFFFF, False)
+    indexed = J.INDEXED_OPERAND.get(op)
+    if indexed in out:
+        out[indexed] = (out[indexed][0], 0, True)
+    return out
 
 
 @dataclass
@@ -512,6 +578,8 @@ class Card:
             return False
         self.job = Job(op, count, flags, scalar, param, fmt, self.control & MODE_BITS, widths & 0x3F, modes & 0x3F,
                        rows & 0xFFFF)
+        modes_of = unit_modes(op, count, flags, param, fmt, widths, modes, rows,
+                              [sext(x[1], 16) for x in (a, b, d)], [sext(x, 24) for x in pitches])
         for k, (name, (index, stride)) in enumerate(zip("ABD", (a, b, d))):
             width = WIDTH_BYTES[widths >> 2 * k & 3]
             lo, size = bounds[k] if bounds else (0, 8 * VMEM_SLOTS // width)
@@ -522,7 +590,8 @@ class Card:
             p._place(index)
             if p.mode == CIRCULAR:      # a circular unit's start is its first element as placed, modulo its handle,
                 p.start = p.index       # so LDPTR counts from that element (R51-1)
-            p.row = p.index
+            p.row = p.group = p.index
+            p.w, p.own_rows, p.indexed = modes_of.get(name, (1, 0, False))
             self.ptr[name] = p
         self.text_ptr = self.ptr["A"].address % 8
         self.count = self.row_count = count & 0xFFFF
@@ -945,7 +1014,8 @@ class Card:
                 self.rows_left -= 1                     # and "element count zero" only at the last row's end
                 self.count = self.row_count
                 for q in self.ptr.values():
-                    q.next_row()
+                    if not q.own_rows:                  # a unit that runs its rows by its own steps ignores it
+                        q.next_row()
         self.y_latch, self.e_latch = mr["y"], er["y"]
         self.text_ptr = (self.text_ptr + text_steps) % TEXT_BYTES
         if serve:                           # CJV took the command's vector: from here on it is the command's
@@ -969,7 +1039,8 @@ class Card:
             self.busy_cycles = self.cycle - self.cmd_cycle
         elif hname == "JOBEND" and self.job:
             j = self.job
-            self.replies.append((j.op, j.status, j.count if j.status < 0x44 else 0, j.first))
+            done = j.count * max(j.rows, 1)             # every row's elements, not one row's
+            self.replies.append((j.op, j.status, done if j.status < 0x44 else 0, j.first))
             self.job = None
             self.status = (self.status & ~ST_JOBS) | ST_IDLE
         return True

@@ -5,6 +5,18 @@ on its tag's Gitea release.
 
 ## Unreleased
 
+The array-processor design, the address units' three modes (ooap issue 46, before step 7). **Host 0.4, one rule
+in place** (the owner, 2026-12-30): a circular operand that A's indices index (VGATHER's B, VSCATTER's and VHIST's
+D) is `E_BADJOB`.
+
+- `docs/microword.md`, VMEM: the front end sets each unit's mode from a built-in operation: a group width (pairs,
+  MAT4's vectors) whose stride and pitch count groups, rows by a unit's own steps (VCOMPRESS's D, VEXPAND's A), and
+  an indexed LDPTR at the row's start + Y × stride × width (VSCATTER's and VHIST's D, VGATHER's B); one multiplier.
+- `tools/usim.py`: the units so, the group widths taken from `ref.jobs.units`; JOBEND's REPLY counts every row's
+  elements, COUNT × ROWS, not COUNT. `tools/test_usim.py`: the units' addresses against `ref.jobs.units` in each mode.
+- `ref/jobs.py` and `contracts/host.md`: the circular indexed operand's `E_BADJOB`; `tools/vecgen.py` and
+  `vectors/job/refused-mbf.vec`: its three refusals. `docs/design.md`: 13 of the 45F's 72 multipliers.
+
 The array-processor design, step 6 (ooap issue 46): the float arithmetic and the scalar fixed-point commands in
 bank 0's microcode. Contracts unchanged.
 
