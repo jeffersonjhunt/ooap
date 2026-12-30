@@ -15,8 +15,9 @@ its job ring and its host software are gone, and the corrections of [the plan's 
 
 ## Overview and goals
 
-OO-AP is a microcoded floating-point array processor card for the OO-2 (65816), modelled on 1970s attached array
-processors and bit-slice FPUs. It is built twice from one microcode source: a model in the emulator
+OO-AP is a microcoded array processor card for the OO-2 (65816), modelled on 1970s attached array processors and
+bit-slice FPUs, with exact integer arithmetic beside its floats and a SIMD lane unit beside its float slices (ooap
+issue 46). It is built twice from one microcode source: a model in the emulator
 (ooe-6502, native and WASM), then an FPGA card (Lattice ECP5, the LFE5U-45F). On the OO-2's bus it is module 5, a card
 in a slot that takes the device protocol, class 4.
 
@@ -24,8 +25,12 @@ in a slot that takes the device protocol, class 4.
 
 - Load and store GW-BASIC's own formats, 4-byte MBF singles and 8-byte MBF doubles, plus the 5-byte MBF40 of the
   6502 Microsoft BASICs, so values cross with no conversion. Inside, every value is a 40-bit mantissa.
-- Two modes: low-latency scalar commands (one operation per command, used like an FPU) and vector jobs (SAXPY, dot
-  product, FFT passes, matrix multiply) that run from on-card memory.
+- Three ways in: low-latency scalar commands (one operation per command, used like an FPU); vector jobs (SAXPY, dot
+  product, FFT passes, matrix multiply, and the integer, mask, scan, histogram and filter operations of an array
+  processor) that run from on-card memory; and the direct mode, SIMD instructions and prepared programs issued from
+  the card's own registers with no ring (ooap issue 46, issue 25's "SIMD mode").
+- Exact integer and 16.16 arithmetic on arrays of bytes, halfwords and words, wrapping or saturating, for games,
+  OOGS, sound and graphics, typed by the job's format (ooap issue 46).
 - One host interface for both builds, versioned as a contract, so the emulator's model and the FPGA card are the
   same card to a program.
 - A datapath shaped like period hardware (bit-slice ALU, sequencer, pipeline register, microcode store).
@@ -38,6 +43,8 @@ in a slot that takes the device protocol, class 4.
 - Double-precision arithmetic in v1. MBF64 values load and store, but are worked at 32 bits (the plan's question 2).
 - Driving the card from a 68k or x86 host, or matching any existing FPU's instruction set.
 - Being a general-purpose CPU. The microsequencer runs math routines, not user programs.
+- Floats in the lane unit, a divider making several quotient bits a cycle, matrix inverse and conflict detection
+  (ooap issue 46's survey: each is rare for the OO-2's programs, or served another way).
 
 ## Historical model
 
@@ -45,7 +52,8 @@ OO-AP borrows its overall structure from attached array processors and its inter
 
 - **Attached array processors** (for example the FPS AP-120B, 1976) hung off a minicomputer. The host loaded data into the processor's own memory, posted a job, and fielded an interrupt when it finished. Wide horizontal microcode drove separate arithmetic units in parallel. OO-AP takes from them the vector memory, the job queue and the host/coprocessor split.
 - **Bit-slice FPUs** built the arithmetic from 4-bit ALU slices (Am2901/Am2903), a microsequencer (Am2910), a pipeline register on the microword, PROM microcode and lookup tables for multiply and seeds. OO-AP takes from them the Am2901-style mantissa and exponent slices, the Am2910-style sequencer and the pipelined microword.
-- **Calculator and FPU algorithms:** shift-and-add CORDIC (HP-35 style) for trig, exp and log; Newton–Raphson for divide and square root; table-driven partial-product multiply.
+- **Calculator and FPU algorithms:** shift-and-add CORDIC (HP-35 style) for trig, exp and log; Newton–Raphson for divide and square root.
+- **DSPs and SIMD units** (ooap issue 46's survey: TI's C6x, the SHARC, the 56000, SSE, NEON, AltiVec, the Cray-1): exact and saturating integers, packed lanes, masks and select, circular and bit-reversed addressing, guard bits in a multiply-accumulate, and a path for small vectors with no queue. OO-AP takes them in its lane unit, its address units and its direct mode.
 
 Reference: Mick & Brick, *Bit-Slice Microprocessor Design* (1980), for microword design, sequencer use and pipeline
 timing. It is cited, never copied: nothing from it, or from AMD's or Lattice's documents, is in this repository, and
@@ -69,7 +77,7 @@ One microword drives every unit; data moves on two buses
 | front end, IRQ |
 |                |--->+---------------+ +--------------+ +------------+ +---------------+
 |                |    | Vector memory | | Constant ROM | | Multiplier | | Aligner + LZC |
-|                |    | 256 KB SRAM   | | CORDIC, seeds| | 8x8 table  | | byte shift    |
+|                |    | 1 MB SRAM     | | CORDIC, seeds| | 32x32, 1 cy| | barrel shift  |
 |                |    +-------+-------+ +------+-------+ +-----+------+ +-------+-------+
 |                |            v                v               v                v
 |                |---> ============================ D bus ===============================
@@ -133,16 +141,18 @@ The design's reasons:
 
 ## Datapath
 
-The datapath is 13 Am2901-style 4-bit slices (3 for the exponent, 10 for the mantissa) on a shared D input bus and Y output bus. Around them sit a byte aligner, a table multiplier, a constant ROM and a leading-zero counter. Every unit is fed directly by microword fields. There is no instruction decode in the datapath.
+The datapath is 13 Am2901-style 4-bit slices (3 for the exponent, 10 for the mantissa) on a shared D input bus and Y output bus. Around them sit a barrel shifter, a one-cycle multiplier, a constant ROM and a leading-zero counter, and beside them the lane unit. Every unit is fed directly by microword fields. There is no instruction decode in the datapath. The FPGA has room for what the discrete card couldn't afford (ooap issue 46, D6): the ECP5's DSP blocks give a 32 × 32 product in a cycle, and a 40-bit barrel shifter is a few hundred LUTs.
 
 | Unit | Function | In the FPGA |
 | --- | --- | --- |
 | Mantissa slices | 40-bit ALU (add, subtract, AND, OR, XOR), Q register, 1-bit up/down shift | 2901 behavioural model × 10 |
 | Exponent slices | 12-bit add, subtract, compare; constant input from the microword | 2901 model × 3 |
 | Register file | 16 floats: R0–R7 host-visible, R8–R11 the scalar unit's scratch, R12–R15 the jobs' scratch | Inside the slice models |
-| Byte aligner | Shift the D bus 0–4 bytes left or right; bytes shifted out set sticky | Mux |
+| Barrel shifter (the aligner) | Shift the D bus 0–40 bits left or right in one cycle; bits shifted out set sticky | About 500 LUTs |
 | Leading-zero counter | Count of leading zeros on Y, for normalize | Priority encoder |
-| Multiplier | 8 × 8 → 16-bit product by table lookup | DSP block (same timing as the table) |
+| Multiplier | 32 × 32 → 64-bit product in one cycle; MSEL puts a part of it on D | 4 DSP blocks |
+| Lane unit | 64-bit SIMD: 8, 4 or 2 lanes of integer add, saturate, min and max, compare and select, logic, shifts, multiply (with FixedMul's part), shuffle, lookup, a fused multiply-add-shift, reductions, xorshift | About 3 k LUTs and 8 DSP blocks |
+| Address units | A, B and D: element widths of 1, 2, 4 and 8 bytes, 20-bit byte indices, 16-bit strides, rows with a pitch, circular and bit-reversed modes, each held to its handle | A few hundred LUTs |
 | Constant ROM | CORDIC tables, π, ln 2, divide and sqrt seeds, powers of ten | Block RAM |
 | Load/store crossbar | Maps memory byte lanes to sign, exponent and mantissa fields by format code | Mux |
 | Flags | Z, N, C, V, normalized (bit 39), exponent sign, sticky, loop zero, host and job requests | Registers |
@@ -153,17 +163,22 @@ checks it.
 
 **Shifting**
 
-- Alignment for an add: the exponent difference is computed in the exponent slices, then split into a byte part (done by the aligner in one cycle) and a bit part (0–7 cycles of 2901 1-bit shifts). Differences of 40 or more skip the shift and set sticky.
-- Normalize: the leading-zero count gives a byte part (aligner, left) and a bit part (2901 shifts, left). The exponent slices subtract the same count.
-- The average is about 4–5 microcycles per shift. The shifter is being redesigned for the FPGA (see ooap issue 46).
+- Alignment for an add: the exponent difference is computed in the exponent slices, and the barrel shifter takes the mantissa that many bits in one cycle. Differences of 40 or more set sticky alone.
+- Normalize: the leading-zero count goes to the barrel shifter, left, in one cycle. The exponent slices subtract the same count.
+- So an add's alignment and normalize are a cycle each, not a byte step and then up to seven 1-bit steps: FADD goes from about 16 microcycles to about 8 (an estimate).
 
 **Multiply**
 
-A 32 × 32 mantissa product is 16 byte × byte partial products. Microcode sums them in order of weight, least significant first. After each weight it shifts the accumulator right one byte, and the byte that falls off goes into sticky. That keeps the top 40 bits exact for rounding. Cost is about 16 lookups plus 7 byte shifts, around 30 microcycles with setup. A faster multiplier can replace the table later behind the same microword field.
+The multiplier gives the whole 32 × 32 product of its two latches in one cycle, and each microword names the part it puts on D (MSEL, with DSRC's product): the top 40 bits for a mantissa (the rest into sticky, so rounding stays exact), bits 47-16 for FixedMul, the low 32 for an integer multiply, or the top 32. The part is named in each word, so there is no placement latch for a served scalar command to disturb. FMUL and FXMUL go from about 30 microcycles to about 8 (estimates). The 8 × 8 table it replaces was the discrete card's economy.
 
 **Divide, square root, transcendentals**
 
-These have no dedicated hardware. They are microcode routines built on the units above (see Microcode and sequencer).
+- **Divide** has a step of its own, DSTEP: the slices add or subtract by the last word's sign, with the carry-in to match, and shift the quotient bit into Q, one bit a microcycle, as classic bit-slice dividers do. FXDIV goes from about 95 microcycles to about 45 (estimates), and FDIV, FSQRT and integer divide gain the same way.
+- **Square root and the transcendentals** are microcode routines built on the units above (see Microcode and sequencer).
+
+**The lane unit** (ooap issue 46, D5)
+
+Vector memory is 64 bits wide, so every access already brings in eight bytes; a unit as wide works on all of them at once. Byte work runs eight times faster than one element at a time, halfwords four times and words twice, before counting the microcode it saves. It runs the integer and fixed-point jobs' element-wise operations from the ring with no microcode, streaming slots between the address units, and every direct-mode instruction. Each lane can multiply, then add, then shift and saturate in one pass, which covers the common fused patterns (mix, scale and offset, lerp, FixedMul then add) with no trip to memory between. Its results are bit for bit what the same operation gives element by element.
 
 ## Microcode and sequencer
 
@@ -183,10 +198,10 @@ routine is a new firmware image sent by the protocol's update, with no ROM to re
 | EI | 9 | Exponent slices: source, function, destination |
 | A, B | 4 + 4 | Register file addresses (shared by both slice groups) |
 | DSRC | 3 | D bus source: none, vector memory, host operand buffer, constant ROM, multiplier, aligner, immediate, LZC |
-| ALIGN | 3 | Aligner direction and amount source (microword, exponent difference, LZC) |
+| ALIGN | 3 | Barrel shifter direction and amount source (microword, exponent difference, LZC), 0–40 bits |
 | CARRY | 3 | Carry-in (0, 1, C) and shift fill (0, 1, sticky, Q) |
-| MSEL | 4 | Multiplier byte selects (i, j) |
-| VMEM | 4 | Vector memory read/write, pointer select (A, B, D), step by stride |
+| MSEL | 4 | With DSRC's product, the part of the 32 × 32 product on D; otherwise the sign unit (DSTEP and TSTLT among its codes) |
+| VMEM | 4 | Vector memory read/write by the unit's element width, pointer select (A, B, D), step by stride, rows, LDPTR |
 | HOST | 4 | Update flags, write result buffer, set DONE, raise IRQ, clear sticky |
 | BANK, BRK, spare | 5 | 1 bit BANK (high microaddress bit: bank 0 resident, bank 1 overlay); 1 bit BRK, a microcode breakpoint; 3 reserved |
 
@@ -204,19 +219,20 @@ The exact bit positions, and each field's codes, are [the spec's section 8](spec
 
 | Routine | Method | Est. microcycles |
 | --- | --- | --- |
-| FADD, FSUB, FCMP | Align, add, normalize, round | 12–20 |
-| FMUL | 16 table partial products | \~30 |
-| FDIV | Non-restoring division, 1 bit per cycle (2901 Q register) | \~45 |
+| FADD, FSUB, FCMP | Align, add, normalize, round, on the barrel shifter | \~8 |
+| FMUL | One-cycle 32 × 32 product, its top 40 bits | \~8 |
+| FDIV | Non-restoring division by DSTEP, 1 bit per cycle (2901 Q register) | \~45 |
 | FSQRT | Non-restoring square root | \~80 |
 | FLT, FIX, FINT | Shift + normalize; truncate or floor | 10–20 |
-| FXMUL | 16.16 multiply: 32 × 32 → 64 via the table, arithmetic shift right 16 | \~30 |
-| FXDIV | 16.16 divide with `FixedDiv`'s overflow clamp | \~45 |
+| FXMUL | 16.16 multiply: the product's bits 47-16 | \~8 |
+| FXDIV | 16.16 divide by DSTEP, with `FixedDiv`'s overflow clamp and its answers where id's has none | \~45 |
 | FXRECIP | `0xffffffff / x` (DOOM's `dc_iscale`, sprite scales) | \~40 |
 | FATAN2 | Circular CORDIC in vectoring mode; gives angle and magnitude together | \~500 |
 | FSIN, FCOS, FATAN | Range reduction + 32-step circular CORDIC | \~500 |
 | FEXP, FLN | Range reduction + hyperbolic CORDIC | \~600 |
 | FTOA, ATOF | Powers-of-ten table + digit loop | 1,000–1,500 |
-| SAXPY (per element) | Load, FMUL, load, FADD, store | \~55 |
+| SAXPY (per element, floats) | Load, FMUL, load, FADD, store | \~25 |
+| Integer and fixed jobs (per slot) | The lane unit, streaming | \~1 |
 
 **Toolchain**
 
@@ -237,9 +253,9 @@ The control store is 8K × 72, split into two 4K banks by the BANK bit. Bank 0 h
 | `$0000`–`$00FF` | Kernel | Reset, idle loop, MAP dispatch, the job runner, JOB's arguments and pointer setup, the REPLY, the scalar command check between elements, error trap |
 | `$0100`–`$02FF` | Primitives | Unpack and pack for each format, align, normalize, round (both modes), sticky, overflow and underflow saturation. Every other block calls these |
 | `$0300`–`$05FF` | Scalar float | FLD, FST, FADD, FSUB, FCMP, FMUL, FDIV, FSQRT, FLT, FIX, FINT |
-| `$0600`–`$07FF` | Fixed point and integer | FXMUL, FXDIV, FXRECIP (bit-exact with `m_fixed.c`), 32-bit integer multiply and divide, int ↔ 16.16 |
+| `$0600`–`$07FF` | Fixed point and integer | FXMUL, FXDIV, FXRECIP (bit-exact with `m_fixed.c`), 32-bit integer multiply and divide, int ↔ 16.16, the call table's integer entries |
 | `$0800`–`$0AFF` | Transcendentals | Circular and hyperbolic CORDIC cores, range reduction, FSIN, FCOS, FATAN, FATAN2, FEXP, FLN |
-| `$0B00`–`$0DFF` | Vector jobs | Shared element loop (strides, packed mode, COUNT), VADD…VCLAMP, VFX\*, VSUM, VDOT, VMAX/VMIN, VGATHER, VCONV, VPOLY, MATMUL, MAT4 |
+| `$0B00`–`$0DFF` | Vector jobs | Shared element loop (widths, strides, rows, COUNT), the float formats' VADD…VCLAMP, VSUM, VDOT, VMAX/VMIN, VGATHER, VCONV, VPOLY, MATMUL, MAT4; scatter, scan, histogram, compress, expand, VCROSS (the lane unit takes the integer formats' element-wise work) |
 | `$0E00`–`$0EFF` | Signal and text | FFTPASS, BITREV, FTOA, ATOF |
 | `$0F00`–`$0FFF` | Debug and self-test | Register and flag dump, breakpoint handler, microcode checksum, SELFTEST's slice tests |
 
@@ -261,26 +277,41 @@ The control store is 8K × 72, split into two 4K banks by the BANK bit. Bank 0 h
 
 ## Vector memory and jobs
 
-The card has 256 KB of its own SRAM, organised as 32K 8-byte slots. All of it is the host's, named by the device
-protocol's handles; the host sends jobs as JOB commands in the protocol's command ring, and the card runs them in
-order with no host involvement.
+The card has 1 MB of its own SRAM, organised as 128K 8-byte slots (ooap issue 46: it was 256 KB). All of it is the
+host's, named by the device protocol's handles; the host sends jobs as JOB commands in the protocol's command ring,
+and the card runs them in order with no host involvement.
 
 **Vector memory**
 
-- 256 KB is 32,768 slots of 8 bytes, DP_MEMSIZE 4. One element is one slot. MBF40 uses bytes 0–4 and MBF64 all 8. In packed mode (JOB's FLAGS bit 4) a slot holds two 4-byte values, so a GW-BASIC single array sits densely in vector memory.
-- The datapath side is 64 bits wide (8 × 32K×8 SRAM), so a whole element moves in one access.
+- 1 MB is 131,072 slots of 8 bytes, DP_MEMSIZE 16: the same eight SRAM parts as 256 KB, in a larger size, with two
+  more address lines. Doom's largest level fits in 256 KB; images (a 320 × 200 screen is 64 KB), sound buffers and
+  BASIC programs' arrays use the rest.
+- An element is 1, 2, 4 or 8 bytes, by JOB's WIDTHS for each operand. MBF40 uses bytes 0–4 of a slot and MBF64 all
+  8; 4-byte elements sit two to a slot, so a GW-BASIC single array sits densely, and a byte array is pixels, 8-bit
+  sound or a tile map.
+- The datapath side is 64 bits wide (8 × 128K×8 SRAM), so a whole slot moves in one access. A memory controller
+  shares it: about three accesses a microcycle with 10 ns parts (an estimate to confirm at the board), the first the
+  datapath's and the rest the front end's (the direct mode's writes, DP_DATA's transfers, the lane unit's
+  streaming), so a transfer can run beside a job and a program double-buffers.
 - **The host side is handles,** never addresses: MEM_ALLOC names one (its size rounded up to a slot), MEM_WRITE and MEM_READ fill and read it through DP_DATA, MEM_COPY and MEM_FILL work inside vector memory, and CHECKSUM checks what came. The card places handles where it likes. There is no address range, no aperture and no data port of the card's own.
-- Three address generators (A, B, D) each hold a 15-bit slot pointer, a half bit for packed mode, and an 8-bit signed stride in elements. Strides allow columns, every other element (real and imaginary parts) and reversed arrays.
+- Three address units (A, B, D) each hold a 20-bit byte index, the element width, a 16-bit signed stride in
+  elements, a row's start and its pitch, and a mode: linear, circular (wrapping at its handle's end, for a filter's
+  delay line or a sound buffer) or bit-reversed (an FFT's reorder as it loads). Strides allow columns, every other
+  element (real and imaginary parts) and reversed arrays; rows make a 2-D job a 1-D loop in microcode, and a
+  transpose a VCOPY with the strides swapped.
 
-**JOB** (the protocol's class command `$20`) carries what the OO-1's 16-byte descriptor did, with its slot
-indices made handles and offsets: the operation, FLAGS (accumulate, complex, packed), COUNT, three handles and
-their first elements, three strides, the scalar register, the operation's parameter, and the elements' format (AP7). Its layout, the offsets'
-half bit, the strides counted in elements, its checks and its REPLY are [contracts/host.md,
-"JOB"](../contracts/host.md#job-20-len-24); how it runs is [the spec's section 7](spec.md#7-jobs-and-overlays). The
-design's choices:
+**JOB** (the protocol's class command `$20`, 44 bytes from ooap issue 46) carries the operation, FLAGS (accumulate,
+complex, saturate, unsigned), the element widths and the addressing modes, the format, COUNT and ROWS, the scalar
+register, a 16-bit parameter, and for each of three operands a handle, a first element, a stride and a row pitch.
+Its layout, its checks and its REPLY are [contracts/host.md, "JOB"](../contracts/host.md#job-20-len-44); how it runs
+is [the spec's section 7](spec.md#7-jobs-and-overlays). The design's choices:
 
 - **Jobs are commands, not a ring of the card's own.** The protocol's ring gives the order, the tags and the REPLY
   that the OO-1's HEAD, TAIL, DONE_TAG and FAIL_TAG gave, and keeps jobs and transfers in one order.
+- **The format decides the arithmetic** (ooap issue 46, D3): VADD on INT32 or FIXED is an exact integer add, as on
+  every SIMD unit, so one set of operations serves every type and the table stays half the size. C and game logic
+  wrap; sound and pixels saturate (FLAGS' SAT); GW-BASIC must see an overflow to raise its error, which the
+  saturating form reports.
 - **A job runs to its end** (the plan's question 8): an exception saturates or flushes that element and is
   reported in the REPLY with its element, so a long job is never half done for one overflow.
 - **A job's mode is CONTROL's at its start** (question 9), so a scalar client that changes the mode can't change a
@@ -288,9 +319,12 @@ design's choices:
 - **An error before it runs** (a bad operation, a run past a handle's end) writes nothing.
 
 **Job opcodes:** the table is [contracts/host.md, "Job operations"](../contracts/host.md#job-operations), `$01`
-VCOPY to `$7F` SYNC; the OO-1's numbers are kept, so the mapping RAM's layout is unchanged. `$80`–`$BF` are an
-overlay's, numbered by each overlay as it likes: a game's port might put RAYCAST or WALLCOLS there in its own
-`WOLF.MC` or `DOOM.MC` (see Game workloads). The OO-1's `$F0` and `$F1`, HOSTIN and HOSTOUT, are gone: data moves by the protocol.
+VCOPY to `$7F` SYNC, renumbered in place by ooap issue 46 where it helps (nothing had shipped). Beside the float
+operations it has what other array processors offer: compare and select, scatter, prefix sum, histogram, compress
+and expand, shifts and logic, FIR and biquad filters, ramps, random numbers, an exact 2-D cross product and later a
+sort. VFXMUL and VFXDIV are gone: VMUL and VDIV on FIXED are FixedMul and FixedDiv. `$80`–`$BF` are an overlay's,
+numbered by each overlay as it likes: a game's port might put RAYCAST or WALLCOLS there in its own `WOLF.MC` or
+`DOOM.MC` (see Game workloads). The OO-1's `$F0` and `$F1`, HOSTIN and HOSTOUT, are gone: data moves by the protocol.
 
 ## Host interface
 
@@ -298,9 +332,40 @@ The host interface is contract (a), [contracts/host.md](../contracts/host.md), o
 5's 4 KB block at `$F85000`, the card's own registers in its first 128 bytes, the protocol's registers at
 `+$080-$0BF`, its command ring at `+$400` and its event ring at `+$800`.
 
-**The scalar unit stays registers** (`$01-$0F`, UPC and UBRK, and the 32-byte TEXT buffer at `$40-$5F`), at the
-OO-1's offsets, because an FPU-style operation is a handful of bus accesses and must never queue behind a job.
-Everything else (jobs, data, overlays) goes through the protocol's rings.
+**The scalar unit stays registers** (`$01-$0F`, PRECMD at `$10`, UPC and UBRK, and the 32-byte TEXT buffer at
+`$40-$5F`), at the OO-1's offsets, because an FPU-style operation is a handful of bus accesses and must never queue
+behind a job. **The direct mode is registers too** (`$30-$3F` and `$60-$78`, ooap issue 46). Everything else (jobs,
+data, overlays, the direct mode's programs) goes through the protocol's rings.
+
+| Way in | How a program reaches it | Good for | Fixed cost a use (estimate) |
+| --- | --- | --- | --- |
+| Scalar | OPBUF, CMD or PRECMD, STATUS | one operation, like an FPU: GW-BASIC, C `float`, FixedMul | about 70-80 CPU cycles a call, nearly all of it the bus |
+| Ring jobs | a JOB in the command ring, through OODOS | whole arrays, FFTs, level loads, anything that must sit in order with transfers | 130-250 µs through an OODOS call |
+| Direct | DIN, DOP or DRUN, DSTAT, DWIN | small vectors and small questions that need an answer now | about 2-3 µs, plus about 1 µs a 16-bit word moved |
+
+**Why a direct mode** (ooap issue 25's "SIMD mode"): a ring job is 16-44 bytes copied into the ring, a doorbell, a
+reply to find and read, and under OODOS a system call around it, so it can't answer in issue 25's 10 µs. A CPU's
+SIMD unit is fast for small vectors because its instruction is issued from a register with no queue and its operands
+are already in registers. The direct mode gives the OO-AP both, with the lane unit behind them:
+
+- sixteen vector registers on the chip, which a program fills through a port (DIN) and reads through a window
+  (DWIN) that has no side effect on reading, as the card's registers never do;
+- a SIMD instruction issued by writing DOP's last byte;
+- prepared programs, defined once through the ring (PROG_DEF) and checked then, which run a whole question with one
+  store to DRUN, or by themselves when DIN fills their input register. A step may be a job, built-in or an
+  overlay's, on the vector registers, so a multi-step question (Doom's sight walk, or "transform, cull, count") runs
+  with one store from the CPU, and its results stay on the chip, as on a vector machine.
+
+A SIMD instruction or a prepared program costs about 2-3 µs fixed, set almost entirely by the CPU's own bus
+accesses. Lane instructions run beside a ring job; a direct program's job waits for a running ring job to end
+(D4), since a job holds the address units and R12-R15 for its whole length, and the holder, who owns both paths
+while it holds the card, keeps long jobs out of the ring while it asks. The registers are one set per card: OODOS's
+`AP_DIRECT` gives them to one program, whose threads take turns. The registers, the errors, the resets and the order
+between the paths are [contracts/host.md, "The direct mode"](../contracts/host.md#the-direct-mode-04).
+
+**PRECMD** (`$10`) saves the CMD store on a command sent again and again: a write to OPBUF's last byte starts it.
+A FixedMul is then four word stores, a poll and two word loads, about 70 CPU cycles, of which the bus takes about 65
+whatever the card does.
 
 **Scalar command flow (FPU-style use)**
 
@@ -372,7 +437,7 @@ All of it is other repositories', each pinned to a release of this one ([the pla
 
 - **GW-BASIC:** float add, subtract, multiply, divide, SQR, SIN, COS, TAN, ATN, EXP, LOG, STR$ and VAL route to scalar calls for singles, with no format conversion (MBF32, single-precision mode on). Doubles stay in GW-BASIC's software routines for now. STR$ and VAL need FTOA and ATOF to follow GW-BASIC's own number formatting (`p1/fout.s`, `p1/fin.s`). Per-operation offload gains little in an interpreter (about 1.8× on the ASCII Mandelbrot benchmark), so the real wins are whole loops on the card. Optional Dartmouth-style `MAT` statements (`MAT A = B * C`, `MAT A = B + C`, `MAT A = (K) * B`) map onto MATMUL, VADD and VSCALE. The transcendentals are CORDIC's, so their printed digits differ from GW-BASIC's software (the plan's question 10).
 - **C:** `+ - * /`, the conversions and `math.h` for `float`, in IEEE binary32 with nearest-even and SINGLE.
-- **GW-BASIC arrays:** 4 bytes a single, 8 a double, 2 an integer. Single arrays use JOB's packed 4-byte mode (two per slot) and double arrays one slot each, so MEM_WRITE and MEM_READ copy both with no repacking. Integer arrays go through VCONV.
+- **GW-BASIC arrays:** 4 bytes a single, 8 a double, 2 an integer. Single arrays use 4-byte elements (two per slot) and double arrays one slot each, so MEM_WRITE and MEM_READ copy both with no repacking. Integer (`%`) arrays are INT16 elements, 2 bytes each, worked exactly; an overflow saturates with SAT and is reported, so GW-BASIC can raise its error.
 - **OO-Amp:** a 256-point FFT spectrum display through BITREV + FFTPASS + VMAX.
 - **Video demos:** MAT4 for 3D wireframes; Mandelbrot rows as vector jobs. Games: Wolfenstein 3D and DOOM-style engines (see Game workloads).
 - **OOUI:** nothing required. Scaled layout arithmetic can use scalar calls if it is ever needed.
@@ -391,7 +456,7 @@ Both engines use integer 16.16 fixed-point math with no floating point at all, s
 | Wall height (`CalcHeight`) | Rotates the hit point by viewcos/viewsin with `FixedByFrac`, then `heightnumerator / distance` | Inside `RAYCAST` |
 | Doors, push walls | Half-tile intercepts from `doorposition[]`; moving-wall offset | Host copies door positions into vector memory each tic |
 | Wall drawing (`ScalePost`, compiled scalers) | Scales a 64-texel strip to the wall height | Video card scaled-column command, not OO-AP |
-| Sprites (`TransformActor`, `ScaleShape`) | Rotate into view, project, clip against `wallheight[]` | One `VFXMUL` + `VFXRECIP` job over all actors |
+| Sprites (`TransformActor`, `ScaleShape`) | Rotate into view, project, clip against `wallheight[]` | One `VMUL` on FIXED + `VFXRECIP` job over all actors |
 | Game logic | Tile-based movement, `CheckLine` sight checks | Stays on the CPU; very little math |
 
 **RAYCAST job (`$80`)**
@@ -405,11 +470,11 @@ Both engines use integer 16.16 fixed-point math with no floating point at all, s
 
 | Hotspot | Math | On OO-AP |
 | --- | --- | --- |
-| `FixedMul`, `FixedDiv` | 32 × 32 → 64-bit product shifted right 16; 64 ÷ 32 with an overflow clamp | Scalar `FXMUL`, `FXDIV`, bit-exact |
+| `FixedMul`, `FixedDiv` | 32 × 32 → 64-bit product shifted right 16; 64 ÷ 32 with an overflow clamp | Scalar `FXMUL`, `FXDIV`, bit-exact (with PRECMD); batched, `VMUL` on FIXED in the lane unit, two a microcycle |
 | `R_RenderSegLoop` | Per column: texture column = `rw_offset − FixedMul(finetangent[angle], rw_distance)`; `dc_iscale = 0xffffffff / rw_scale` | `WALLCOLS` job, one per seg |
 | `R_MapPlane` | Per row: distance, xstep, ystep, starting fractions (about 5 `FixedMul`s) | `PLANEROWS` job, one per visplane |
 | `R_PointToAngle`, `R_PointToDist` | Octant + `SlopeDiv` + `tantoangle[]` | Exact table version through `VGATHER`; CORDIC `VATAN2` only where rendering can be approximate |
-| `R_ProjectSprite` | Rotate by viewcos/viewsin; `xscale = FixedDiv(projection, tz)` | `VFXMUL` + `VFXRECIP` over all vissprites |
+| `R_ProjectSprite` | Rotate by viewcos/viewsin; `xscale = FixedDiv(projection, tz)` | `VMUL` on FIXED + `VFXRECIP` over all vissprites |
 | `R_DrawColumn`, `R_DrawSpan` | Per-pixel texel fetch through the colormap | Video card column and span commands, not OO-AP |
 | BSP walk, clipping, visplanes | Branch-heavy | CPU |
 | Game logic (`P_InterceptVector`, `P_CheckSight`, thrust) | Heavy on `FixedMul`/`FixedDiv` | Scalar `FXMUL`/`FXDIV` |
@@ -427,7 +492,7 @@ Both engines use integer 16.16 fixed-point math with no floating point at all, s
 - **Game logic must be bit-exact** with the original source, or demo playback desyncs. `FXMUL` and `FXDIV` match `m_fixed.c` exactly, including the arithmetic shift and `FixedDiv`'s `(abs(a)>>14) >= abs(b)` clamp. Wherever game logic reads `finesine`, `finetangent` or `tantoangle`, it reads the original tables, never CORDIC results.
 - **Rendering may be approximate.** That is where CORDIC and other faster paths are allowed.
 - **Game microcode is an overlay.** `RAYCAST`, `WALLCOLS` and `PLANEROWS` live in a game microcode file loaded at startup by UCLOAD, the way a Super FX cartridge carried its own program. The resident math microcode keeps bank 0 (see Control store map).
-- **Table space:** DOOM's `finesine` (10,240 entries), `finetangent` (4,096) and `tantoangle` (2,049) take about 65 KB in packed 4-byte mode.
+- **Table space:** DOOM's `finesine` (10,240 entries), `finetangent` (4,096) and `tantoangle` (2,049) take about 65 KB as 4-byte elements.
 
 **Precedents**
 
@@ -468,12 +533,21 @@ microcycle, every later hardware bug is a wiring or timing bug, not a design bug
    between them. It is a device on the emulator's device-protocol base, and builds native and WASM like the rest.
    Which engine the apps use by default is decided on a measurement, brought to the owner once (the plan's
    question 7).
-2. **FPGA RTL** (AP11): one Verilog module per unit of the datapath (sequencer, 2901 slice, aligner, LZC, multiplier, crossbar, address generators), plus the front end. The DSP multiplier keeps the table's timing (being redesigned, see ooap issue 46). cocotb testbenches drive each module from the reference model and the vectors; Verilator runs the whole card, diffs traces against the model, and is wrapped in ooe-6502 as `engine=rtl` (APE7).
+2. **FPGA RTL** (AP11): one Verilog module per unit of the datapath (sequencer, 2901 slice, barrel shifter, LZC, multiplier, crossbar, address units, lane unit, the direct mode's issue logic and the memory controller), plus the front end. The multiplier is a one-cycle 32 × 32 in four DSP blocks (ooap issue 46, D6). cocotb testbenches drive each module from the reference model and the vectors; Verilator runs the whole card, diffs traces against the model, and is wrapped in ooe-6502 as `engine=rtl` (APE7).
 3. **FPGA card** (AP12-AP13, the plan's question 13): first the prototype, the LFE5U-25F on the iCESugar-Pro module
    (the video card's, and on hand), with the core on chip and the vector memory in the module's SDRAM, the
    microclock slowed until a slot's access fits a microcycle. Then the card: the LFE5U-45F in caBGA-256 (the video
    card's part and footprint), with the vector memory in 64 bits of external 10 ns SRAM, level shifters, and the
    front end. This is where OODOS's device group, C's float and GW-BASIC's are brought up on hardware.
+
+**What fits** (ooap issue 46's estimates, until the RTL's synthesis report): the core the plan sized, with this
+design's additions (the lane unit about 3 k LUTs and 8 DSP blocks, the barrel shifter about 0.5 k LUTs, the direct
+mode's issue logic about 1 k, the address units and the memory controller about 0.5 k, and 4 block RAMs for two
+copies of the vector registers, the prepared programs and the port's FIFO), is about 12-18 k of the LFE5U-45F's 44 k
+LUTs, 59-93 of its 108 block RAMs and 12 of its 72 multipliers: room to spare. The LFE5U-25F prototype was at 55 of
+its 56 block RAMs before them, so **the 45F card's board is brought forward now** (the owner, 2026-12-30) rather than
+the design trimmed to fit the prototype. A faster card clock gains less than these units do: the external SRAM and
+the bus's front end set the pace, and 25 MHz stays.
 
 The FPGA's parts, its memory budget and its simulation and debug tools are [the plan's section
 7](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#7-the-fpga).
@@ -516,7 +590,8 @@ match it bit for bit, and from the RTL on must report the same microcycle count 
 
 - [x] **Default rounding:** MBF, CONTROL `$02` after a reset (question 1).
 - [x] **Doubles for GW-BASIC:** not in v1; multi-pass microcode on the 40-bit datapath kept possible (question 2). 16 mantissa slices would be a different card.
-- [x] **Timing:** the microcode is the timing reference; the HLE's counts are held to a bound (question 3).
+- [x] **Timing:** the microcode is the timing reference (question 3); the HLE takes its counts from each release's
+  measured table, and no test holds a count to a bound (ooap issue 46, D2, 2026-12-30).
 - [x] **The microword** freezes when AP8's kernel runs (question 4).
 - [x] **Control store size:** 8K words, the resident bank and one overlay bank; UCLOAD's banks 2 and 3 refused (question 5).
 - [x] **A scalar command while a job runs:** served between elements, with the scratch registers split (question 6).
@@ -524,11 +599,18 @@ match it bit for bit, and from the RTL on must report the same microcycle count 
 - [x] **Exceptions in a job:** the job runs to its end; the REPLY names the first exception and its element (question 8).
 - [x] **A job's rounding:** CONTROL's at its start (question 9).
 - [x] **Transcendentals:** CORDIC within 1 ulp; GW-BASIC's polynomials possible as an overlay (question 10).
-- [x] **Packed jobs:** an offset's bit 15 is the half; strides count elements (question 11).
+- [x] **Packed jobs:** an offset's bit 15 is the half; strides count elements (question 11). Replaced by element widths, in place, by ooap issue 46: strides still count elements.
 - [x] **The front end:** the FPGA's logic or a soft core (question 12).
 - [x] **FPGA part:** the ECP5, the video card's family: the LFE5U-25F on the iCESugar-Pro to prototype, the LFE5U-45F in caBGA-256 with external vector SRAM for the card (question 13).
 - [x] **FPGA only** (the owner, 2026-12-29, ooap issue 46): two builds, the model and the FPGA card; the discrete
   bit-slice card is dropped.
+- [x] **The array-processor design** (the owner, 2026-12-30, ooap issue 46, "as recommended on everything"; the
+  design is the oocs wiki's "OO-AP array processor design (ooap 46)"): FixedDiv saturates toward the true quotient's
+  sign with OPERR where id's code has none, and DZ for every divide by 0 (D1); the counts reported, not bounded
+  (D2); integer arithmetic typed by the format (D3); a direct program's job waits for the ring's (D4); the 64-bit
+  lane unit (D5); the one-cycle multiplier and the barrel shifter (D6); all of it changed in place, as one, with no
+  guards for older cards or kits (D7); 1 MB of vector memory; the 45F board now; the direct registers in the card's
+  own block, nothing asked of oo-2.
 - [x] **Licence:** MIT for everything here; the OOE logo all rights reserved (question 14).
 - [x] **`usim.py`:** yes (question 15).
 - [x] **DP_FWVER:** the host contract's version (question 16).
@@ -545,6 +627,22 @@ match it bit for bit, and from the RTL on must report the same microcycle count 
 
 Every change to the microword after AP8's kernel runs is recorded here, with why: the model and the FPGA card
 depend on it.
+
+- **2026-12-30, ooap issue 46 (U1-U6), decided by the owner:** the 72 bits and their fields stay; the last spare
+  bit, bit 0, stays spare. **U1:** MSEL, with DSRC's product, names a part of a one-cycle 32 × 32 product of MA and
+  MB (the top 40 bits unsigned, bits 47-16 signed, the low 32 signed or unsigned, the top 32 signed); it named a pair
+  of bytes for the 8 × 8 table, which goes. **U2:** ALIGN shifts by bits, 0-40 in one cycle, from IMM, the exponent
+  difference or the LZC; code 5 stays reserved. **U3:** SGN code 11 is DSTEP, a divide step, with a new fill input
+  for the quotient bit. **U4:** the format latch's codes 11 RAWS and 12 RAWU, an element's raw two's complement bits
+  at mantissa bits 39-8. **U5:** SGN code 12 is TSTLT, N latching N XOR V. **U6:** format 9, ARGS, redefined in
+  place (OP, FLAGS, SCALAR, FMT, WIDTHS), and format 13, ARGS2, new (PARAM, ROWS, MODES). Beside the word, the
+  address units take element widths, 20-bit indices, 16-bit strides, rows and the circular and bit-reversed modes
+  (H2-H5), and LDPTR's check grows with them. **Why:** the FPGA gives a one-cycle multiplier and shifter for a few
+  DSP blocks and LUTs, and with them every float and fixed routine is about twice to four times as fast; a divide
+  step and a signed compare save branches the microword couldn't avoid; raw formats make integer jobs exact, where
+  they were rounded through the float unit; JOB's 44 bytes don't fit format 9's five. No `.MC` file is kept running
+  and no `needs` bit marks the codes: no OO-AP has shipped. `tools/microword.py`, `uasm.py`, `usim.py` and
+  docs/microword.md take them in ooap issue 46's step 3, with the kernel and the example overlay assembled again.
 
 - **2026-12-29, ooap issue 29 follow-up (ooap issue 37), decided by the owner:** no field changes. When a CMD write
   takes effect: the command's RSEL and format 9 selection, its format latch and its text pointer's reset take effect

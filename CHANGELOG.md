@@ -5,6 +5,22 @@ on its tag's Gitea release.
 
 ## Unreleased
 
+The OO-AP as an array processor, step 2 (ooap issue 46, decided by the owner 2026-12-30): **host contract 0.4 and
+firmware contract 0.3, changed in place** (no OO-AP has shipped). Vectors 0.2 and gwbasic 0.1 unchanged.
+
+- `contracts/host.md` and `host.toml`: JOB's 44-byte record (element widths, 24-bit offsets, 16-bit strides, rows
+  and pitches, circular and bit-reversed modes, a 16-bit PARAM, SAT and UNSIGNED); the format decides the
+  arithmetic, exact on the integer formats and FIXED; FixedDiv's answers where id's code has none (OPERR, DZ); the
+  operations renumbered, VFXMUL and VFXDIV gone and the new ones added; PRECMD; the direct mode's registers, errors
+  and resets, its accesses after DSEEK bounded, and AP_CLOSE's reset by PROG_FREE with CLEAR; PROG_DEF and
+  PROG_FREE; DP_MEMSIZE 16 (1 MB). The headers gain the new names.
+- `contracts/firmware.md`: the microword's new codes (U1-U6), with no `needs` bit for them, and the call table's
+  entries 13-20.
+- `docs/spec.md` and `docs/design.md`: the lane unit, the direct mode, the one-cycle multiplier, the barrel shifter
+  and DSTEP, the address units, the memory controller, the counts reported and not bounded, and the decisions.
+- Not yet: the tools, the microcode, the reference and the vectors still implement host 0.3's JOB and codes; they
+  follow in the issue's later steps.
+
 usim follows the pages, and the pages are put right where usim was (ooap issue 37, decided by the owner
 2026-12-29). Contracts unchanged: host 0.3, firmware 0.2, vectors 0.2, gwbasic 0.1.
 

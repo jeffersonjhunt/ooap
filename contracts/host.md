@@ -1,11 +1,13 @@
 # Contract (a): the host interface
 
-**Version 0.3, draft (ooap issue 29, 2026-12-29; 0.2 at AP7, 2026-12-18; 0.1 at AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
+**Version 0.4, draft (ooap issue 46, 2026-12-30; 0.3 at ooap issue 29, 2026-12-29; 0.2 at AP7, 2026-12-18; 0.1 at
+AP2, 2026-12-06).** Before 1.0 this contract changes freely, each change in the change log
 below; from `ooap-1.0` it only grows ([the plan, section 3](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#3-the-contracts)).
 
 This is what a host may rely on when it drives the OO-AP: the card's own registers at `+$00-$7F` and their bits;
-the scalar commands; the formats and the rounding; the class's commands JOB and UCLOAD, their arguments and
-replies; the job operations; the class's errors, feature bits and SELFTEST bits. The names and numbers are
+the scalar commands; the formats, the rounding and the integer arithmetic; the class's commands JOB, PROG_DEF,
+PROG_FREE and UCLOAD, their arguments and replies; the job operations; the direct mode; the class's errors, feature
+bits and SELFTEST bits. The names and numbers are
 [host.toml](host.toml)'s, and `tools/gen_host.py` makes `ooap.inc` (ca65) and `ooap.h` (C) from it. How the card
 behaves behind this interface is [the spec](../docs/spec.md).
 
@@ -36,7 +38,10 @@ protocol", and isn't repeated here.
 
 Bytes 3-7 and the rest of byte 2 are reserved, 0. A host ignores bits it doesn't know.
 
-- **DP_MEMSIZE** is 4 (256 KB). The handles' allocation unit is one slot, 8 bytes (`OOAP_SLOT`).
+Every OO-AP has everything this contract describes (0.4): the direct mode, PRECMD, the integer arithmetic and the
+operations below need no feature bit, and none is added for them.
+
+- **DP_MEMSIZE** is 16 (1 MB, 0.4). The handles' allocation unit is one slot, 8 bytes (`OOAP_SLOT`).
 
 ## The card's own registers
 
@@ -53,6 +58,7 @@ effect.
 | `$06` | FMT | write | the format of OPBUF's loads and stores |
 | `$07` | ERRCODE | read | the bits below; cleared by the next CMD write and by any reset |
 | `$08-$0F` | OPBUF | read/write | the 8-byte operand and result buffer |
+| `$10` | PRECMD | read/write | a scalar command that a write to OPBUF's last byte (`$0F`) starts, as a CMD write of it would; 0, after any reset, for none (0.4, below) |
 | `$1A-$1B` | UPC | read | the microaddress now, 13 bits (bit 12 the bank) |
 | `$1C-$1D` | UBRK | read/write | a microcode breakpoint, 13 bits; bit 15 (`OOAP_UBRK_EN`) turns it on |
 | `$20` | OVSTAT | read | OVINFO: bit 0 (`OOAP_OV_LOADED`), an overlay is loaded; the rest 0 |
@@ -60,10 +66,24 @@ effect.
 | `$22-$23` | OVCALLS | read | its *k*: the call-table entries it uses |
 | `$24-$27` | OVCRC | read | the CRC-32 of the loaded file (its last 4 bytes); 0 when none |
 | `$28-$2F` | OVNAME | read | its name, 8 ASCII bytes padded with spaces; spaces when none |
+| `$30-$3F` | DWIN | read | the direct mode's read window: 16 bytes of a vector register from DRPTR on (0.4, "The direct mode") |
 | `$40-$5F` | TEXT | read/write | 32 bytes: FTOA's result, NUL-terminated, and ATOF's input |
+| `$60-$61` | DIN | write | the direct mode's input port: a 16-bit store writes two bytes at DWPTR, or at DSEEK, and steps it |
+| `$64-$65` | DWPTR | read/write | where DIN writes: the byte in the register (+0, 0-63) and the register (+1, 0-15) |
+| `$66-$67` | DRPTR | read/write | where DWIN shows, the same way |
+| `$68-$6B` | DOP | write | one SIMD instruction; writing `$6B` issues it |
+| `$6C` | DRUN | write | run prepared program 1-31 |
+| `$6D` | DSTAT | read | the direct mode's status: the bits below |
+| `$6E` | DERR | read | the direct mode's status code, as a REPLY's: 0, the class's or the protocol's |
+| `$6F` | VL | read/write | the vector length in lanes, 1-64 |
+| `$70-$74` | DSEEK | read/write | a handle (+0-1) and a byte offset in it (+2-4): DIN writes there instead, until the next run; handle 0 is off |
+| `$75-$76` | DELEM | read | the first exception's lane or element, `$FFFF` (`OOAP_JR_NONE`) with none |
+| `$77` | DPSTEP | read | the step of the program that had it, `$FF` (`OOAP_DP_NONE`) with none |
+| `$78` | DCTL | read/write | bit 0 IEN (`OOAP_DC_IEN`): DONE or ERR interrupt, through DP_ISR's OWN; bit 6 IACK (`OOAP_DC_IACK`), a strobe, reads 0, clears DSTAT's IRQ; the rest 0 |
 | `$7F` | ID | read | `$51` |
 
-A two-byte or four-byte register is little-endian.
+A register of two or more bytes is little-endian. `$62-$63` and `$79-$7A` are kept for the direct mode's growth and
+read `$FF` until then.
 
 **From CMD's write until BUSY clears, or a reset, a host doesn't write OPBUF, REGSEL, FMT or TEXT** (0.3, ooap
 issues 39 and 42); reading them is harmless. The card reads REGSEL when it serves the command (which a running job
@@ -80,6 +100,12 @@ program built with `DOOM.MC` knows its CRC (the header `uasm.py --header` writes
 OVINFO reads none (all 0, the name spaces) after power-on, FWRESTART, `OOAP_U_EMPTY` or a refused, aborted or reset
 UCLOAD, and from the moment a UCLOAD's transfer opens until its checks pass. DP_CTRL's RESET keeps a loaded overlay's
 OVINFO, as it keeps bank 1.
+
+**PRECMD** (`$10`, 0.4) saves the CMD store on a command sent again and again, as FixedMul is: while it holds a
+command other than 0, the write to OPBUF's last byte, `$0F`, starts that command exactly as a CMD write of the same
+value at that moment would, BUSY set in the same cycle. A 16-bit store to `$0E-$0F` writes `$0E` first, so the
+command starts on its second byte, with both in OPBUF. CMD still starts any command. PRECMD is 0 after any reset; a
+host writes it once and keeps it while it sends the same command.
 
 **STATUS**
 
@@ -198,9 +224,51 @@ more saturates with OVF.
   to even, on guard, round and sticky.
 - **SINGLE** (CONTROL bit 7): every result is rounded once, to 24 bits. Rounding to 32 bits and then again on an
   MBF32 store would now and then give a different answer from GW-BASIC's.
-- **Fixed point** (FXMUL, FXDIV, FXRECIP, and the jobs `$18-$1A`) doesn't round: it is the spec's C definitions
-  exactly ([the spec, section 5](../docs/spec.md#5-number-formats)).
+- **Fixed point** (FXMUL, FXDIV, FXRECIP, and in jobs VMUL and VDIV on FIXED and VFXRECIP) doesn't round: it is the
+  spec's C definitions exactly ([the spec, section 5](../docs/spec.md#5-number-formats)), with FixedDiv's answers
+  and flags where id's code has none (0.4, below).
 - **IEEE binary32 is a format, not IEEE arithmetic:** no infinities, NaNs or denormals, no exception traps.
+
+## Integer arithmetic (0.4)
+
+**A job's format decides its arithmetic** (ooap issue 46, D3): on the MBF and IEEE formats a job's operations are
+float arithmetic, as above; on INT8, INT16, INT32 and FIXED they are exact integer arithmetic, by these rules. The
+same operations serve every type: there are no separate integer operations. The direct mode's SIMD instructions
+follow the same rules on their lanes.
+
+- **Element-wise:** two's complement in the element's format, or unsigned with FLAGS' UNSIGNED (INT8, INT16 and
+  INT32). Wrap by default; with SAT, clamp to the format's range and report OVF (the job's first exception, or
+  DSTAT's).
+- **Multiply:** INT8, INT16 and INT32 keep the low bits of the product (C's rule) and wrap, or saturate with SAT.
+  FIXED is FixedMul. With PARAM's low 5 bits not 0, the full product is shifted right arithmetically by that many
+  bits first (PARAM 15 on INT16 is a DSP's Q15 multiply); with PARAM's bit 5 also set, it is rounded half up
+  before the shift.
+- **Multiply-accumulate** (VDOT, SAXPY with ACC, VFIR): the products are summed exactly, in an accumulator with 16
+  guard bits (48 bits for INT8 and INT16, 80 for INT32 and FIXED), so 65,536 products never overflow; then PARAM's
+  shift and rounding apply; then the sum is wrapped, or saturated with SAT, to the destination's format once, at the
+  end. FIXED's sum is of the products shifted by 16 bits, so a sum of FixedMuls is C's loop of
+  `sum += FixedMul(a, b)` wherever that loop doesn't wrap.
+- **Divide:** truncated toward zero, as C. A divide by 0 gives the format's largest or smallest value by the
+  dividend's sign (0 for 0), with DZ. The most negative ÷ −1 wraps to itself, or with SAT gives the largest, with
+  OVF. FIXED is FixedDiv, with its answers below.
+- **Conversions** (VCONV): between integer formats exact, a narrowing wrapping, or saturating with SAT and OVF;
+  from a float to an integer as FST stores; from an integer to a float as FLD loads.
+- **Scalar commands stay float.** FLD and FST load and store the integer formats as above, and FADD and the rest are
+  float arithmetic. The scalar unit's exact integer work is FXMUL, FXDIV and FXRECIP.
+
+**FixedDiv where id's code has none** (ooap issue 46, D1): id's FixedDiv has no answer for a = INT32_MIN with
+b = 0, with 0 < b < 65,536, or with −65,536 ≤ b < 0. The card saturates toward the true quotient's sign, as id's own
+overflow test answers every other a:
+
+| a, b | Answer | Flag |
+| --- | --- | --- |
+| INT32_MIN, 0 < b < 65,536 | `$80000000` | OPERR |
+| INT32_MIN, −65,536 ≤ b < 0 | `$7FFFFFFF` | OPERR |
+| any a, b = 0 | id's answer by a's sign: `$80000000` for a < 0, `$7FFFFFFF` otherwise | DZ |
+| every other a, b | id's answer, exactly (b = INT32_MIN included) | none |
+
+So FXDIV, and VDIV on FIXED, set ERRCODE's OPERR and DZ, or a job's `E_OPERR` and `E_DZ`, in these cases. FXMUL and
+FXRECIP set no flag.
 
 ## Scalar commands
 
@@ -231,91 +299,112 @@ CMD's bits 0-5 are the operation; bit 6 (`OOAP_C_REG`) takes the source from R[s
 | `$1D` | FEXP | R[d] = e^src |
 | `$1E` | FLN | R[d] = ln(src); OPERR on 0 or less |
 | `$20` | FXMUL | OPBUF[0-3] = FixedMul(OPBUF[0-3], OPBUF[4-7]) |
-| `$21` | FXDIV | OPBUF[0-3] = FixedDiv(OPBUF[0-3], OPBUF[4-7]) |
+| `$21` | FXDIV | OPBUF[0-3] = FixedDiv(OPBUF[0-3], OPBUF[4-7]); OPERR and DZ as "Integer arithmetic" says |
 | `$22` | FXRECIP | OPBUF[0-3] = FixedRecip(OPBUF[0-3]) |
 | `$30` | FTOA | TEXT = R[s]'s digits, as GW-BASIC's STR$ writes a single, NUL-terminated |
 | `$31` | ATOF | R[d] = the number in TEXT, read as GW-BASIC's VAL reads it |
 
-Any other operation sets BADOP. The fixed-point commands ignore REGSEL and FMT. The transcendentals' accuracy is
+Any other operation sets BADOP. The fixed-point commands ignore REGSEL and FMT. PRECMD (`$10`) starts any of
+these on OPBUF's last byte. The transcendentals' accuracy is
 [the spec's section 6](../docs/spec.md#6-scalar-commands).
 
 ## The class's commands
 
-Commands `$20` and `$30` in the protocol's command ring, with the protocol's 4-byte header. A command the firmware
-doesn't have (its feature bit clear) is answered `E_UNKNOWN`, as the protocol answers any.
+Commands `$20`-`$22` and `$30` in the protocol's command ring, with the protocol's 4-byte header. A command the
+firmware doesn't have (its feature bit clear) is answered `E_UNKNOWN`, as the protocol answers any.
 
-### JOB (`$20`), LEN 24
+### JOB (`$20`), LEN 44
+
+The same record for a built-in operation and an overlay's (0.4: it was 24 bytes).
 
 | Bytes | Name | What |
 |---|---|---|
 | +0 | OP | the job operation (below) |
-| +1 | FLAGS | bit 1 ACC, accumulate into the scalar register; bit 2 COMPLEX, (re, im) pairs; bit 4 PACKED, 4-byte elements, two a slot; the rest 0 |
-| +2-3 | COUNT | elements, 1-65,535 |
-| +4-5 | A | A's handle; 0 for none |
-| +6-7 | AOFF | A's first element |
-| +8-9 | B | B's handle |
-| +10-11 | BOFF | its first element |
-| +12-13 | D | the result's handle |
-| +14-15 | DOFF | its first element |
-| +16 | STRA | A's stride, signed, in elements |
-| +17 | STRB | B's stride |
-| +18 | STRD | the result's stride |
-| +19 | SCALAR | the scalar register *s*, 0-7 |
-| +20 | PARAM | the operation's own |
-| +21 | FMT | the elements' format, FMT's codes; VCONV, the fixed-point jobs, FTOA, ATOF and SYNC ignore it (0.2: a 0.1 host's 0 is MBF40) |
-| +22-23 | | reserved, 0 |
+| +1 | FLAGS | bit 1 ACC, accumulate into the scalar register; bit 2 COMPLEX, (re, im) pairs; bit 3 SAT, integers saturate rather than wrap; bit 4 UNSIGNED, the integer formats read unsigned; the rest 0 |
+| +2 | WIDTHS | the element widths, two bits each: A's bits 1-0, B's 3-2, D's 5-4; 0 a slot (8 bytes), 1 four bytes, 2 two, 3 one; bits 7-6 0 |
+| +3 | FMT | the elements' format, FMT's codes; VCONV, VFXRECIP, FTOA, ATOF and SYNC ignore it |
+| +4-5 | COUNT | elements a row, 1-65,535 |
+| +6-7 | ROWS | rows: 0 or 1 for one row, up to 65,535 |
+| +8 | SCALAR | the scalar register *s*, 0-7 |
+| +9 | MODES | the addressing modes, two bits each as WIDTHS: 0 linear, 1 circular, 2 bit-reversed; 3 is `E_BADJOB`; bits 7-6 0 |
+| +10-11 | PARAM | the operation's own, 16 bits |
+| +12-21 | A | A's operand (below) |
+| +22-31 | B | B's |
+| +32-41 | D | the result's |
+| +42-43 | | reserved, 0 |
 
-**Elements, offsets and strides** (the plan's question 11):
+**An operand** is 10 bytes (`OOAP_JO_*`):
 
-- **An element** is a slot, 8 bytes; with PACKED, a half slot, 4 bytes: bytes 0-3 are half 0, bytes 4-7 half 1.
-  It holds a value in FMT, at its start, loaded as FLD loads and stored as FST stores; a store writes only the
-  format's bytes. With PACKED the format must fit 4 bytes. A pair (COMPLEX) is two elements, re then im, and a
-  stride then counts pairs.
-- **An offset's** bits 0-14 are its slot in the handle; bit 15 (`OOAP_OFF_HALF`) is its half with PACKED, and must
-  be 0 without it.
-- **A stride** counts elements, -128 to 127; 0 repeats one element. With PACKED an element's index is
-  slot × 2 + half, and the stride steps the index.
+| Bytes | What |
+|---|---|
+| +0-1 | its handle; 0 for none |
+| +2-4 | its first element, in elements from the handle's start |
+| +5-6 | its stride, signed, in elements; 0 repeats one element |
+| +7-9 | its row pitch, signed, in elements: where each row starts after the one before |
 
-**Before it runs** the card checks, and on a failure replies at once with nothing written: an operation it doesn't know,
-a reserved FLAGS bit or +22-23 set, COUNT 0, ACC or COMPLEX where the operation takes neither, *s* out of range for the
-operation, an offset's half bit without PACKED, a format it can't take, or the operation's own arguments out of range
-(docs/ref.md, "Jobs"), is `E_BADJOB`; an operation whose routine isn't loaded is `E_NOUCODE`; a handle that doesn't
-exist is the protocol's `E_HANDLE`; an operand's run past its handle's end is the protocol's `E_RANGE`. For a built-in
-operation the refusals come in that order (docs/spec.md, "Running a job"; ref/jobs.py): `E_BADJOB` first, then
-`E_NOUCODE`, `E_HANDLE` and `E_RANGE`. An overlay's operation is checked `E_NOUCODE` first (below), since what its
-fields mean is the overlay's own.
+**Elements, rows and modes** (0.4):
 
-**The mode:** CONTROL's ROUND and SINGLE as they are when the job starts (the plan's question 9).
+- **An element** is its operand's width: a slot (8 bytes), or 4, 2 or 1 bytes. Element *i* of a handle is its bytes
+  *i* × width on, so a handle of bytes is a byte array, and two 4-byte elements share a slot (the 0.3 PACKED
+  layout). An element holds a value in FMT, at its start, loaded as FLD loads and stored as FST stores; a store
+  writes only the format's bytes. A format wider than its operand's width is `E_BADJOB`. A pair (COMPLEX) is two
+  elements, re then im, and a stride then counts pairs.
+- **A row** is COUNT elements, each its stride from the last. A job of ROWS rows runs a row, then moves each operand
+  to its row's start plus its pitch, ROWS times (each operand's own pitch, in the same step). With ROWS 0 or 1 the
+  pitches are unused. So a transpose is a 2-D VCOPY with A's stride and pitch swapped.
+- **A circular operand** wraps at its handle's end: the handle's whole length is the buffer, and each index (its
+  first element too) is taken modulo the handle's length in elements. So it never runs past its handle.
+- **A bit-reversed operand** reverses the low *b* bits of each index, *b* PARAM's high byte (1-20), as an FFT's
+  reorder wants; the bits above them step as usual.
+
+**Before it runs** the card checks, and on a failure replies at once with nothing written: an operation it doesn't
+know, a reserved FLAGS, WIDTHS or MODES bit or +42-43 set, a mode 3, COUNT 0, ACC or COMPLEX where the operation takes
+neither, SAT or UNSIGNED with a format they don't apply to (UNSIGNED takes INT8, INT16 and INT32; SAT the integer
+formats and FIXED), *s* out of range for the operation, a format wider than an operand's width, a format it can't
+take, or the operation's own arguments out of range (docs/ref.md, "Jobs"), is `E_BADJOB`; an operation whose routine
+isn't loaded is `E_NOUCODE`; a handle that doesn't exist is the protocol's `E_HANDLE`; an operand's run past its
+handle's end, any row of it, is the protocol's `E_RANGE`. For a built-in operation the refusals come in that order
+(docs/spec.md, "Running a job"; ref/jobs.py): `E_BADJOB` first, then `E_NOUCODE`, `E_HANDLE` and `E_RANGE`. An
+overlay's operation is checked `E_NOUCODE` first (below), since what its fields mean is the overlay's own.
+
+**PROPOSED** (ooap issue 46): COUNT × ROWS, the job's elements in all, is at most 65,535, so the REPLY's 2-byte
+counts hold them; more is `E_BADJOB`. A 320 × 200 screen is 64,000.
+
+**The arithmetic** is the format's: float on the MBF and IEEE formats, exact integer on INT8, INT16, INT32 and
+FIXED ("Integer arithmetic"). **The mode:** CONTROL's ROUND and SINGLE as they are when the job starts (the plan's
+question 9).
 
 **A JOB waits while a class transfer is open** (0.3): the front end takes no JOB from the ring while a UCLOAD's
 transfer is open, until its XFERDONE, so a job behind a UCLOAD sees the new overlay, and a job before it ran on the
 old one. (The protocol holds a command back only if it opens a transfer or names the open transfer's handle; UCLOAD's
-has no handle.)
+has no handle.) **A MEM_ transfer runs beside a job** (0.4) when they name different handles: nothing a host can see
+changes but the time.
 
 **An overlay's operation** (`$80-$BF`, 0.3) is a JOB like any other: the same record, the same ring and the same
 REPLY. The fields the hardware uses keep their meaning, and the rest are the overlay's:
 
 | Field | For an overlay's operation |
 | --- | --- |
-| A, B, D, their offsets and strides | the three address units, set as for any job; the overlay says what each holds |
+| A, B, D: handles, offsets, strides, pitches | the three address units, set as for any job; the overlay says what each holds |
+| WIDTHS, MODES, ROWS | the address units' widths, modes and rows, as for any job |
 | COUNT | the element counter, 1-65,535; the overlay says what an element is |
-| FLAGS bit 4, PACKED | the hardware's packed halves, as for any job |
-| FLAGS' other bits, PARAM | the overlay's own |
+| PARAM's high byte | a bit-reversed unit's bits, when MODES names one; otherwise the overlay's |
+| FLAGS, the rest of PARAM | the overlay's own |
 | FMT | the overlay's meaning, but loaded into the format latch: 8 or more is `E_BADJOB` |
 | SCALAR | the overlay's meaning, but it drives RSEL: more than 7 is `E_BADJOB` |
-| +22-23 | reserved, 0 (`E_BADJOB`) |
+| +42-43, WIDTHS' and MODES' bits 7-6, a mode 3 | reserved, 0 (`E_BADJOB`) |
 
 Before it runs the card checks, and on a failure replies at once with nothing written: the routine's entry named
-(`E_NOUCODE`); +22-23, COUNT, SCALAR, FMT, PACKED with a format wider than 4 bytes, and an offset's half bit without
-PACKED (`E_BADJOB`); each handle that isn't 0 existing (`E_HANDLE`); and each named operand's whole run, COUNT
-elements from its first by its stride, inside its handle (`E_RANGE`), as for a built-in job. An overlay steps each
-unit at most COUNT elements by its stride; a unit it places by LDPTR (docs/microword.md) is held to its handle on
-every access, and a stride of 0 makes its whole run its first element.
-A unit whose handle is 0 has no elements, so it starts outside: a read through it gives 0 and a write is dropped,
-each with OPERR at that element, and no LDPTR brings it inside.
+(`E_NOUCODE`); +42-43, WIDTHS, MODES, COUNT, SCALAR, FMT, and a format wider than an operand's width (`E_BADJOB`);
+each handle that isn't 0 existing (`E_HANDLE`); and each named operand's whole run, every row of COUNT elements from
+its first by its stride, inside its handle (`E_RANGE`), as for a built-in job. An overlay steps each unit at most
+COUNT elements a row by its stride; a unit it places by LDPTR (docs/microword.md) is held to its handle on every
+access, and a stride of 0 makes its whole run its first element. A unit whose handle is 0 has no elements, so it
+starts outside: a read through it gives 0 and a write is dropped, each with OPERR at that element, and no LDPTR
+brings it inside.
 
-**Exceptions** don't end a job (the plan's question 8): the element is saturated or flushed as the scalar unit
-would, and the job runs on.
+**Exceptions** don't end a job (the plan's question 8): the element is saturated, flushed or wrapped as the
+arithmetic's rules say, and the job runs on.
 
 **The REPLY** comes when the job ends:
 
@@ -327,11 +416,52 @@ would, and the job runs on.
 
 | Results | What |
 |---|---|
-| +0-1 | the elements done: COUNT when it ran, 0 when it was refused |
-| +2-3 | the first exception's element index (0 is the first element), `$FFFF` (`OOAP_JR_NONE`) with none |
+| +0-1 | the elements done, across rows: COUNT × ROWS (COUNT with one row) when it ran, 0 when it was refused |
+| +2-3 | the first exception's element index across rows (0 is the first element, COUNT the next row's first), `$FFFF` (`OOAP_JR_NONE`) with none |
 
 With QUIET, a job whose status is 0 sends no REPLY. **PROPOSED:** the REPLY's results are 4 bytes; a later version
 may add the exceptions seen, ORed, at +4.
+
+### PROG_DEF (`$21`) and PROG_FREE (`$22`) (0.4)
+
+A **prepared program** is a list of up to 64 steps (`OOAP_PROG_STEPS`) that the direct mode runs with one store to
+DRUN ("The direct mode"). There are up to 31, numbered 1-31.
+
+**PROG_DEF**, LEN 4 + its steps, at most 252:
+
+| Bytes | What |
+| --- | --- |
+| +0 | the program, 1-31 |
+| +1 | its input register, 0-15: where DWPTR is put at the program's end |
+| +2 | its output register, 0-15, or `$FF` (`OOAP_PD_NOOUT`) for none: where DRPTR is put at the program's end |
+| +3 | bit 0 AUTO (`OOAP_PD_AUTO`): run when DIN has filled VL lanes of the input register; bit 1 APPEND (`OOAP_PD_APPEND`): add these steps to the program already defined; bits 2-7 reserved, 0 |
+| +4… | the steps |
+
+- **Each step** is a tag byte, then its body: tag 1 (`OOAP_PS_DOP`) a DOP instruction (4 bytes), tag 2
+  (`OOAP_PS_JOB`) a JOB record (44 bytes), built-in or an overlay's. So one record holds up to 5 jobs or 49
+  instructions, or a mix within its 248 bytes of steps; a longer program is built from several records with
+  APPEND.
+- **The vector registers in a JOB step:** the reserved handle `$FFFF` (`OOAP_VREG_HANDLE`) is the vector registers,
+  register *n* its bytes 64*n* to 64*n* + 63, so a step's operand may name them. Only a program's step may name it: a
+  JOB in the ring that names `$FFFF` is `E_HANDLE`, and MEM_ALLOC refuses the name (`E_HANDLE`, as a name in use).
+- **The checks:** each step is checked once, at its PROG_DEF, as it would be at its run (a JOB step as JOB is; a DOP
+  step as DOP is), and the first failure is the REPLY's status, with nothing defined. A run then re-checks only that
+  the step's handles still exist, which MEM_FREE's refusal makes sure of.
+- **Refused with the protocol's `E_PARAM`, nothing defined:** a program number 0 or past 31; a register past 15
+  (but +2's `$FF`); a reserved bit set; an unknown tag; a step cut off by LEN; APPEND to a program not defined; more
+  than 64 steps in all.
+- **Without APPEND** a PROG_DEF replaces any program of that number.
+- **MEM_FREE of a handle a defined program names** is refused with the protocol's `E_BUSY`; the program keeps it.
+
+**PROG_FREE**, LEN 2:
+
+| Bytes | What |
+| --- | --- |
+| +0 | the program, 1-31, or 0 for all |
+| +1 | bit 0 CLEAR (`OOAP_PF_CLEAR`): clear the vector registers to 0 too, and reset the direct mode (DWPTR and DRPTR at V0's byte 0, DSEEK off, VL 16, DCTL 0, DSTAT, DERR and DELEM 0), for OODOS's `AP_CLOSE`; bits 1-7 reserved, 0 |
+
+A program number past 31 or a reserved bit is `E_PARAM`. Freeing a program not defined is no error. PROG_FREE waits
+for a run under way to end.
 
 ### UCLOAD (`$30`), LEN 8
 
@@ -384,47 +514,169 @@ time; a program that wants several libraries' microcode assembles them into its 
 
 ## Job operations
 
-JOB's OP. "A", "B" and "D" are the operands' elements in turn; R[s] is SCALAR's register. With ACC, a result that
-would go to D is also added into R[s]; with COMPLEX, an element is a (re, im) pair of the format's size.
+JOB's OP, and DOP's (0.4, renumbered in place where it helps). "A", "B" and "D" are the operands' elements in turn;
+R[s] is SCALAR's register. With ACC, a result that would go to D is also added into R[s]; with COMPLEX, an element
+is a (re, im) pair of the format's size. Every element-wise operation is typed by FMT ("Integer arithmetic") and
+takes SAT where integer. "L" marks those the lane unit runs on the integer formats and FIXED, a slot at a time
+(docs/spec.md, section 7); on the float formats they run in the slices, as every operation not marked does.
 
-| OP | Name | What |
-| --- | --- | --- |
-| `$01` | VCOPY | D = A |
-| `$02` | VFILL | D = R[s] |
-| `$03` | VCONV | D = A, converted: PARAM's low nibble A's format, its high nibble D's (PROPOSED) |
-| `$10` | VADD | D = A + B |
-| `$11` | VSUB | D = A − B |
-| `$12` | VMUL | D = A × B |
-| `$13` | VDIV | D = A ÷ B |
-| `$14` | VSCALE | D = R[s] × A |
-| `$15` | SAXPY | D = R[s] × A + B |
-| `$16` | VLERP | D = A + R[s] × (B − A) |
-| `$17` | VCLAMP | D = A clamped to R[s] and R[s+1] |
-| `$18` | VFXMUL | D = FixedMul(A, B) |
-| `$19` | VFXDIV | D = FixedDiv(A, B) |
-| `$1A` | VFXRECIP | D = FixedRecip(A) |
-| `$20` | VSUM | R[s] = the sum of A, in element order |
-| `$21` | VDOT | R[s] = the sum of A × B, in element order |
-| `$22` | VMAX | R[s] = the largest A, R[s+1] its index (the first, on a tie) |
-| `$23` | VMIN | R[s] = the smallest A, R[s+1] its index (the first, on a tie) |
-| `$24` | VGATHER | D = T[A]: A holds indices, T is the table at B |
-| `$30-$34` | VSQRT, VSIN, VCOS, VEXP, VLN | D = f(A) |
-| `$35` | VATAN2 | D = atan2(A, B) and the magnitude: each D is an (angle, magnitude) pair, laid out as COMPLEX lays out a pair (PROPOSED) |
-| `$40` | VPOLY | D = the polynomial of A whose coefficients are at B, highest first, degree PARAM (Horner's rule) |
-| `$50` | MATMUL | D (m × p) = A (m × n) × B (n × p), row-major: COUNT is m, STRA n, STRB p |
-| `$51` | MAT4 | D = the 4 × 4 matrix at B times each 4-vector of A |
-| `$60` | FFTPASS | one radix-2 butterfly pass over the complex data at A, the twiddles at B, the pass PARAM |
-| `$61` | BITREV | the FFT's bit-reversed reorder of A into D |
-| `$70` | FTOA | R[s]'s digits as text at D, as FTOA writes TEXT |
-| `$71` | ATOF | R[s] = the number in the text at A |
-| `$7F` | SYNC | nothing: a marker in the ring |
-| `$80-$BF` | | an overlay's own operations, defined by the overlay, not by this contract |
+| OP | Name | L | What |
+| --- | --- | :-: | --- |
+| `$01` | VCOPY | L | D = A; with A's stride and pitch swapped, a transpose |
+| `$02` | VFILL | L | D = R[s] |
+| `$03` | VCONV | | D = A, converted: PARAM's low nibble A's format, its high nibble D's (PROPOSED); an integer narrowing wraps, or saturates with SAT |
+| `$04` | VLD | | DOP only: a register from DSEEK's handle and offset ("The direct mode") |
+| `$05` | VST | | DOP only: a register to DSEEK's handle and offset |
+| `$06` | VSHUF | | DOP only: each lane of the destination the lane of the first source that the second source's lane names |
+| `$07` | VLUT | | DOP only: each lane's low 4 bits index a 16-entry table, the second source's first 16 lanes |
+| `$10` | VADD | L | D = A + B |
+| `$11` | VSUB | L | D = A − B |
+| `$12` | VMUL | L | D = A × B; on FIXED, FixedMul |
+| `$13` | VDIV | | D = A ÷ B; on FIXED, FixedDiv |
+| `$14` | VSCALE | L | D = R[s] × A |
+| `$15` | SAXPY | L | D = R[s] × A + B |
+| `$16` | VLERP | L | D = A + R[s] × (B − A) |
+| `$17` | VCLAMP | L | D = A clamped to R[s] and R[s+1] |
+| `$18` | VFXRECIP | | D = FixedRecip(A) |
+| `$19` | VABS | L | D = \|A\| |
+| `$1A` | VNEG | L | D = −A |
+| `$1B` | VMIN2 | L | D = the smaller of A and B |
+| `$1C` | VMAX2 | L | D = the larger of A and B |
+| `$1D` | VAVG | L | D = (A + B) ÷ 2 |
+| `$20` | VSUM | L | R[s] = the sum of A, in element order (lane by lane, then across the lanes, on the integer formats) |
+| `$21` | VDOT | L | R[s] = the sum of A × B, in element order, as VSUM |
+| `$22` | VMAX | L | R[s] = the largest A, R[s+1] its index (the first, on a tie) |
+| `$23` | VMIN | L | R[s] = the smallest A, R[s+1] its index (the first, on a tie) |
+| `$24` | VGATHER | | D = T[A]: A holds indices, T is the table at B, on any width (palettes and colormaps) |
+| `$25` | VSCATTER | | D[A] = B: A holds indices into D, B the values |
+| `$26` | VSCAN | | D = the running sum of A |
+| `$27` | VHIST | | D[A] += 1, or with ACC D[A] += B |
+| `$28` | VCMP | L | D = −1, 0 or 1 as A is less than, equal to or greater than B; with PARAM 1-4, a mask (−1 or 0) for <, ≤, =, ≠ |
+| `$29` | VSEL | L | D = A where the mask at B is set, else R[s] |
+| `$2A` | VCOMPRESS | | D = the A whose mask at B is set, in order; their count to R[s] |
+| `$2B` | VEXPAND | | the D whose mask at B is set take A's elements in order |
+| `$2C` | VCOUNT | | R[s] = the set elements of the mask at A |
+| `$30-$34` | VSQRT, VSIN, VCOS, VEXP, VLN | | D = f(A) |
+| `$35` | VATAN2 | | D = atan2(A, B) and the magnitude: each D is an (angle, magnitude) pair, laid out as COMPLEX lays out a pair (PROPOSED) |
+| `$38` | VSHL | L | the integer formats only: D = A shifted left, by PARAM, or by B where B's handle isn't 0 |
+| `$39` | VSAR | L | D = A shifted right, arithmetic, as VSHL |
+| `$3A` | VSHR | L | D = A shifted right, logical, as VSHL |
+| `$3B-$3D` | VAND, VOR, VXOR | L | the integer formats only: D = A AND, OR or XOR B |
+| `$40` | VPOLY | | D = the polynomial of A whose coefficients are at B, highest first, degree PARAM (Horner's rule) |
+| `$41` | VRAMP | L | D = R[s] + i × R[s+1], i the element's index; exact on the integer formats |
+| `$42` | VFIR | | D = A filtered by PARAM taps at B; A may be circular |
+| `$43` | VBIQUAD | | D = A through a biquad section: five coefficients at B, its state in R[s+1] on |
+| `$44` | VCROSS | | D = −1, 0 or 1, the sign of the exact 2-D cross product of A's and B's (x, y) pairs |
+| `$45` | VRAND | L | D = xorshift random numbers, seeded from R[s] and the seed written back to it |
+| `$50` | MATMUL | | D (m × p) = A (m × n) × B (n × p), row-major: ROWS is m, PARAM n, COUNT p; each matrix's rows its pitch apart |
+| `$51` | MAT4 | | D = the 4 × 4 matrix at B times each 4-vector of A |
+| `$52` | VSORT | | D = A's indices in the order of A's keys, stable (an argsort); later (ooap issue 46's last step) |
+| `$60` | FFTPASS | | one radix-2 butterfly pass over the complex data at A, the twiddles at B, the pass PARAM |
+| `$61` | BITREV | | the FFT's bit-reversed reorder of A into D; a bit-reversed operand does it as any job loads |
+| `$70` | FTOA | | R[s]'s digits as text at D, as FTOA writes TEXT |
+| `$71` | ATOF | | R[s] = the number in the text at A |
+| `$7F` | SYNC | | nothing: a marker in the ring |
+| `$80-$BF` | | | an overlay's own operations, defined by the overlay, not by this contract |
 
-Any other number is `E_BADJOB`. Each operation's steps, element by element, which operations take ACC and
-COMPLEX, and their own arguments' checks (FFTPASS's COUNT a power of 2 and PARAM below its log, MATMUL's STRA and
-STRB 1-127, FTOA's and ATOF's COUNT 1, VGATHER's PARAM its indices' format) are
-[docs/ref.md, "Jobs"](../docs/ref.md#jobs-ap7-2026-12-18) (AP7, decided 2026-12-18); the job vectors are contract (c)
-0.2's.
+Any other number is `E_BADJOB`, and so are VLD, VST, VSHUF and VLUT in a JOB. VFXMUL and VFXDIV (0.3's `$18` and
+`$19`) are gone: VMUL and VDIV on FIXED do their work. Each operation's steps, element by element, which operations
+take ACC, COMPLEX, SAT and UNSIGNED, and their own arguments' checks (FFTPASS's COUNT a power of 2 and PARAM below
+its log, FTOA's and ATOF's COUNT 1, VGATHER's, VSCATTER's and VHIST's PARAM their indices' format) are
+[docs/ref.md, "Jobs"](../docs/ref.md#jobs-ap7-2026-12-18) (AP7, decided 2026-12-18); the job vectors are contract
+(c)'s. The operations new at 0.4, and the typed integers, are written there, and in the vectors, with the reference
+model (ooap issue 46's step 5).
+
+## The direct mode (0.4)
+
+The direct mode is the card's SIMD mode (ooap issue 25): instructions issued from the card's own registers, on
+sixteen vector registers on the chip, with no ring and no system call. It runs beside the ring: a SIMD instruction
+needs neither the slices nor the ring. How it shares the card is [the spec, section 7](../docs/spec.md#7-jobs-and-overlays).
+
+- **The vector registers, V0-V15,** 64 bytes each (`OOAP_VREG_SIZE`): 64 bytes, 32 halfwords or 16 words. They
+  aren't in vector memory. **VL** (`$6F`) is how many lanes an instruction works on, 1-64, at its width; an
+  instruction whose VL lanes don't fit a register at its width is `E_BADJOB`, as a VL write outside 1-64 is `E_PARAM`
+  (DERR, below), VL unchanged.
+- **DIN** (`$60-$61`): each write of a byte goes to DWPTR's byte of DWPTR's register, which then steps by one; so a
+  16-bit store writes the next two bytes. After a DSEEK, DIN writes go to the seek's handle at its offset, which
+  steps the same way, until the next run; a write past the handle's end is dropped (ERR, DERR `E_RANGE`).
+- **DWIN** (`$30-$3F`): 16 bytes of DRPTR's register from DRPTR's byte on; past the register's last byte it reads
+  `$FF`. **Reading it has no side effect**, as for every register here: the host moves the window by writing
+  DRPTR.
+- **DOP** (`$68-$6B`): one SIMD instruction. Writing `$6B`, its last byte, issues it, with BUSY set in the same cycle:
+
+  | Byte | What |
+  | --- | --- |
+  | +0 | the operation: an L operation of "Job operations", lane by lane, or VLD, VST, VSHUF, VLUT or VGATHER |
+  | +1 | bits 1-0 the lane width (0 8 bits, 1 16, 2 32; 3 is `E_BADJOB`); bit 2 SAT; bit 3 UNSIGNED; bit 4 CONST, the second source is the constant in +3; bit 5 FIXED, 32-bit lanes are FIXED (VMUL is FixedMul); bits 7-6 0 |
+  | +2 | the destination register (high nibble) and the first source (low nibble) |
+  | +3 | the second source (low nibble), or the constant with CONST |
+
+  Lanes are typed as a job's elements are: INT8, INT16 or INT32 by the width, or FIXED with bit 5, by "Integer
+  arithmetic"'s rules. An operation's B is the second source, or the constant in every lane; what a job's form
+  takes from R[s] (VFILL, VSCALE) is the constant, or the second source's lane 0. A reduction (VSUM, VDOT, VMAX,
+  VMIN) writes the destination's lane 0, and VMAX's and VMIN's index lane 1. VLD loads VL lanes into the
+  destination, and VST stores the first source's, at DSEEK's handle and offset: one whose VL lanes don't fit inside
+  the handle from that offset is refused (ERR, DERR `E_RANGE`) and moves nothing. VGATHER loads each destination
+  lane from the table at DSEEK's handle, by the index in the first source's lane: an index outside the table reads 0
+  for that lane and raises OPERR, as a bounded address unit does. **Open** (ooap issue 46): where SAXPY,
+  VLERP, VCLAMP and VSEL, which take three inputs, find their third; until it is settled they are `E_BADJOB` in a
+  DOP.
+- **DRUN** (`$6C`): writing *n* runs prepared program *n* (PROG_DEF), BUSY set in the same cycle. A program whose AUTO
+  bit is set also runs when DIN's write fills VL lanes of its input register. A program's JOB steps wait for a ring
+  job under way to end; its DOP steps don't.
+- **At a program's end** DWPTR is put at its input register's byte 0, DRPTR at its output register's byte 0 (if it
+  has one), and DSEEK off.
+
+**DSTAT** (`$6D`), DERR, DELEM and DPSTEP:
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 7 | BUSY (`OOAP_DS_BUSY`) | an instruction or a program runs; set in the same bus cycle as the write that issues |
+| 6 | DONE | the last one finished |
+| 5 | ERR | DERR isn't 0: the last one, or a refused write since, had an error or an exception |
+| 4 | IRQ | set by DONE or ERR, cleared by DCTL's IACK; while it and DCTL's IEN are both set, the card interrupts and DP_ISR's OWN is set |
+| 3-0 | the class (`OOAP_DS_CLASS`) | the first exception's, as ERRCODE's bit: OVF 1, UNF 2, DZ 4, OPERR 8; 0 for none |
+
+- **DERR** is the status a REPLY would have had: 0, an exception's `E_OVF`-`E_OPERR`, or a refusal's code.
+- **DELEM** is the first exception's lane, or a JOB step's element; **DPSTEP** the step of the program that had it.
+- An issue (DOP's `$6B`, DRUN, an AUTO start) clears DONE, ERR, the class, DERR, DELEM and DPSTEP.
+
+**What goes wrong, and what the card does:**
+
+| Case | What happens |
+| --- | --- |
+| A write to any direct register but DCTL while BUSY | ignored; ERR set, DERR the protocol's `E_BUSY`; the run goes on |
+| DIN past a register's last byte | the write is dropped; ERR, DERR `E_RANGE`; DWPTR stays at the end |
+| DSEEK naming a handle the card doesn't have, or an offset past its end | refused at the seek; ERR, DERR the protocol's `E_HANDLE` or `E_RANGE`; DIN writes are dropped until a good seek or the next run |
+| DIN, after a good DSEEK, past the seek's handle's end | the write is dropped; ERR, DERR `E_RANGE` |
+| VLD or VST whose VL lanes don't fit inside DSEEK's handle from its offset | refused; ERR, DERR `E_RANGE`; nothing moved |
+| VGATHER with an index outside the table at DSEEK's handle | that lane reads 0 and the instruction runs on; OPERR, the first kept in DSTAT and DELEM |
+| DRUN of a program not defined, or DOP with an unknown operation or bad bits | refused; ERR, DERR `E_BADJOB`; nothing changes |
+| An exception inside a run (OVF and the rest) | the run goes on, as a job does; the first is kept in DSTAT, DELEM and DPSTEP |
+
+**The resets:**
+
+| Event | A run under way | The vector registers | The prepared programs | DWPTR, DRPTR, DSEEK, VL, DCTL, DSTAT |
+| --- | --- | --- | --- | --- |
+| CONTROL's RESET (the scalar unit's) | goes on | kept | kept | kept |
+| STOP (the protocol's `$02`) | stops between steps; ERR, DERR the protocol's `E_ABORTED` | kept | kept | reset |
+| DP_CTRL's RESET, /RESET | stops at once; ERR, DERR `E_ABORTED` | kept, as vector memory is | kept, as handles are | reset |
+| FREEALL | stops as at STOP; then every program freed, then every handle (so no `E_BUSY`) | cleared to 0 | all freed | reset |
+| FWRESTART, power-on | gone | cleared to 0 | all freed | reset, DSTAT 0 |
+| MEM_FREE of a handle a program names | not touched | – | the program keeps it; MEM_FREE answers `E_BUSY` | – |
+| OODOS's `AP_CLOSE` (PROG_FREE of all, with CLEAR) | OODOS waits for BUSY to clear | cleared to 0 | all freed | reset, DSTAT, DERR and DELEM 0 |
+
+"Reset" is DWPTR and DRPTR at V0's byte 0, DSEEK off, VL 16 (`OOAP_VL_INIT`) and DCTL 0, DSTAT's DONE, IRQ, the class
+and DERR as the row says.
+
+**Order:** within the direct mode, each instruction sees every DIN write and every instruction before it. Between
+the paths, a direct instruction sees a ring command's effects only once that command has finished: a program that
+loads a level through the ring waits for its XFERDONE before its first question. A DSEEK write lands while a ring
+job runs, without stopping it. Nothing else is promised.
+
+**One set per card.** The card can't tell its users apart: OODOS's `AP_DIRECT` gives the direct registers to one
+program until its `AP_CLOSE`, which waits for BUSY to clear and sends PROG_FREE of all with CLEAR (oodos issue
+272), so the next holder sees nothing of the last one's: no programs, the registers 0 and the direct mode reset; a program's threads take turns, one question at a time.
 
 ## The class's errors
 
@@ -469,6 +721,18 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
   folder with the release's commit, since a committed file can't name the commit it is in.
 
 ## Change log
+
+- **0.4 (2026-12-30, ooap issue 46), decided by the owner, changed in place** (no OO-AP has shipped, so nothing keeps
+  0.3, and no feature bit tells the two apart): JOB's record is 44 bytes, for built-in and overlay operations alike:
+  per operand a handle, a 24-bit offset, a 16-bit stride and a 24-bit row pitch; ROWS; WIDTHS (1, 2, 4 or 8-byte
+  elements) in place of PACKED and the offsets' half bit; MODES (linear, circular, bit-reversed); a 16-bit PARAM;
+  FLAGS' SAT and UNSIGNED. The format decides the arithmetic: the integer formats and FIXED are exact integers, with
+  "Integer arithmetic"'s rules. FixedDiv's answers where id's code has none, with OPERR and DZ (D1), so FXDIV now
+  sets flags. The job operations renumbered where it helps, VFXMUL and VFXDIV gone (VMUL and VDIV on FIXED), and
+  the new ones added. PRECMD at `$10`. The direct mode: its registers at `$30-$3F` and `$60-$78`, the vector
+  registers, DOP, its errors and its resets; PROG_DEF (`$21`) and PROG_FREE (`$22`); the reserved handle `$FFFF`;
+  MEM_FREE of a handle a program names is `E_BUSY`. A MEM_ transfer runs beside a job. DP_MEMSIZE 16, 1 MB.
+  **PROPOSED:** a job's COUNT × ROWS at most 65,535.
 
 - **0.3, wording (ooap issues 37, 39 and 42), no change:** CMD's row says when FMT and the mode are taken (at the
   write), when REGSEL is read (when the command is served) and when OPBUF and TEXT are (while its routine runs). The

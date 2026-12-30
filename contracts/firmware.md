@@ -1,6 +1,7 @@
 # Contract (b): the firmware image
 
-**Version 0.2 (ooap issue 29, 2026-12-29; 0.1 at AP6, 2026-12-18; drafted at AP2).** Before 1.0 this contract changes freely, each change in the change
+**Version 0.3 (ooap issue 46, 2026-12-30; 0.2 at ooap issue 29, 2026-12-29; 0.1 at AP6, 2026-12-18; drafted at
+AP2).** Before 1.0 this contract changes freely, each change in the change
 log below; from `ooap-1.0` it only grows ([the plan, section 3](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#3-the-contracts)). The first image
 is made at AP6, by `tools/make_fw.py`; `tools/mcfile.py` writes and loads both files as this contract says, and is
 the reference for a consumer's loader.
@@ -75,7 +76,8 @@ The file is exactly that long: nothing follows the CRC. The largest overlay at v
 header *h* can name, + 9 × 4,096 + 8 × 64 + 4.
 
 - **The words** go to the bank's own addresses from its start: bank 0's to `$0000-$0FFF`, bank 1's to
-  `$1000-$1FFF`. A word's fields are [docs/microword.md](../docs/microword.md)'s. The words past *n* are left as they
+  `$1000-$1FFF`. A word's fields are [docs/microword.md](../docs/microword.md)'s, with the codes of the spec's
+  section 8 (below, "The microword's codes at 0.3"). The words past *n* are left as they
   are (bank 1's are left empty, all 0). A word of all 0 is JZ: a jump to `$0000`, the reset.
 - **The mapping entries:** index *n* is scalar command *n*'s routine (CMD's whole byte, so CMD `$43`, FMOV with the
   register bit, has an entry of its own), `$100` + *n* job operation *n*'s (the spec, section 8). The entries are in
@@ -101,6 +103,16 @@ only its loader. A card refuses a file with a bit it doesn't know: an overlay wi
 | 0 | VMEM's LDPTR, with bounded address units ([docs/microword.md](../docs/microword.md#vmem-vector-memory-and-the-address-units)). `uasm.py` sets it when any word uses VMEM code 15 |
 
 The other bits are reserved, 0.
+
+**The microword's codes at 0.3** (ooap issue 46, U1-U6, changed in place): the 72 bits and their fields stay, and
+these codes are what a word in a `.MC` file means from this version: MSEL, with DSRC's product, names a part of the
+one-cycle 32 × 32 product of the multiplier's latches (it named a pair of bytes for the table); ALIGN shifts by bits,
+0-40, not bytes; SGN code 11 is DSTEP, a divide step, and code 12 TSTLT, a signed "less than"; the format latch's
+codes 11 and 12 are RAWS and RAWU, an element's raw two's complement bits, and 13 is ARGS2, the job's second
+argument latch, with format 9, ARGS, redefined beside it. A file assembled before them means something else on this
+card, so every `.MC` is assembled again; no file is kept running and **no `needs` bit marks the new codes**, since
+no card has the old ones. Their exact encodings are `tools/microword.py`'s and docs/microword.md's, which follow in
+ooap issue 46's step 3. The `.MC` format itself is unchanged: version 2.
 
 **How the format grows without breaking:** a reserved field is written 0 and ignored on reading. A new field that an
 older card may safely ignore goes in reserved bytes, or in a longer header (*h*), at the same version. A new field
@@ -156,6 +168,21 @@ At bank 0's revision 2 (`ucode/` at host 0.3), as `calls.sym` gives it:
 | 10 | `toint` | 1 | R9, R11, Q, sticky, the flags | RW to an integer of RT's exponent bits: OPERR when it saturates |
 | 11 | `fldv` | 1 | R9-R11, sticky, the flags, pointer A | RW = the element at pointer A, loaded by RM's FMT as FLD loads; A steps |
 | 12 | `fstv` | 2 | R8-R11, Q, sticky, the flags, the format latch, pointer D | the element at pointer D = RW, stored by RM's FMT as FST stores; D steps |
+
+**New at 0.3** (ooap issue 46), after entry 12 and in this order, for overlays built on the new datapath. Their
+depths, what each changes and the registers each takes are `calls.sym`'s when bank 0 has them (ooap issue 46's step
+4), and they are frozen then as the rest are:
+
+| Entry | Name | What |
+| --- | --- | --- |
+| 13 | `fxmul` | FixedMul, exact, on the one-cycle multiplier |
+| 14 | `fxdiv` | FixedDiv, exact, by DSTEP, with host.md's answers and flags where id's code has none |
+| 15 | `imul` | a 32-bit integer multiply: the full product, its parts by MSEL's codes |
+| 16 | `idiv` | a 32-bit integer divide, truncated toward zero, by DSTEP |
+| 17 | `ildv` | the element at pointer A loaded raw (RAWS or RAWU) by its unit's width; A steps |
+| 18 | `istv` | the element at pointer D stored raw, its low bytes by its unit's width; D steps |
+| 19 | `icmp` | a signed or unsigned integer compare, by TSTLT |
+| 20 | `jargs2` | the job's second argument latch, ARGS2 (PARAM, ROWS and MODES), into a register |
 
 `fldv` and `fstv` are FLD's and FST's job-safe entries: they share the scalar routines' format code (`fldcvt`,
 `fstcvt`) and end with CRTN. `fstv` may set SINGLE in RM (a store that rounds to 24 bits) and leaves the format
@@ -214,7 +241,8 @@ A model may take a file from disk too, but the state it gives must be what the s
 
 - **The `.MC` format's version** is +6: 2 at this contract's 0.2 (1 at 0.1, retired). A new version of the format is
   a new version of this contract.
-- **An image's version** is the host contract's (+10-11) and a build (+12-13): `ap-0.1.7` implements host 0.1, build 7.
+- **An image's version** is the host contract's (+10-11) and a build (+12-13): `ap-0.1.7` implements host 0.1, build 7;
+  an image for host 0.4 is `ap-0.4.N`.
   Builds count up within a major.minor and never repeat.
 
 ## Release
@@ -238,6 +266,11 @@ A model may take a file from disk too, but the state it gives must be what the s
   the `.MC`. No game's overlay lives in ooap: `ucode/examples/example.uc` is ooap's own small example, for its tests.
 
 ## Change log
+
+- **0.3 (2026-12-30, ooap issue 46), decided by the owner, changed in place:** the microword's codes U1-U6 (MSEL's
+  product parts, ALIGN's bit shifts, DSTEP, TSTLT, the raw formats, ARGS redefined and ARGS2), with every `.MC`
+  assembled again and no `needs` bit for them; the call table's entries 13-20 (`fxmul`, `fxdiv`, `imul`, `idiv`,
+  `ildv`, `istv`, `icmp`, `jargs2`). The `.MC` format stays version 2, and `needs` bit 0 (LDPTR) stays as it is.
 
 - **0.2 (2026-12-29, ooap issue 29), decided by the owner:** the `.MC` file's format version 2, for both banks, and
   version 1 retired: a header length, a name, the call-table count *k*, the `needs` word (bit 0 LDPTR), reserved
