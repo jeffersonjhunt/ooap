@@ -163,7 +163,7 @@ match it bit for bit; `ref.exact` measures it.
 
 **Status: for the owner's review.** `ref.jobs` ([ref/jobs.py](../ref/jobs.py)) runs a JOB as every build must:
 its checks, then its elements one at a time, in index order, each made by the scalar steps above and written to
-vector memory before the next element is read. JOB's layout is [contract (a)'s](../contracts/host.md#job-20-len-24);
+vector memory before the next element is read. JOB's layout is [contract (a)'s](../contracts/host.md#job-20-len-44);
 these are the rules behind it. The choices the spec and the plan left open were decided by the owner on 2026-12-18, as written here.
 
 **What an element is**

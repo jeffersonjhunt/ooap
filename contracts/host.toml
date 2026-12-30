@@ -12,7 +12,7 @@
 [contract]
 name = "host"
 major = 0
-minor = 3
+minor = 4
 prefix = "OOAP_"
 
 [[group]]
@@ -32,9 +32,9 @@ machine = true
 doc = "its DP_DEVICE, DP_VENDOR $4F4F's"
 [[group.item]]
 name = "MEMSIZE"
-value = 4
+value = 16
 radix = "dec"
-doc = "its DP_MEMSIZE: 256 KB of vector memory, in 64 KB units"
+doc = "its DP_MEMSIZE: 1 MB of vector memory, in 64 KB units (host 0.4)"
 [[group.item]]
 name = "SLOT"
 value = 8
@@ -50,6 +50,32 @@ name = "CONTROL_INIT"
 value = 0x02
 digits = 2
 doc = "CONTROL after any reset: RUN, MBF rounding, SINGLE and IEN off"
+[[group.item]]
+name = "VREGS"
+value = 16
+radix = "dec"
+doc = "the direct mode's vector registers, V0-V15 (host 0.4)"
+[[group.item]]
+name = "VREG_SIZE"
+value = 64
+radix = "dec"
+doc = "a vector register's bytes"
+[[group.item]]
+name = "VL_INIT"
+value = 16
+radix = "dec"
+doc = "VL after a reset of the direct mode's pointers"
+[[group.item]]
+name = "VL_MAX"
+value = 64
+radix = "dec"
+doc = "VL's largest: 64 byte lanes"
+[[group.item]]
+name = "VREG_HANDLE"
+value = 0xFFFF
+radix = "hex"
+digits = 4
+doc = "the reserved handle a program's JOB step names the vector registers by"
 
 [[group]]
 id = "registers"
@@ -89,6 +115,10 @@ name = "OPBUF"
 value = 0x08
 doc = "8 bytes: the operand and the result"
 [[group.item]]
+name = "PRECMD"
+value = 0x10
+doc = "a scalar command that a write to OPBUF's last byte starts; 0 none (host 0.4)"
+[[group.item]]
 name = "UPC"
 value = 0x1A
 doc = "2 bytes: the microaddress now, 13 bits"
@@ -117,9 +147,61 @@ name = "OVNAME"
 value = 0x28
 doc = "8 bytes: its name, padded with spaces"
 [[group.item]]
+name = "DWIN"
+value = 0x30
+doc = "16 bytes: the read window, a register from DRPTR on (host 0.4)"
+[[group.item]]
 name = "TEXT"
 value = 0x40
 doc = "32 bytes: FTOA's result, NUL-terminated, and ATOF's input"
+[[group.item]]
+name = "DIN"
+value = 0x60
+doc = "2 bytes: the input port, two bytes at DWPTR (or DSEEK)"
+[[group.item]]
+name = "DWPTR"
+value = 0x64
+doc = "2 bytes: where DIN writes, the byte (low) and the register (high)"
+[[group.item]]
+name = "DRPTR"
+value = 0x66
+doc = "2 bytes: where DWIN shows, the byte (low) and the register (high)"
+[[group.item]]
+name = "DOP"
+value = 0x68
+doc = "4 bytes: one SIMD instruction, OOAP_DOP_*; writing +3 issues it"
+[[group.item]]
+name = "DRUN"
+value = 0x6C
+doc = "run prepared program 1-31"
+[[group.item]]
+name = "DSTAT"
+value = 0x6D
+doc = "BUSY DONE ERR IRQ, the first exception's class (bit 7 first)"
+[[group.item]]
+name = "DERR"
+value = 0x6E
+doc = "the direct mode's status, as a REPLY's"
+[[group.item]]
+name = "VL"
+value = 0x6F
+doc = "the vector length in lanes, 1-64"
+[[group.item]]
+name = "DSEEK"
+value = 0x70
+doc = "5 bytes: a handle (2) and a byte offset (3) DIN writes at; handle 0 off"
+[[group.item]]
+name = "DELEM"
+value = 0x75
+doc = "2 bytes: the first exception's lane or element, OOAP_JR_NONE if none"
+[[group.item]]
+name = "DPSTEP"
+value = 0x77
+doc = "the program's step that had it, OOAP_DP_NONE if none"
+[[group.item]]
+name = "DCTL"
+value = 0x78
+doc = "bit 0 IEN, the direct mode's interrupt; bit 6 IACK, a strobe"
 [[group.item]]
 name = "ID"
 value = 0x7F
@@ -237,6 +319,96 @@ digits = 4
 name = "UBRK_EN"
 value = 0x8000
 doc = "UBRK's bit 15: the breakpoint is on"
+
+[[group]]
+id = "direct"
+title = "The direct mode's bits: DSTAT, DCTL, DOP (host 0.4)"
+digits = 2
+[[group.item]]
+name = "DS_BUSY"
+value = 0x80
+doc = "an instruction or a program runs"
+[[group.item]]
+name = "DS_DONE"
+value = 0x40
+doc = "the last one finished"
+[[group.item]]
+name = "DS_ERR"
+value = 0x20
+doc = "it, or a refused write, set DERR"
+[[group.item]]
+name = "DS_IRQ"
+value = 0x10
+doc = "DONE or ERR; with DCTL's IEN, DP_ISR's OWN"
+[[group.item]]
+name = "DS_CLASS"
+value = 0x0F
+doc = "the first exception's class, an OOAP_EC_* bit of bits 3-0"
+[[group.item]]
+name = "DC_IEN"
+value = 0x01
+doc = "DCTL: DONE and ERR interrupt"
+[[group.item]]
+name = "DC_IACK"
+value = 0x40
+doc = "DCTL: a strobe, clears DSTAT's IRQ"
+[[group.item]]
+name = "DP_NONE"
+value = 0xFF
+doc = "DPSTEP with no exception"
+[[group.item]]
+name = "DOP_OP"
+value = 0
+radix = "dec"
+doc = "+0: the operation, OOAP_OP_*"
+[[group.item]]
+name = "DOP_MODE"
+value = 1
+radix = "dec"
+doc = "+1: the lane width, OOAP_DM_*"
+[[group.item]]
+name = "DOP_REGS"
+value = 2
+radix = "dec"
+doc = "+2: the destination (high nibble), the first source (low)"
+[[group.item]]
+name = "DOP_SRC2"
+value = 3
+radix = "dec"
+doc = "+3: the second source (low nibble), or the constant; writing it issues"
+[[group.item]]
+name = "DOP_LEN"
+value = 4
+radix = "dec"
+doc = "DOP's bytes, and a program step's instruction"
+[[group.item]]
+name = "DM_W8"
+value = 0x00
+doc = "+1 bits 1-0: 8-bit lanes"
+[[group.item]]
+name = "DM_W16"
+value = 0x01
+doc = "16-bit lanes"
+[[group.item]]
+name = "DM_W32"
+value = 0x02
+doc = "32-bit lanes"
+[[group.item]]
+name = "DM_SAT"
+value = 0x04
+doc = "+1 bit 2: saturate, not wrap"
+[[group.item]]
+name = "DM_UNSIGNED"
+value = 0x08
+doc = "+1 bit 3: the lanes are unsigned"
+[[group.item]]
+name = "DM_CONST"
+value = 0x10
+doc = "+1 bit 4: the second source is the constant in +3"
+[[group.item]]
+name = "DM_FIXED"
+value = 0x20
+doc = "+1 bit 5: 32-bit lanes are FIXED, VMUL FixedMul"
 
 [[group]]
 id = "formats"
@@ -409,13 +581,21 @@ name = "JOB"
 value = 0x20
 doc = "a vector job: OOAP_J_*"
 [[group.item]]
+name = "PROG_DEF"
+value = 0x21
+doc = "define a direct-mode program: OOAP_PD_* (host 0.4)"
+[[group.item]]
+name = "PROG_FREE"
+value = 0x22
+doc = "free one, or all: OOAP_PF_* (host 0.4)"
+[[group.item]]
 name = "UCLOAD"
 value = 0x30
 doc = "a microcode overlay: OOAP_U_*; a transfer opens"
 
 [[group]]
 id = "job"
-title = "JOB's arguments, its flags and its reply"
+title = "JOB's arguments, its flags and its reply (host 0.4: LEN 44)"
 radix = "dec"
 [[group.item]]
 name = "J_OP"
@@ -426,61 +606,69 @@ name = "J_FLAGS"
 value = 1
 doc = "OOAP_JF_*"
 [[group.item]]
-name = "J_COUNT"
+name = "J_WIDTHS"
 value = 2
-doc = "2 bytes: elements, 1-65,535"
-[[group.item]]
-name = "J_A"
-value = 4
-doc = "2 bytes: A's handle, 0 for none"
-[[group.item]]
-name = "J_AOFF"
-value = 6
-doc = "2 bytes: A's first element (OOAP_OFF_HALF the packed half)"
-[[group.item]]
-name = "J_B"
-value = 8
-doc = "2 bytes: B's handle"
-[[group.item]]
-name = "J_BOFF"
-value = 10
-doc = "2 bytes: B's first element"
-[[group.item]]
-name = "J_D"
-value = 12
-doc = "2 bytes: the result's handle"
-[[group.item]]
-name = "J_DOFF"
-value = 14
-doc = "2 bytes: its first element"
-[[group.item]]
-name = "J_STRA"
-value = 16
-doc = "A's stride, signed, in elements"
-[[group.item]]
-name = "J_STRB"
-value = 17
-doc = "B's stride"
-[[group.item]]
-name = "J_STRD"
-value = 18
-doc = "the result's stride"
-[[group.item]]
-name = "J_SCALAR"
-value = 19
-doc = "the scalar register used, R0-R7"
-[[group.item]]
-name = "J_PARAM"
-value = 20
-doc = "the operation's own"
+doc = "the element widths: OOAP_JW_*, two bits each for A, B and D"
 [[group.item]]
 name = "J_FMT"
-value = 21
-doc = "the elements' format, OOAP_FMT_* (host 0.2)"
+value = 3
+doc = "the elements' format, OOAP_FMT_*"
+[[group.item]]
+name = "J_COUNT"
+value = 4
+doc = "2 bytes: elements a row, 1-65,535"
+[[group.item]]
+name = "J_ROWS"
+value = 6
+doc = "2 bytes: rows, 0 or 1 for one"
+[[group.item]]
+name = "J_SCALAR"
+value = 8
+doc = "the scalar register used, R0-R7"
+[[group.item]]
+name = "J_MODES"
+value = 9
+doc = "the addressing modes: OOAP_JM_*, two bits each for A, B and D"
+[[group.item]]
+name = "J_PARAM"
+value = 10
+doc = "2 bytes: the operation's own"
+[[group.item]]
+name = "J_A"
+value = 12
+doc = "A's operand: OOAP_JO_*"
+[[group.item]]
+name = "J_B"
+value = 22
+doc = "B's operand"
+[[group.item]]
+name = "J_D"
+value = 32
+doc = "the result's operand"
 [[group.item]]
 name = "J_LEN"
-value = 24
-doc = "JOB's LEN; +22-23 reserved, 0"
+value = 44
+doc = "JOB's LEN; +42-43 reserved, 0"
+[[group.item]]
+name = "JO_HANDLE"
+value = 0
+doc = "an operand's +0, 2 bytes: its handle, 0 for none"
+[[group.item]]
+name = "JO_OFF"
+value = 2
+doc = "+2, 3 bytes: its first element, in elements"
+[[group.item]]
+name = "JO_STRIDE"
+value = 5
+doc = "+5, 2 bytes: its stride in elements, signed"
+[[group.item]]
+name = "JO_PITCH"
+value = 7
+doc = "+7, 3 bytes: its row pitch in elements, signed"
+[[group.item]]
+name = "JO_LEN"
+value = 10
+doc = "an operand's bytes"
 [[group.item]]
 name = "JF_ACC"
 value = 0x02
@@ -494,17 +682,57 @@ radix = "hex"
 digits = 2
 doc = "FLAGS: re, im pairs"
 [[group.item]]
-name = "JF_PACKED"
+name = "JF_SAT"
+value = 0x08
+radix = "hex"
+digits = 2
+doc = "FLAGS: integers saturate, not wrap"
+[[group.item]]
+name = "JF_UNSIGNED"
 value = 0x10
 radix = "hex"
 digits = 2
-doc = "FLAGS: 4-byte elements, two a slot"
+doc = "FLAGS: the integer formats read unsigned"
 [[group.item]]
-name = "OFF_HALF"
-value = 0x8000
-radix = "hex"
-digits = 4
-doc = "an offset's bit 15: the slot's upper half, when packed"
+name = "JW_A"
+value = 0
+doc = "WIDTHS' and MODES' shift for A's two bits"
+[[group.item]]
+name = "JW_B"
+value = 2
+doc = "for B's"
+[[group.item]]
+name = "JW_D"
+value = 4
+doc = "for D's"
+[[group.item]]
+name = "JW_SLOT"
+value = 0
+doc = "a width: a slot, 8 bytes"
+[[group.item]]
+name = "JW_4"
+value = 1
+doc = "4 bytes"
+[[group.item]]
+name = "JW_2"
+value = 2
+doc = "2 bytes"
+[[group.item]]
+name = "JW_1"
+value = 3
+doc = "1 byte"
+[[group.item]]
+name = "JM_LINEAR"
+value = 0
+doc = "a mode: linear"
+[[group.item]]
+name = "JM_CIRCULAR"
+value = 1
+doc = "circular: the handle's whole length is the buffer"
+[[group.item]]
+name = "JM_BITREV"
+value = 2
+doc = "bit-reversed: PARAM's high byte the bits"
 [[group.item]]
 name = "JR_DONE"
 value = 0
@@ -523,6 +751,83 @@ value = 0xFFFF
 radix = "hex"
 digits = 4
 doc = "JR_FIRST with no exception"
+
+[[group]]
+id = "prog"
+title = "PROG_DEF's and PROG_FREE's arguments (host 0.4)"
+radix = "dec"
+[[group.item]]
+name = "PD_PROG"
+value = 0
+doc = "the program, 1-31"
+[[group.item]]
+name = "PD_IN"
+value = 1
+doc = "its input register, 0-15"
+[[group.item]]
+name = "PD_OUT"
+value = 2
+doc = "its output register, 0-15, or OOAP_PD_NOOUT"
+[[group.item]]
+name = "PD_FLAGS"
+value = 3
+doc = "OOAP_PD_AUTO, OOAP_PD_APPEND; bits 2-7 reserved, 0"
+[[group.item]]
+name = "PD_STEPS"
+value = 4
+doc = "the steps: each a tag byte, then a DOP or a JOB record"
+[[group.item]]
+name = "PD_NOOUT"
+value = 0xFF
+radix = "hex"
+digits = 2
+doc = "no output register"
+[[group.item]]
+name = "PD_AUTO"
+value = 0x01
+radix = "hex"
+digits = 2
+doc = "run when DIN has filled VL lanes of the input register"
+[[group.item]]
+name = "PD_APPEND"
+value = 0x02
+radix = "hex"
+digits = 2
+doc = "add these steps to the program already defined"
+[[group.item]]
+name = "PS_DOP"
+value = 1
+doc = "a step's tag: a DOP instruction follows (OOAP_DOP_LEN bytes)"
+[[group.item]]
+name = "PS_JOB"
+value = 2
+doc = "a step's tag: a JOB record follows (OOAP_J_LEN bytes)"
+[[group.item]]
+name = "PROG_MAX"
+value = 31
+doc = "the highest program number"
+[[group.item]]
+name = "PROG_STEPS"
+value = 64
+doc = "a program's most steps"
+[[group.item]]
+name = "PF_PROG"
+value = 0
+doc = "PROG_FREE's +0: the program, 0 for all"
+[[group.item]]
+name = "PF_FLAGS"
+value = 1
+doc = "+1: OOAP_PF_CLEAR; bits 1-7 reserved, 0"
+[[group.item]]
+name = "PF_LEN"
+value = 2
+doc = "PROG_FREE's LEN"
+[[group.item]]
+name = "PF_CLEAR"
+value = 0x01
+radix = "hex"
+digits = 2
+doc = "clear the vector registers too (OODOS's AP_CLOSE)"
 
 [[group]]
 id = "ucload"
@@ -607,7 +912,7 @@ doc = "OVSTAT's bit 0"
 
 [[group]]
 id = "operations"
-title = "Job operations (JOB's OP); $80-$BF are an overlay's"
+title = "Job operations (JOB's OP) and DOP's; $80-$BF are an overlay's"
 digits = 2
 [[group.item]]
 name = "OP_VCOPY"
@@ -622,6 +927,22 @@ name = "OP_VCONV"
 value = 0x03
 doc = "D = convert(A); PARAM the formats"
 [[group.item]]
+name = "OP_VLD"
+value = 0x04
+doc = "DOP only: a register from DSEEK's handle and offset"
+[[group.item]]
+name = "OP_VST"
+value = 0x05
+doc = "DOP only: a register to DSEEK's handle and offset"
+[[group.item]]
+name = "OP_VSHUF"
+value = 0x06
+doc = "DOP only: lanes reordered by the indices in a register"
+[[group.item]]
+name = "OP_VLUT"
+value = 0x07
+doc = "DOP only: each lane through a 16-entry table in a register"
+[[group.item]]
 name = "OP_VADD"
 value = 0x10
 doc = "D = A + B"
@@ -632,11 +953,11 @@ doc = "D = A - B"
 [[group.item]]
 name = "OP_VMUL"
 value = 0x12
-doc = "D = A * B"
+doc = "D = A * B; FixedMul on FIXED"
 [[group.item]]
 name = "OP_VDIV"
 value = 0x13
-doc = "D = A / B"
+doc = "D = A / B; FixedDiv on FIXED"
 [[group.item]]
 name = "OP_VSCALE"
 value = 0x14
@@ -654,17 +975,29 @@ name = "OP_VCLAMP"
 value = 0x17
 doc = "D = clamp(A, R[s], R[s+1])"
 [[group.item]]
-name = "OP_VFXMUL"
-value = 0x18
-doc = "D = FixedMul(A, B)"
-[[group.item]]
-name = "OP_VFXDIV"
-value = 0x19
-doc = "D = FixedDiv(A, B)"
-[[group.item]]
 name = "OP_VFXRECIP"
-value = 0x1A
+value = 0x18
 doc = "D = FixedRecip(A)"
+[[group.item]]
+name = "OP_VABS"
+value = 0x19
+doc = "D = |A|"
+[[group.item]]
+name = "OP_VNEG"
+value = 0x1A
+doc = "D = -A"
+[[group.item]]
+name = "OP_VMIN2"
+value = 0x1B
+doc = "D = min(A, B)"
+[[group.item]]
+name = "OP_VMAX2"
+value = 0x1C
+doc = "D = max(A, B)"
+[[group.item]]
+name = "OP_VAVG"
+value = 0x1D
+doc = "D = the average of A and B"
 [[group.item]]
 name = "OP_VSUM"
 value = 0x20
@@ -685,6 +1018,38 @@ doc = "R[s] = min of A, R[s+1] its index"
 name = "OP_VGATHER"
 value = 0x24
 doc = "D = T[A], T at B"
+[[group.item]]
+name = "OP_VSCATTER"
+value = 0x25
+doc = "D[A] = B: indices at A, values at B"
+[[group.item]]
+name = "OP_VSCAN"
+value = 0x26
+doc = "D = the running sum of A"
+[[group.item]]
+name = "OP_VHIST"
+value = 0x27
+doc = "D[A] += 1, or += B with ACC"
+[[group.item]]
+name = "OP_VCMP"
+value = 0x28
+doc = "D = -1, 0 or 1 for A against B, or a mask by PARAM"
+[[group.item]]
+name = "OP_VSEL"
+value = 0x29
+doc = "D = A where the mask at B is set, else R[s]"
+[[group.item]]
+name = "OP_VCOMPRESS"
+value = 0x2A
+doc = "D = the A whose mask at B is set, in order; the count to R[s]"
+[[group.item]]
+name = "OP_VEXPAND"
+value = 0x2B
+doc = "VCOMPRESS's inverse"
+[[group.item]]
+name = "OP_VCOUNT"
+value = 0x2C
+doc = "R[s] = the set elements of the mask at A"
 [[group.item]]
 name = "OP_VSQRT"
 value = 0x30
@@ -710,17 +1075,65 @@ name = "OP_VATAN2"
 value = 0x35
 doc = "D = atan2(A, B) and the magnitude"
 [[group.item]]
+name = "OP_VSHL"
+value = 0x38
+doc = "D = A shifted left, by PARAM or by B"
+[[group.item]]
+name = "OP_VSAR"
+value = 0x39
+doc = "D = A shifted right, arithmetic"
+[[group.item]]
+name = "OP_VSHR"
+value = 0x3A
+doc = "D = A shifted right, logical"
+[[group.item]]
+name = "OP_VAND"
+value = 0x3B
+doc = "D = A AND B"
+[[group.item]]
+name = "OP_VOR"
+value = 0x3C
+doc = "D = A OR B"
+[[group.item]]
+name = "OP_VXOR"
+value = 0x3D
+doc = "D = A XOR B"
+[[group.item]]
 name = "OP_VPOLY"
 value = 0x40
 doc = "D = a polynomial of A, coefficients at B, degree PARAM"
 [[group.item]]
+name = "OP_VRAMP"
+value = 0x41
+doc = "D = R[s] + i * R[s+1]"
+[[group.item]]
+name = "OP_VFIR"
+value = 0x42
+doc = "D = A filtered by PARAM taps at B"
+[[group.item]]
+name = "OP_VBIQUAD"
+value = 0x43
+doc = "D = A through a biquad: 5 coefficients at B"
+[[group.item]]
+name = "OP_VCROSS"
+value = 0x44
+doc = "D = the sign of A's and B's (x, y) pairs' cross product"
+[[group.item]]
+name = "OP_VRAND"
+value = 0x45
+doc = "D = xorshift random numbers, seeded from R[s]"
+[[group.item]]
 name = "OP_MATMUL"
 value = 0x50
-doc = "D = A * B, row-major matrices"
+doc = "D = A * B, row-major matrices: ROWS, PARAM, COUNT"
 [[group.item]]
 name = "OP_MAT4"
 value = 0x51
 doc = "D = the 4x4 matrix at B times each 4-vector of A"
+[[group.item]]
+name = "OP_VSORT"
+value = 0x52
+doc = "D = A's indices in the order of their keys, stable (later)"
 [[group.item]]
 name = "OP_FFTPASS"
 value = 0x60
