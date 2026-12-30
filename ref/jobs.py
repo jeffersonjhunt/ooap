@@ -138,7 +138,8 @@ class ModelError(Exception):
 @dataclass
 class Job:
     """JOB's 44 bytes (contracts/host.md, "JOB", host 0.4). Each operand: its handle, its first element (in
-    elements), its stride (elements, signed) and its row pitch (elements, signed)."""
+    elements), its stride (elements, signed) and its row pitch (elements, signed); the stride and the pitch count
+    pairs or vectors where the operation's elements are (Unit)."""
     op: int
     flags: int = 0
     count: int = 1
@@ -312,7 +313,8 @@ def from_int(n, fmt, mode):
 class Unit:
     """An address unit as a job sets it: an operand's handle, its first element, stride and pitch, its elements'
     width in bytes, its mode (and a bit-reversed unit's bits), and an element's width in indices (2 for a pair, 4
-    for MAT4's vector). size is its handle's elements."""
+    for MAT4's vector): the stride and the pitch count pairs or vectors, as docs/ref.md says (R57-4). size is its
+    handle's elements."""
     handle: int
     start: int
     stride: int
@@ -328,11 +330,11 @@ class Unit:
         reversed in a bit-reversed unit, taken modulo the handle in a circular one."""
         if self.mode == BITREVERSED:
             k = reverse_bits(k, self.bits)
-        i = self.start + row * self.pitch + k * self.stride * self.w + part
+        i = self.start + (row * self.pitch + k * self.stride) * self.w + part
         return i % self.size if self.mode == CIRCULAR and self.size else i
 
     def linear(self, row, k):
-        return self.start + row * self.pitch + k * self.stride * self.w
+        return self.start + (row * self.pitch + k * self.stride) * self.w
 
 
 def operands(j):

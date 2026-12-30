@@ -274,10 +274,6 @@ class MultiplyAccumulate(unittest.TestCase):
             self.assertEqual((read_ints(mem[3], x.INT16, 1), reply.status), want)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class NewOperations(unittest.TestCase):
     """Host 0.4's new operations, each against a plain loop over the same elements in element order, written here."""
 
@@ -400,3 +396,7 @@ class NewOperations(unittest.TestCase):
             c = pa[2 * k] * pb[2 * k + 1] - pa[2 * k + 1] * pb[2 * k]
             want.append((c > 0) - (c < 0))
         self.assertEqual(read_ints(mem[3], I32, 4), want)
+
+
+if __name__ == "__main__":
+    unittest.main()

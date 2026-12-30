@@ -41,7 +41,12 @@ def by_job(op, fmt, code, flags, a, b, regs, param, b_handle=2):
 
 
 class Lanes(unittest.TestCase):
-    """ref_lanes_match_elements."""
+    """ref_lanes_match_elements. What it really cross-checks is the word-level operations, where ref.lanes works on
+    the whole packed slot with masks and carries of its own: VCOPY, VFILL, VADD, VSUB, VNEG, VABS, VMIN2, VMAX2, VAVG,
+    VCMP, VSEL, the shifts by PARAM, and VAND, VOR and VXOR. The rest share ref.jobs' helpers lane by lane
+    (run_elements: VMUL, VSCALE, SAXPY, VLERP, VCLAMP, VRAMP and VRAND by int_mul, fit_int, scale_product and
+    xorshift32; the shifts by B by ref.lanes' shift, one lane at a time; the reductions' sums by fit_int), so for them
+    it checks the packing, the lanes' order and the first lane flagged, not the arithmetic (R58-4)."""
 
     BINARY = (J.VADD, J.VSUB, J.VMUL, J.VMIN2, J.VMAX2, J.VAVG, J.VCMP, J.VAND, J.VOR, J.VXOR, J.VSEL)
     UNARY = (J.VCOPY, J.VABS, J.VNEG)
