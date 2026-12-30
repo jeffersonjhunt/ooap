@@ -1,5 +1,5 @@
 ; calls.sym: bank 0's call table, made by ooap's tools/uasm.py: name = address depth changes
-; 21 entries, bank 0 revision 2
+; 21 entries, bank 0 revision 3
 jargs = $0080 depth=0 changes=R8,R12,sticky,fmt
 jrest = $0081 depth=0 changes=R8,sticky,fmt
 jnext = $0082 depth=3 changes=R0-R7,R8,R9,R10,R11,Q,sticky,flags,fmt,rom,ma,mb
