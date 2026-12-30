@@ -21,8 +21,11 @@ firmware contract 0.3, changed in place** (no OO-AP has shipped). Vectors 0.2 an
 - `contracts/host.md` and `docs/spec.md`, still host 0.4 (ooap issue 49): the rules pull request 48's review left
   unclear: AUTO, bit-reversed addressing, VFIR's PARAM, DOP's constant, DSEEK's life, DERR's first error, the
   pointers out of range, an overlay's step in a program and PROG_DEF's waits, and `E_RANGE`.
-- Not yet: the tools, the microcode, the reference and the vectors still implement host 0.3's JOB and codes; they
-  follow in the issue's later steps.
+- `ucode/fixint.uc` and `ucode/kernel.uc` (step 4): the call table's entries 13-20 are in the microcode (`fxmul`,
+  `fxdiv`, `imul`, `idiv`, `ildv`, `istv`, `icmp`, `jargs2`), and `tools/test_usim.py` checks the integer entries'
+  answers against a model written from the contracts (ooap issue 55).
+- Not yet: the rest of the microcode, the tools, the reference and the vectors still implement host 0.3's JOB and
+  codes; they follow in the issue's later steps.
 
 usim follows the pages, and the pages are put right where usim was (ooap issue 37, decided by the owner
 2026-12-29). Contracts unchanged: host 0.3, firmware 0.2, vectors 0.2, gwbasic 0.1.

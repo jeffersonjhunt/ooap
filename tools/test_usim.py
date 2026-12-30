@@ -10,6 +10,7 @@ The skeleton's tests build the firmware image, which takes mpmath (tools/require
 
 import io
 import pathlib
+import random
 import re
 import struct
 import sys
@@ -958,6 +959,117 @@ class Overlays(unittest.TestCase):
                     self.assertEqual(reached, set(), "a word that ends or writes a scalar command")
                     self.assertEqual((bytes(c.opbuf), bytes(c.text), c.status & usim.ST_DONE), (opbuf, text, 0))
                     self.assertLessEqual(deepest - 1, frozen[name].depth)    # less the overlay's own call
+
+    def test_usim_call_entries_answers(self):
+        # The call table's integer entries' answers (ooap issue 55): imul, idiv, icmp, ildv, istv and jargs2, each
+        # called from an overlay's job under usim, against a model written from contracts/firmware.md's table (and
+        # host.md's "Integer arithmetic"), not from the microcode: the edges (INT32_MIN, ±1, 0, ±65,536, the
+        # overflow lines) and a seeded random set, signed and unsigned, with and without SAT; ildv and istv at each
+        # pair of widths. fxmul and fxdiv get step 6's vectors.
+        m32, lo, hi = 0xFFFFFFFF, -2 ** 31, 2 ** 31 - 1
+        sat, uns = 0x08, 0x10                                            # JOB's FLAGS
+        e_ovf, e_dz = 0x40, 0x42
+        edges = [0, 1, -1, 2, -2, 3, -7, 0x7FFF, 0x8000, -0x8000, 46340, 46341, -46341, 65535, 65536, 65537,
+                 -65535, -65536, -65537, 0x12345678, -0x12345678, lo, lo + 1, hi, hi - 1]
+        rnd = random.Random(55)
+        pairs = [(x, y) for x in edges for y in edges]
+        for _ in range(200):
+            x = rnd.randint(lo, hi)
+            pairs.append((x, rnd.choice((rnd.randint(lo, hi), rnd.randint(-70000, 70000), rnd.randint(-9, 9)))))
+
+        def card(body):
+            with tempfile.TemporaryDirectory() as tmp:
+                r = uasm.assemble(overlay_source(tmp, "op:  seq=CJS next=jargs\n" + textwrap.dedent(body)
+                                                 + "     host=ENDEL\n     seq=CJP next=jend\n.mapjob $80 op\n"),
+                                  calls=self.calls)
+            return self.card(mcfile.pack_mc(r.mc)), r.symbols
+
+        def run(c, x, y, flags, **job):
+            c.replies.clear()
+            c.mant.ram[9], c.mant.ram[10] = (x & m32) << 8, (y & m32) << 8
+            c.submit_job(0x80, job.pop("count", 1), flags=flags, fmt=INT32, **job)
+            c.run(lambda k: k.job is None, 20000)
+            self.assertIsNone(c.job, "the job never replied")
+            ((_, status, _, _),) = c.replies
+            return c.mant.ram[9], c.mant.ram[11], status
+
+        def quotient(a, b):                                              # truncated toward zero, as C
+            q = abs(a) // abs(b)
+            return -q if (a < 0) != (b < 0) else q
+
+        imul, _ = card("     seq=CJS next=imul\n")
+        idiv, _ = card("     seq=CJS next=idiv\n")
+        # icmp's answer is its flags: the overlay turns Z, N and C into RW's bits 0, 1 and 2
+        icmp, _ = card("""
+                 seq=CJS next=icmp
+                 dsrc=IMM imm=0 b=RW mi=RAMF,OR,DZ
+                 seq=CJP cond=Z next=z
+                 seq=CJP next=tn
+            z:   dsrc=IMM imm=1 a=RW b=RW mi=RAMF,OR,DA
+            tn:  seq=CJP cond=N next=n
+                 seq=CJP next=tc
+            n:   dsrc=IMM imm=2 a=RW b=RW mi=RAMF,OR,DA
+            tc:  seq=CJP cond=C next=c
+                 seq=CJP next=out
+            c:   dsrc=IMM imm=4 a=RW b=RW mi=RAMF,OR,DA
+            out: seq=CONT
+        """)
+        for x, y in pairs:
+            for fl in (0, sat, uns, sat | uns):
+                u = bool(fl & uns)
+                with self.subTest(entry="imul", x=x, y=y, flags=fl):
+                    p = (x & m32) * (y & m32) if u else x * y
+                    self.assertEqual(run(imul, x, y, fl), ((p & m32) << 8, (p >> 32 & m32) << 8, 0))
+                with self.subTest(entry="idiv", x=x, y=y, flags=fl):
+                    a, b = (x & m32, y & m32) if u else (x, y)
+                    if b == 0:
+                        q, st = (0 if a == 0 else m32 if u else lo if a < 0 else hi), e_dz
+                    else:
+                        q, st = quotient(a, b), 0
+                        if q == 2 ** 31 and not u:                       # INT32_MIN ÷ −1
+                            q, st = (hi, e_ovf) if fl & sat else (lo, 0)
+                    w, _, status = run(idiv, x, y, fl)
+                    self.assertEqual((w, status), ((q & m32) << 8, st))
+            with self.subTest(entry="icmp", x=x, y=y):
+                want = (x == y) | (x < y) << 1 | ((x & m32) >= (y & m32)) << 2
+                self.assertEqual(run(icmp, x, y, 0)[0] & 7, want)
+
+        # ildv then istv over six elements, A's width and D's each 1, 2, 4 bytes or a slot: D's elements show RW's
+        # 32 bits (at width 4 or a slot) or their low bytes, and nothing else of D changes
+        copy, _ = card("""
+            lp:  seq=CJS next=ildv
+                 seq=CJS next=istv
+                 host=ENDEL
+                 seq=CJS next=jnext
+                 seq=CJP cond=CZERO next=jend
+                 seq=CJP next=lp
+        """)
+        for ca, wa in enumerate(usim.WIDTH_BYTES):
+            vals = [0, 1, -1, 2 ** (8 * min(wa, 4) - 1) - 1, -2 ** (8 * min(wa, 4) - 1), rnd.randint(lo, hi)]
+            src = b"".join((v & m32).to_bytes(4, "little")[:wa].ljust(wa, b"\xA5") for v in vals)
+            for cd, wd in enumerate(usim.WIDTH_BYTES):
+                for fl in (0, uns):
+                    with self.subTest(entry="ildv, istv", widths=(wa, wd), flags=fl):
+                        copy.vmem[0:64] = src.ljust(64, b"\x5A")
+                        copy.vmem[512:576] = b"\xEE" * 64
+                        run(copy, 0, 0, fl, count=len(vals), a=(0, 1), d=(512 // wd, 1), widths=ca | cd << 4)
+                        want = bytearray(b"\xEE" * 64)
+                        for k in range(len(vals)):
+                            v = int.from_bytes(src[k * wa:k * wa + min(wa, 4)], "little", signed=not fl)
+                            want[k * wd:k * wd + min(wd, 4)] = (v & m32).to_bytes(4, "little")[:min(wd, 4)]
+                        self.assertEqual(bytes(copy.vmem[512:576]).hex(), bytes(want).hex())
+
+        # jargs2: PARAM in R13's bytes 0-1, ROWS in 2-3 and MODES in 4, the job's FMT in its exponent's bits 0-3
+        # (docs/microword.md), and the format latch back at the job's FMT, as it returns
+        j2, sym = card("     seq=CJS next=jargs2\nback: seq=CONT\n")
+        for param, rows, modes in ((0xBEEF, 0x1234, 0b010001), (0x0001, 0, 0), (0xFFFF, 0xFFFF, 0b100000)):
+            with self.subTest(entry="jargs2", param=param, rows=rows, modes=modes):
+                j2.submit_job(0x80, 1, fmt=INT32, param=param, rows=rows, modes=modes, flags=sat)
+                while j2.upc != sym["back"] and j2.cycle < 10 ** 6:
+                    j2.step()
+                self.assertEqual((j2.mant.ram[13], j2.exp.ram[13] & 0x0F, j2.fmt_latch),
+                                 (param | rows << 16 | modes << 32, INT32, INT32))
+                j2.run(lambda k: k.job is None, 20000)
 
     def test_an_overlay_unit_with_handle_0_starts_outside(self):
         # R30-1: B and D with handle 0 have no elements, so before any LDPTR they are outside: the write through D
