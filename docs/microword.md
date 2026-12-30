@@ -277,7 +277,9 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
 - **An indexed unit's LDPTR** (c) loads its row's start + Y × stride × *w* instead, checked against its handle as
   any LDPTR is, so an index outside the handle is OPERR and the access dropped (a read gives 0), VSCATTER's,
   VHIST's and VGATHER's rule. A Y beyond its 21 bits is outside, but where the stride is 0 (the product is 0
-  whatever Y is). An indexed unit is never circular: the front end refuses a circular one with `E_BADJOB`
+  whatever Y is). **The check covers the whole product,** Y × stride up to 37 bits signed before × *w*: a product
+  whose bits above the 22-bit add aren't all equal to its sign is outside, and never wrapped back inside the handle
+  by the add's dropping them. An indexed unit is never circular: the front end refuses a circular one with `E_BADJOB`
   (contracts/host.md; the owner, 2026-12-30), so its sum is never taken modulo.
 - **Each unit keeps its handle's bounds,** and every access through it is checked. A unit outside its handle, by an
   LDPTR or by a step, has its **outside** bit set; an LDPTR inside the handle clears it. While it is set, a read
@@ -294,10 +296,11 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
 - **Its cost** (grown with H3's 20-bit indices, RD46-9): a 2-bit decode of NEXT, gated by VMEM 15; the check is Y's
   top 20 bits all equal to its sign, leaving Y 21 bits signed; the start less the handle's first element is 20 bits
   unsigned (a byte handle has up to 2^20 elements); their sum, a 22-bit signed add, compared with 0 and the size; and
-  a compare on every access. **The three modes** (above) add one multiplier, for an indexed unit's LDPTR: Y's 21
+  a compare on every access. **The three modes** (above) add one product, for an indexed unit's LDPTR: Y's 21
   bits by the stride's 16, signed (× *w* is a shift of 0-2 bits), one for the three units, as a word loads one
-  unit: on the LFE5U-45F, 13 of its 72 multipliers with the multiplier's and the lane unit's (docs/design.md,
-  "What fits"). And a 2-bit counter of a group's parts in each unit, and a 16-bit count of its own
+  unit. A 21 × 16 product doesn't fit one of the ECP5's 18 × 18 multipliers, so it takes two (Y's low 17 bits,
+  unsigned, by the stride, and its high 4 bits, signed, by the stride, the second shifted 17 and added): on the
+  LFE5U-45F, 14 of its 72 multipliers with the multiplier's and the lane unit's (docs/design.md, "What fits"). And a 2-bit counter of a group's parts in each unit, and a 16-bit count of its own
   groups, compared with COUNT, in a unit that runs its rows by its own steps.
 
 ## HOST: the host's side

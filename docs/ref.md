@@ -196,7 +196,9 @@ were decided by the owner on 2026-12-18, and those of host 0.4 on ooap issue 46.
   MAT4's vector). The element's number, the REPLY's done and first, is *r* × COUNT + *k*; COUNT × ROWS is at most
   65,535. Each element's loads come first, then its steps, then its stores, then ACC's add.
 - **Circular** (MODES 1): every index is taken modulo the handle's elements, so an offset past the end and a run
-  longer than the handle wrap; such an operand is never `E_RANGE`.
+  longer than the handle wrap; such an operand is never `E_RANGE`. An operand that A's values index (VGATHER's B,
+  VSCATTER's and VHIST's D) may not be circular: it is `E_BADJOB`, and an index outside its handle is OPERR, never
+  wrapped.
 - **Bit-reversed** (MODES 2): element *k* of a row is at the row's start plus rev(*k*) × the stride, rev reversing
   the low *b* bits of *k*, *b* PARAM's high byte (1-20), and COUNT a multiple of 2^*b*. A bit-reversed integer element
   is moved by its bits.
@@ -308,7 +310,8 @@ the exception's element, and nothing written)
    VATAN2, VPOLY, FFTPASS); R[s] and the registers after it that the operation uses past R7; PARAM's high byte not
    0 without a bit-reversed operand (but MATMUL's and VPOLY's, whose PARAM is all 16 bits), and with one, its bits
    outside 1-20 or COUNT not a multiple of 2^bits, or a bit-reversed operand on MATMUL, VPOLY, FTOA or ATOF, or on
-   a B whose run isn't COUNT elements (VGATHER's, FFTPASS's, MAT4's and VBIQUAD's); an integer multiply's PARAM bits 6-7
+   a B whose run isn't COUNT elements (VGATHER's, FFTPASS's, MAT4's and VBIQUAD's); a circular operand that A's
+   values index (VGATHER's B, VSCATTER's and VHIST's D); an integer multiply's PARAM bits 6-7
    (FIXED's low byte not 0); and the operations' own: FFTPASS's and
    BITREV's COUNT, FFTPASS's pass, MATMUL's *n* 0, FTOA's and ATOF's COUNT, ROWS and modes (linear), VGATHER's
    PARAM. Only the operands, registers, offsets and formats an operation uses are checked; the others are ignored.

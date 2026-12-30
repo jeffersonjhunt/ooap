@@ -542,9 +542,9 @@ microcycle, every later hardware bug is a wiring or timing bug, not a design bug
 
 **What fits** (ooap issue 46's estimates, until the RTL's synthesis report): the core the plan sized, with this
 design's additions (the lane unit about 3 k LUTs and 8 DSP blocks, the barrel shifter about 0.5 k LUTs, the direct
-mode's issue logic about 1 k, the address units and the memory controller about 0.5 k and a multiplier (an indexed
-unit's Y × stride, ooap issue 46), and 4 block RAMs for two copies of the vector registers, the prepared programs
-and the port's FIFO), is about 12-18 k of the LFE5U-45F's 44 k LUTs, 59-93 of its 108 block RAMs and 13 of its 72
+mode's issue logic about 1 k, the address units and the memory controller about 0.5 k and two 18 × 18 multipliers
+(an indexed unit's 21 × 16 Y × stride, too wide for one; ooap issue 46), and 4 block RAMs for two copies of the vector registers, the prepared programs
+and the port's FIFO), is about 12-18 k of the LFE5U-45F's 44 k LUTs, 59-93 of its 108 block RAMs and 14 of its 72
 multipliers: room to spare. The LFE5U-25F prototype was at 55 of its 56 block RAMs before them, so **the 45F
 card's board is brought forward now** (the owner, 2026-12-30) rather than the design trimmed to fit the prototype. A faster card clock gains less than these units do: the external SRAM and
 the bus's front end set the pace, and 25 MHz stays.
