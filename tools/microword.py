@@ -31,7 +31,7 @@ FIELDS = {
     "DSRC": (25, 23),
     "ALIGN": (22, 20),
     "CARRY": (19, 17),
-    "MSEL": (16, 13),       # with DSRC PROD, the multiplier's bytes; otherwise the sign unit's operation (SGN)
+    "MSEL": (16, 13),       # with DSRC PROD, the product's part (PROD); otherwise the sign unit's operation (SGN)
     "VMEM": (12, 9),
     "HOST": (8, 5),
     "BANK": (4, 4),
@@ -56,9 +56,10 @@ SEQ_TESTS = {"CJS", "CJP", "PUSH", "JSRP", "CJV", "JRP", "CRTN", "CJPP", "LOOP",
 SEQ_USES_NEXT = {"CJS", "CJP", "PUSH", "JSRP", "JRP", "RPCT", "CJPP", "LDCT", "TWB"}
 SEQ_LOADS_COUNT = {"PUSH", "LDCT"}
 
-# COND: pass when the source is true (spec, section 8)
+# COND: pass when the source is true (spec, section 8). AODD (ooap issue 46, step 3): pointer A's element index is
+# odd, in elements of its width (with 4-byte elements, the high half of a slot; it was PACKED's half)
 COND = {"ALWAYS": 0x0, "Z": 0x1, "N": 0x2, "C": 0x3, "V": 0x4, "NORM": 0x5, "ENEG": 0x6, "EZERO": 0x7,
-        "STICKY": 0x8, "CZERO": 0x9, "HOST": 0xA, "JOB": 0xB, "Q0": 0xC, "HALF": 0xD, "HALT": 0xE, "NEVER": 0xF}
+        "STICKY": 0x8, "CZERO": 0x9, "HOST": 0xA, "JOB": 0xB, "Q0": 0xC, "AODD": 0xD, "HALT": 0xE, "NEVER": 0xF}
 # the conditions the slice flags give: latched by HOST's FLAGS bit (docs/microword.md)
 COND_FLAGS = {"Z", "N", "C", "V", "NORM", "ENEG", "EZERO"}
 
@@ -86,23 +87,32 @@ def slice_parts(i):
 DSRC = {"ZERO": 0, "VMEM": 1, "OPBUF": 2, "CROM": 3, "PROD": 4, "ALIGN": 5, "IMM": 6, "LZC": 7}
 DSRC_USES_IMM = {"CROM", "IMM"}
 
-# ALIGN: the aligner's shift, of the Y latch; and the multiplier's latches (docs/microword.md)
+# ALIGN: the barrel shifter's shift of the Y latch, by bits (ooap issue 46, U2); and the multiplier's latches
+# (docs/microword.md). Code 5 is reserved.
 ALIGN = {"PASS": 0, "RIMM": 1, "LIMM": 2, "REXP": 3, "LLZC": 4, "LDMA": 6, "LDMB": 7}
 ALIGN_USES_IMM = {"RIMM", "LIMM"}
-ALIGN_MAX_BYTES = 4
+ALIGN_SHIFTS = {"RIMM", "LIMM", "REXP", "LLZC"}
+ALIGN_MAX_BITS = 40
 
 # CARRY: the slices' carry-in and their shift fill (docs/microword.md): name -> (code, carry-in, fill)
 CARRY = {"Z": (0, "0", "0"), "ONE": (1, "1", "0"), "C": (2, "C", "0"), "F1": (3, "0", "1"),
          "FS": (4, "0", "STICKY"), "FCO": (5, "0", "COUT"), "FN": (6, "0", "SIGN"), "ONEF1": (7, "1", "1")}
 
-# MSEL with DSRC PROD: byte i of the multiplicand latch (MA) times byte j of the multiplier latch (MB), i*4 + j
-MSEL_BYTES = 4
+# PROD: MSEL's meaning with DSRC PROD (ooap issue 46, U1), the part of the one-cycle 32 x 32 product of MA's and
+# MB's bits 39-8 that goes on D (docs/microword.md): HI40 the unsigned product's bits 63-24 at D's 39-0, its bits
+# 23-0 ORed into sticky; FIX the signed product's bits 47-16, LO32 its bits 31-0 (the same signed or unsigned),
+# HI32 the signed product's bits 63-32, each at D's 39-8. Codes 4-15 are reserved.
+PROD = {"HI40": 0, "FIX": 1, "LO32": 2, "HI32": 3}
 
-# SGN: MSEL's meaning when DSRC isn't PROD, the sign unit's operation (PROPOSED, docs/microword.md)
+# SGN: MSEL's meaning when DSRC isn't PROD, the sign unit's operation (docs/microword.md). DSTEP (U3) and TSTLT (U5)
+# came with ooap issue 46; 13-15 are reserved.
 SGN = {"KEEP": 0, "COPY": 1, "NEG": 2, "CLR": 3, "SET": 4, "XOR": 5, "XBAR": 6, "INV": 7, "N": 8,
-       "TSTA": 9, "TSTX": 10}
+       "TSTA": 9, "TSTX": 10, "DSTEP": 11, "TSTLT": 12}
 SGN_WRITES = {"COPY", "NEG", "CLR", "SET", "XOR", "XBAR", "INV", "N"}
-SGN_FLAG = {"TSTA", "TSTX"}     # these set the N flag's latch, with HOST's FLAGS
+SGN_FLAG = {"TSTA", "TSTX", "TSTLT"}     # these set the N flag's latch, with HOST's FLAGS
+
+# The crossbar's format latch: FMT's codes 0-7, then its own (docs/microword.md, "The crossbar"). 14-15 are reserved.
+FMT_LATCH = {"INT32HI": 8, "ARGS": 9, "BYTE": 10, "RAWS": 11, "RAWU": 12, "ARGS2": 13}
 
 # VMEM: vector memory and the address units (docs/microword.md). Codes 9-14 are 1-6 with the pointer stepped.
 VMEM = {"NONE": 0, "RDA": 1, "RDB": 2, "RDD": 3, "WRA": 4, "WRB": 5, "WRD": 6, "LDROM": 7, "LDFMT": 8,
@@ -166,13 +176,14 @@ def header(commit="unknown"):
         out.append(f"#define OOAP_UW_{name}_SHIFT {lo}")
         out.append(f"#define OOAP_UW_{name}_WIDTH {hi - lo + 1}")
     tables = [("SEQ", SEQ), ("COND", COND), ("SRC", SRC), ("FUNC", FUNC), ("DEST", DEST), ("DSRC", DSRC),
-              ("ALIGN", ALIGN), ("CARRY", {k: v[0] for k, v in CARRY.items()}), ("SGN", SGN),
+              ("ALIGN", ALIGN), ("CARRY", {k: v[0] for k, v in CARRY.items()}), ("PROD", PROD), ("SGN", SGN),
+              ("FMT", FMT_LATCH),
               ("VMEM", {k.replace("+", "_STEP"): v for k, v in VMEM.items()}), ("HOST", HOST), ("RSEL", RSEL)]
     for prefix, table in tables:
         out.append("")
         out += [f"#define OOAP_{prefix}_{k} {v}" for k, v in table.items()]
     out += [""] + [f"#define OOAP_LDPTR_UNIT_{k} {v}" for k, v in LDPTR_UNITS.items()]
-    out += ["", f"#define OOAP_HOST_FLAGS {HOST_FLAGS}", f"#define OOAP_MSEL_BYTES {MSEL_BYTES}", "",
+    out += ["", f"#define OOAP_HOST_FLAGS {HOST_FLAGS}", f"#define OOAP_ALIGN_MAX_BITS {ALIGN_MAX_BITS}", "",
             "#endif", ""]
     return "\n".join(out)
 

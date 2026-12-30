@@ -1,7 +1,9 @@
 # The microword's codes
 
 **Status: AP6 (2026-12-18); AP8's kernel (2026-12-19, ooap issue 16); LDPTR and the bounded address units (2026-12-29,
-ooap issue 29).** What each field of the 72-bit microword does, code by code.
+ooap issue 29); the one-cycle multiplier, the barrel shifter, DSTEP, TSTLT, the raw formats, ARGS2 and the address
+units' widths, rows and modes (2026-12-30, ooap issue 46, U1-U6 and H2-H5, decided by the owner with the design).**
+What each field of the 72-bit microword does, code by code.
 [The spec's section 8](spec.md#8-the-microcode-engine) gives the fields, their bits, and the codes of SEQ, COND and
 the slices; this page gives the rest, which section 8 left to AP6, and the datapath's behaviour that a build needs
 to run the microcode bit for bit. `tools/microword.py` holds the numbers (and writes `microword.h`); `tools/usim.py`
@@ -21,8 +23,9 @@ A microword runs in one microcycle. In it:
 3. **The sign unit, HOST and VMEM** act on the Y bus.
 4. **The sequencer** picks the next microaddress, testing COND on the state the last cycle left (the pipeline
    register's one-cycle delay).
-5. **At the cycle's end** the register file, Q, the signs, the flags (with HOST's FLAGS bit), sticky, and the latches
-   (Y, the multiplier's, vector memory's, the ROM index, the format) take their new values together.
+5. **At the cycle's end** the register file, Q, the signs, the flags (with HOST's FLAGS bit), sticky, the latches
+   (Y, the multiplier's, vector memory's, the ROM index, the format), and the element and row counters take their
+   new values together.
 
 So a word never sees its own effects: what it writes, the next word reads. `uasm.py` refuses a COND test of something
 the same word changes (a flag it latches, sticky, Q0, the element count).
@@ -57,6 +60,7 @@ The spec's Am2901 behaviour, for a group *w* bits wide (the mantissa 40, the exp
   bits; Q ← F's bit 0, Q's top bits. Up (RAMQU): RAM[B] ← F's low bits, Q's top bit; Q ← Q's low bits, fill. RAMD and
   RAMU shift RAM alone, the fill at its free end. A mantissa RAMD ORs the bit it shifts out into sticky, so a
   bit-by-bit alignment keeps it.
+- **DSTEP** (SGN code 11, below) overrides the mantissa group's function, carry-in and fill for its word.
 
 **The exponent group's D** (**decided**): D's low 12 bits, but for the crossbar (DSRC VMEM and OPBUF), where it is
 the crossbar's exponent.
@@ -86,8 +90,8 @@ The spec's order. The D bus is 40 bits.
 | 1 | VMEM | vector memory's latch, through the crossbar |
 | 2 | OPBUF | OPBUF, through the crossbar |
 | 3 | CROM | the constant ROM's word at IMM + the ROM index (**Decided:** the index; 13 bits, so all 8K words) |
-| 4 | PROD | the multiplier's product, placed by MSEL |
-| 5 | ALIGN | the aligner's output |
+| 4 | PROD | a part of the multiplier's product, named by MSEL ([below](#msel-the-multiplier-or-the-sign-unit)) |
+| 5 | ALIGN | the barrel shifter's output |
 | 6 | IMM | IMM, 12 bits, zero-extended; the exponent group reads it as 12-bit two's complement |
 | 7 | LZC | the leading zeros of the Y latch, 0-40 (to the exponent group as to the mantissa) |
 
@@ -100,48 +104,68 @@ exponent). The microcode keeps it 0 where it reads by IMM alone.
 
 **The crossbar** (**decided**; the design's "load/store crossbar") moves a value between memory's byte lanes and
 the sign, exponent and mantissa, by the format latch: FMT's codes, and 8, its own, for OPBUF's bytes 4-7 as an INT32
-(the fixed-point commands' second operand). The value is −1^sign × mantissa × 2^(exponent − 40):
+(the fixed-point commands' second operand). The value is −1^sign × mantissa × 2^(exponent − 40), but for the raw
+formats, which only place bits:
 
 - **Loading** (DSRC VMEM, OPBUF): an MBF value or IEEE32's gives its mantissa with the leading 1 at bit 39 and its
   exponent unbiased (MBF's byte less 128; IEEE's field less 126, so IEEE's infinities and NaNs give 129); a zero (an
   MBF exponent byte 0, an IEEE exponent field 0) gives 0, exponent 0, sign 0. MBF64's 56 bits give their top 40,
   the other 16 ORed into bit 0. An integer gives its magnitude, exponent 40, and its sign; FIXED the same with
-  exponent 24. Format 9 gives the argument latch and 10 a byte ([below](#a-jobs-arguments-the-format-latch-between-elements-and-text-ap7));
-  11-15 give 0.
+  exponent 24. Format 9 gives the argument latch, 13 the second
+  ([below](#a-jobs-arguments-the-format-latch-between-elements-and-text-ap7)), and 10 a byte. **11 RAWS and 12
+  RAWU** (ooap issue 46, U4) give an element's two's complement bits, its width's bytes (1, 2 or 4; a slot's bytes
+  0-3; OPBUF's bytes 0-3) as vector memory's latch was read, sign-extended (RAWS) or zero-extended (RAWU) to 32
+  bits, at mantissa bits 39-8, with the exponent 0 and the sign 0 (**PROPOSED**, ooap issue 46's step 3: the
+  crossbar only places the bits). At bits 39-8 the ALU's carry and overflow out of bit 39 are 32-bit
+  overflow's. 14-15 give 0.
 - **Storing** (HOST OPBUF, VMEM's writes): the mantissa's Y, the exponent's Y and R[A]'s sign, placed by the same
   rules backwards; a mantissa of 0 writes the format's zero. MBF32 and IEEE32 take bits 38-16, MBF40 38-8, MBF64
-  38-8 then zeros; an integer the mantissa's low bits, negated with the sign. Only the format's bytes change. The
+  38-8 then zeros; an integer the mantissa's low bits, negated with the sign; RAWS and RAWU mantissa bits 39-8 as
+  they are, unrounded, of which the element keeps its low bytes. Only the format's bytes change. The
   crossbar only places bits: the microcode rounds and ranges first. **A VMEM write's bytes** in a slot, by the
-  format latch: MBF40 0-4; MBF32, INT32, FIXED and IEEE32 0-3; INT8 0; INT16 0-1; MBF64 0-7; 8 (INT32HI) 4-7; 10
-  (BYTE) the text pointer's byte (below); 9 and 11-15 none, the write dropped with no exception. Under PACKED the
-  same number of bytes from the half's start, at most its 4 (ooap issue 39).
+  format latch: MBF40 0-4; MBF32, INT32, FIXED, IEEE32, RAWS and RAWU 0-3; INT8 0; INT16 0-1; MBF64 0-7; 8 (INT32HI)
+  4-7; 10 (BYTE) the text pointer's byte (below); 9 and 13-15 none, the write dropped with no exception. **In an
+  element narrower than a slot** (its unit's width, [VMEM](#vmem-vector-memory-and-the-address-units)) the same
+  bytes from the element's start, at most its width: a halfword's RAWS store writes 2 bytes (ooap issues 39 and 46).
 - **The format latch** is FMT when the command is served (its CJV; FMT as it was at CMD's write), the job's format at
   the job's JMAP (when its routine starts, so a command the idle loop serves between the job's handover and its JMAP
   doesn't leave its FMT there), and VMEM's LDFMT's.
 
 ## ALIGN: the aligner and the multiplier's latches
 
+**A barrel shifter** (ooap issue 46, U2): any shift of the Y latch by 0-40 bits in one microcycle.
+
 | Code | Name | What |
 | --- | --- | --- |
 | 0 | PASS | the Y latch unshifted |
-| 1 | RIMM | right by IMM bytes, 0-4 |
-| 2 | LIMM | left by IMM bytes, 0-4 |
-| 3 | REXP | right by the E latch's bytes (the exponent difference ÷ 8; 0 if it isn't positive; 5 or more shifts everything out) |
-| 4 | LLZC | left by the Y latch's leading zeros ÷ 8 |
+| 1 | RIMM | right by IMM bits, 0-40 |
+| 2 | LIMM | left by IMM bits, 0-40 |
+| 3 | REXP | right by the E latch's bits (the exponent difference; 0 if it isn't positive; 40 or more shifts everything out) |
+| 4 | LLZC | left by the Y latch's leading zeros, 0-40: a normalize in one word (a Y of 0 stays 0) |
 | 6 | LDMA | the multiplicand latch MA ← Y (**decided**) |
 | 7 | LDMB | the multiplier latch MB ← Y (**decided**) |
 
-Code 5 is reserved. A right shift ORs the bytes it shifts out into sticky. The shifts act only in a word whose DSRC
-is ALIGN (`uasm.py` refuses one that isn't); LDMA and LDMB load in any word. The bit part of an alignment is the
-slices' shifts (RAMD with FS or 0 fill).
+Code 5 is reserved. A right shift ORs the bits it shifts out into sticky; a left shift's bits out of the top are
+lost. The shifts act only in a word whose DSRC is ALIGN (`uasm.py` refuses one that isn't, and an IMM past 40);
+LDMA and LDMB load in any word. (At AP6 the aligner shifted whole bytes and the slices the bits left; the kernel's
+`RIMM 3` and the primitives' `RIMM 1` and `LIMM 1` became 24 and 8 bits, the same shifts.)
 
 ## MSEL: the multiplier, or the sign unit
 
-**With DSRC PROD,** MSEL is *i* × 4 + *j*: the significant byte *i* of MA times byte *j* of MB (byte 0 is bits 8-15
-of the 40, byte 3 bits 32-39), a 16-bit product. **Decided:** it lands on D at byte max(0, *i* + *j* − 3). A
-32 × 32 multiply sums the weights 0-2 at byte 0, shifting the sum a byte right after each (its bytes out into sticky),
-then weights 3-6 at bytes 0-3: the sum is the product's top 40 bits, exact, and sticky the rest. Sixteen products
-and three shifts.
+**With DSRC PROD** (ooap issue 46, U1), the multiplier gives the whole product of MA's and MB's bits 39-8, 32 bits
+each (a mantissa's significant bits, or a raw integer's place), in one microcycle, and MSEL names the part on D.
+The part is in each word, so there is no placement latch for a served command to disturb, and nothing to reset:
+
+| Code | Name | D |
+| --- | --- | --- |
+| 0 | HI40 | the unsigned product's bits 63-24 at D's 39-0; its bits 23-0 ORed into sticky (a mantissa's product, exact for rounding) |
+| 1 | FIX | the signed product's bits 47-16 at D's 39-8 (FixedMul: id's `(a * b) >> 16`) |
+| 2 | LO32 | the product's bits 31-0 at D's 39-8 (C's 32-bit multiply; the same bits signed or unsigned) |
+| 3 | HI32 | the signed product's bits 63-32 at D's 39-8 (with LO32, the 64-bit product) |
+
+Codes 4-15 are reserved: D is 0 (`uasm.py` refuses them by name). In the three 32-bit parts D's bits 7-0 are 0.
+An unsigned 64-bit product's top 32 bits are HI40's bits 39-8. (At AP6 MSEL named a byte of each latch for an 8 × 8
+table, and a 32 × 32 product took sixteen of them and three shifts.)
 
 **Otherwise MSEL is SGN,** the sign unit's operation (**decided**; the design's 16 sign bits beside the slices had
 no control):
@@ -159,8 +183,22 @@ no control):
 | 8 | N | S[B] ← this cycle's mantissa F's top bit (a two's complement result's sign) |
 | 9 | TSTA | with HOST's FLAGS, the N flag latches S[A] instead of F's top bit |
 | 10 | TSTX | with HOST's FLAGS, the N flag latches S[A] XOR S[B]: do the signs differ? |
+| 11 | DSTEP | a divide step (ooap issue 46, U3), below |
+| 12 | TSTLT | with HOST's FLAGS, the N flag latches this cycle's N XOR V: signed "less than" after a subtraction (U5) |
 
-Codes 11-15 are reserved. COND has no sign of its own; TSTA and TSTX bring a sign to N.
+Codes 13-15 are reserved. COND has no sign of its own; TSTA, TSTX and TSTLT bring one to N. **TSTLT** after
+R − S (or S − R) of two values at the same place, 32-bit integers at bits 39-8 for one, is R < S signed, also where
+the subtraction overflows (INT32_MIN − 1), which N alone gets wrong; COND's sixteen codes are all used.
+
+**DSTEP** is the classic bit-slice divider's step, one quotient bit a microcycle, in the mantissa group. Its MI
+gives the destination and the sources, and DSTEP replaces the function and the carry-in: **R + S with carry-in 0
+when the latched N flag is set** (the last step's partial remainder negative), **else S − R with carry-in 1.** The
+shift's fill (RAMQU's into Q, or RAMU's) is **the quotient bit, the inverse of this cycle's F's top bit**, whatever
+CARRY says; the exponent group takes CARRY as usual. A DSTEP word carries HOST's FLAGS so that the next one sees
+this one's sign. With the divisor in A, the partial remainder in B and RAMQU, each step is r ← 2(r ± d) with Q's
+top bit coming in below and the quotient bit going into Q; the divisor sits at least a bit below the top, so the
+remainder's sign is kept across the shift, and the first step needs N clear. With MSEL shared, a word with DSRC PROD
+can't use DSTEP or TSTLT (`uasm.py` refuses it).
 
 ## VMEM: vector memory and the address units
 
@@ -174,13 +212,30 @@ Codes 11-15 are reserved. COND has no sign of its own; TSTA and TSTX bring a sig
 | 9-14 | RDA+ … WRD+ | 1-6, then the pointer steps by its stride |
 | 15 | LDPTR | the unit NEXT's low 2 bits name (1 A, 2 B, 3 D) ← its job start + Y (**decided**, 2026-12-29) |
 
-**The address units** A, B and D each hold an element's index (the slot; with PACKED, slot × 2 + half) and a stride,
-signed, in elements; a step adds the stride. The front end sets them from JOB's handles, offsets and strides when the
-job starts. With PACKED a read takes the half's 4 bytes into the latch's bytes 0-3, or, with the format latch at 8
-in the read's word, into bytes 4-7, the rest 0; a write writes only the half's bytes (for format 8, the value's
-bytes 4-7 into the half). So a packed element written and read back in the same format gives the same value (ooap
-issues 40 and 44).
-COND's packed half (`D`) is pointer A's half bit (**decided**).
+**The address units** A, B and D (ooap issue 46, H2-H5) each hold an element's index, in elements of the unit's
+**width** (1, 2, 4 or 8 bytes, JOB's WIDTHS: element *i* is vector memory's bytes *i* × width on, a 20-bit byte
+address for the 1 MB), a **stride** (16 bits, signed, in elements), its row's start and a **pitch**, and a **mode**
+(JOB's MODES). The front end sets them from JOB's handles, offsets, strides, pitches, WIDTHS and MODES when the job
+starts.
+
+- **A read** of an element narrower than a slot takes its bytes into the latch's bytes from 0, the rest 0, or, with
+  the format latch at 8 in the read's word, into bytes 4-7; a slot's read, and any read with the format latch at
+  10 (BYTE), takes the whole slot. The latch keeps the width it was read at, for RAWS and RAWU. **A write** writes
+  only the format's bytes, at most the element's width from its start (for format 8, the value's bytes 4-7). So an
+  element written and read back in the same format gives the same value (ooap issues 40 and 44).
+- **A step** (RDA+ … WRD+): a linear unit adds the stride; a **circular** unit adds it modulo its handle's elements
+  (the handle's whole length is the buffer), so it never leaves the handle; a **bit-reversed** unit counts its
+  element *n* in the row and goes to the row's start plus *n* with its low *b* bits reversed (the bits above as
+  they are), times the stride, *b* being PARAM's high byte.
+- **Rows** (H4): a row counter sits beside the element counter. At the end of a row (HOST ENDEL taking the element
+  counter to 0 with rows still to run), every unit goes to its row's start plus its pitch (a circular one's modulo
+  its handle), in the same cycle, and the element counter is COUNT again. So "element count zero" (COND 9) comes at
+  the last row's end only, and a 2-D job's microcode is a 1-D loop. A row's start inside the handle clears a unit's
+  outside bit, as an LDPTR does; a handle-0 unit stays outside.
+
+**COND `D`, AODD** (**PROPOSED**, ooap issue 46's step 3; it was PACKED's half): pointer A's element index is odd,
+in elements of its width, whatever the width. With four-byte elements it is the high half of a slot, as the half
+bit was; it is a tap of the index's bit 0, so it needs nothing new.
 
 **LDPTR and the bounded units** (ooap issue 29, D6; decided by the owner on 2026-12-29, a change after the freeze:
 [design.md's change log](design.md#change-log)). Without it no microword can point a unit at a computed index, so no
@@ -189,9 +244,11 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
 - **Which unit:** NEXT's low 2 bits, 1 A, 2 B, 3 D (0 loads none). So an LDPTR word neither branches (its SEQ is one
   that doesn't read NEXT) nor reads IMM; `uasm.py` refuses one that tries, and writes the unit from `unit=`.
 - **What it loads:** the unit's job start (the operand's first element: its handle's start plus its offset) + Y, Y
-  the mantissa group's 40-bit two's complement value. The sum is at full width, with no wrap and no truncation to the
-  unit's 15 or 16 bits, and is checked against [0, the handle's elements); under PACKED an element is a half slot, so
-  the handle has slots × 2. **There is no multiply by the stride:** the stride is kept, for stepping (RDB+ walks a
+  the mantissa group's 40-bit two's complement value, in elements of the unit's width. The sum is checked as the
+  20-bit units do it (below), with no wrap and no truncation, against [0, the handle's elements). A circular unit
+  is checked the same way, not taken modulo (**PROPOSED**, ooap issue 46's step 3: a modulo of any Y is a divide,
+  where the step's wrap is one compare and subtract); a bit-reversed unit's next step goes on from its row's next
+  element as its mode says. **There is no multiply by the stride:** the stride is kept, for stepping (RDB+ walks a
   record's fields after an LDPTR to it); an overlay scales Y by its record's size itself, by shifts or the
   multiplier.
 - **Each unit keeps its handle's bounds,** and every access through it is checked. A unit outside its handle, by an
@@ -201,16 +258,15 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
   A unit whose JOB handle is 0 has no elements, so it starts the job outside: every read through it gives 0 and
   every write is dropped, each with OPERR, and since its bounds are its handle's, no LDPTR brings it inside.
   **While a unit is outside, its index is the last one it held inside its handle** (the step or LDPTR that would
-  have left it is not taken; a handle-0 unit's is 0), so COND's packed half (`D`, pointer A's half bit) reads that
-  index's half; and **a dropped BYTE-format write doesn't step the text pointer** (`tools/usim.py` does both so;
+  have left it is not taken; a handle-0 unit's is 0), so COND's AODD (`D`, pointer A's index's bit 0) reads that
+  index's bit 0; and **a dropped BYTE-format write doesn't step the text pointer** (`tools/usim.py` does both so;
   ooap issue 37).
 - **A file that uses it says so:** `needs` bit 0 in its `.MC` header ([contracts/firmware.md](../contracts/firmware.md)),
   which `uasm.py` sets for any word with VMEM 15, so a card without LDPTR refuses it with `E_UCNEED`.
-- **Its cost:** a 2-bit decode of NEXT, gated by VMEM 15; the full-width check is Y's top 24 bits all equal to its sign,
-  leaving Y 17 bits signed; the start less the handle's first element is 17 bits unsigned (a packed handle has up to
-  2^17 elements), so their sum takes 19 bits signed to hold (from -2^16 to under 3 × 2^16), a 19-bit add, and its check
-  a compare of that sum with 0 and the size; and a compare on every access. A "× stride" would have been an 8 × 17-bit
-  multiply in one microcycle; there is none (LDPTR is being redesigned, see ooap issue 46).
+- **Its cost** (grown with H3's 20-bit indices, RD46-9): a 2-bit decode of NEXT, gated by VMEM 15; the check is Y's
+  top 20 bits all equal to its sign, leaving Y 21 bits signed; the start less the handle's first element is 20 bits
+  unsigned (a byte handle has up to 2^20 elements); their sum, a 22-bit signed add, compared with 0 and the size; and
+  a compare on every access. There is no "× stride".
 
 ## HOST: the host's side
 
@@ -297,28 +353,33 @@ changes `microword.py`'s fields or codes: each uses one of the format latch's fr
 **1. How a job's FLAGS and PARAM reach the microcode.**
 
 - **What the front end sets** when a job passes its checks: the address units (each pointer's index, its stride,
-  PACKED's halves), the element counter (COUNT) and a **job argument latch** holding OP, FLAGS, SCALAR, PARAM and FMT.
+  width, mode, pitch and row), the element and row counters (COUNT, ROWS) and two **job argument latches**, ARGS's
+  OP, FLAGS, WIDTHS, SCALAR and FMT and ARGS2's PARAM, ROWS and MODES (ooap issue 46, U6).
   Then "job pending", and JMAP, **which loads the format latch with JOB's FMT** for every operation (above, "The format
   latch"; ooap issue 39). VCONV, which ignores FMT, loads its two formats from PARAM by LDFMT in its own routine,
   **before every element's read** the low nibble and before every store the high nibble (where `fstv` takes it, RM's
   FMT): `jrest`, after `jargs` and after every command served at `jnext`, puts JOB's FMT back in the format latch and RM
   (ooap issue 42). SCALAR already reaches the slices through RSEL (above).
-- **How the microcode reads the latch:** format code **9, ARGS** (it was JOBARG). With the format latch at 9, DSRC
-  OPBUF takes the argument latch instead of OPBUF, as an integer, the sign 0:
+- **How the microcode reads the latches:** format codes **9, ARGS** (it was JOBARG) and **13, ARGS2**. With the
+  format latch at either, DSRC OPBUF takes that argument latch instead of OPBUF, as an integer, the sign 0:
   - **the exponent group's D** (revised by the owner, 2026-12-19; it was 40) is FMT in bits 0-3, CONTROL's ROUND
     in bit 4 and SINGLE in bit 7: the format and the mode as they were at CMD's write, or at the job's start. So
     the microcode can learn the mode at all (no COND or DSRC code reads CONTROL), and a scalar command's FMT;
-  - **the mantissa's D**, while a scalar command is served (from its CJV to its DONE): byte 2 REGSEL and byte 4
-    CMD, the rest 0; otherwise the job's: bytes 0-4 FLAGS, PARAM, SCALAR, FMT and OP. RSEL's rule picks which
-    (served, the command's, else the job's), so a command written mid-element or served between a job's elements
-    never disturbs the job's latch.
+  - **the mantissa's D**, while a scalar command is served (from its CJV to its DONE): ARGS's byte 2 REGSEL and
+    byte 4 CMD, the rest 0, and ARGS2 0 (a scalar command has none of its fields); otherwise the job's: **ARGS's
+    bytes 0-4 FLAGS, WIDTHS, SCALAR, FMT and OP** (WIDTHS where 0.3's PARAM was, so every other byte keeps its
+    place), and **ARGS2's bytes 0-1 PARAM, 2-3 ROWS and 4 MODES** (**PROPOSED**, ooap issue 46's step 3). RSEL's
+    rule picks which (served, the command's, else the job's), so a command written mid-element or served between a
+    job's elements never disturbs the job's latches. The exponent's D is the same for both.
 
   A routine that needs them reads them once: a job's with LDFMT 9, one word that writes D into R12 (the jobs'
   scratch), and LDFMT back from R12's FMT byte (`jargs`); ACC and COMPLEX are then tests of R12 (AND with IMM, Z).
+  A routine that needs PARAM, ROWS or MODES reads ARGS2 the same way (the call table's `jargs2`, ooap issue 46's
+  step 4).
   A scalar routine's into R8 (`args`); the mode and FMT are tests of its exponent (AND with IMM, the exponent
   zero). A routine that needs none of them reads nothing.
 - **Why this way:** DSRC's eight codes and COND's sixteen are all used; the front end doesn't write the slices'
-  registers, so it can't put the arguments in R12 itself (being redesigned, see ooap issue 46); and choosing a routine
+  registers, so it can't put the arguments in R12 itself; and choosing a routine
   for each combination of the flags through the mapping RAM would take an entry for each operation and
   combination. The crossbar's free format codes cost no microword bits. The alternative, DSRC widened to 4 bits
   from the reserved bit 0, costs the last spare bit for one read a job.
@@ -343,11 +404,12 @@ changes `microword.py`'s fields or codes: each uses one of the format latch's fr
     latch, each as an unsigned integer in D's low byte (the exponent 40, the sign 0), and the read steps the
     pointer;
   - a VMEM write writes Y's low byte to byte (pointer mod 8) of the slot alone, and steps the pointer.
-- **The text pointer** goes to 0 when each command is served (its CJV; HOST TEXT's, as now), and at a job's start to its
-  offset's byte in the slot (4 for a packed half 1). The job's routine steps the address unit (RDA+, WRD+) each time the
-  pointer passes a slot's end.
-- **As built (AP8, `usim.py`):** with the format latch at 10 a VMEM read latches the whole slot, PACKED or not, so
-  byte (pointer mod 8) is the slot's own; the pointer at a job's start takes pointer A's half. Both are for the
+- **The text pointer** goes to 0 when each command is served (its CJV; HOST TEXT's, as now), and at a job's start to
+  pointer A's first element's byte in its slot (its byte address mod 8). The job's routine steps the address unit
+  (RDA+, WRD+) each time the pointer passes a slot's end.
+- **As built (AP8, `usim.py`):** with the format latch at 10 a VMEM read latches the whole slot, whatever the
+  unit's width, so byte (pointer mod 8) is the slot's own, and a write writes that byte of the element's slot; the
+  pointer at a job's start takes pointer A's byte in its slot. Both are for the
   text group (FTOA and ATOF, AP8's group 7) to confirm: the job's FTOA writes through pointer D, and a scalar
   command served between its elements sets the pointer to 0.
 - So the scalar ATOF reads TEXT, the job's ATOF reads vector memory, and the job's FTOA writes it, with one routine
@@ -357,6 +419,6 @@ changes `microword.py`'s fields or codes: each uses one of the format latch's fr
 
 ## Open after the freeze
 
-- **The text pointer at a job's start** and a byte read under PACKED (above), for the text group to confirm with
-  the owner.
+- **The text pointer at a job's start** and a byte read through a unit narrower than a slot (above), for the text
+  group to confirm with the owner.
 - **The microcycle counts** of everything here are the microcode's to measure (spec, section 3).

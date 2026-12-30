@@ -265,7 +265,7 @@ class Programs(unittest.TestCase):
         c = self.card()
         c.vmem[0:8] = bytes([0x41, 0, 0, 0, 0x42, 0, 0, 0])
         c.vmem[8:16] = bytes(range(0xE0, 0xE8))
-        self.assertTrue(c.submit_job(0x01, 1, a=(1, 1), d=(3, 1), flags=0x10, fmt=2))  # A's high half to D's high
+        self.assertTrue(c.submit_job(0x01, 1, a=(1, 1), d=(3, 1), widths=W4, fmt=2))  # A's high half to D's high
         c.run(lambda k: k.job is None, 1000)
         self.assertEqual(bytes(c.vmem[8:16]), bytes([0xE0, 0xE1, 0xE2, 0xE3, 0x42, 0xE5, 0xE6, 0xE7]))
 
@@ -317,7 +317,7 @@ class Programs(unittest.TestCase):
         c = usim.Card(r.mc)
         c.vmem[0:8] = bytes(4) + struct.pack("<h", -2) + bytes(2)          # A: slot 0's high half, INT16 -2
         c.mant.ram[5], c.exp.ram[5], c.signs[5] = 0x8000000000, 1, 0       # R5, the command's source
-        self.assertTrue(c.submit_job(0x01, 1, a=(1, 1), d=(3, 1), flags=0x10, scalar=3, fmt=3))
+        self.assertTrue(c.submit_job(0x01, 1, a=(1, 1), d=(3, 1), widths=W4, scalar=3, fmt=3))
         c.run(lambda k: k.upc == r.symbols["mid"], 100)
         text = c.text_ptr
         c.command(0x43, regsel=0x65, fmt=7, opbuf=bytes(range(1, 9)))      # FMOV R6 <- R5, FMT MBF64
@@ -346,9 +346,10 @@ class Programs(unittest.TestCase):
         return uasm.assemble(src, crom=False)
 
     def test_usim_a_vmem_write_in_format_8_writes_bytes_4_to_7_alone(self):
-        # format 8, INT32HI, is bytes 4-7 of a slot (a packed half's 4 bytes); 9 and 11-15 write nothing
-        # (with PACKED, the high half; and, R41-3, the low half, where format 8's value bytes go to bytes 0-3)
-        for fmt in (8, 9, 11, 12, 13, 14, 15):
+        # format 8, INT32HI, is bytes 4-7 of a slot (a four-byte element's 4 bytes); 9 and 13-15 write nothing
+        # (in four-byte elements, the high one; and, R41-3, the low one, where format 8's value bytes go to bytes
+        # 0-3). The raw formats, 11 and 12, are usim_raw_formats_roundtrip's
+        for fmt in (8, 9, 13, 14, 15):
             for packed, half in ((False, None), (True, 1), (True, 0)):
                 with self.subTest(fmt=fmt, packed=packed, half=half):
                     r = self.assemble_with_kernel(f"""
@@ -361,7 +362,7 @@ class Programs(unittest.TestCase):
                     c.mant.ram[13], c.exp.ram[13], c.signs[13] = 0x12345678, 40, 0
                     c.vmem[8:16] = bytes(range(0xE0, 0xE8))
                     d = (2 + half, 1) if packed else (1, 1)           # slot 1, or one of its halves
-                    self.assertTrue(c.submit_job(0x01, 1, d=d, flags=0x10 if packed else 0))
+                    self.assertTrue(c.submit_job(0x01, 1, d=d, widths=W4 if packed else 0))
                     c.run(lambda k: k.job is None, 100)
                     want = bytes(range(0xE0, 0xE8))
                     if fmt == 8:
@@ -389,13 +390,13 @@ class Programs(unittest.TestCase):
                 c.vmem[0:8] = lo + hi
                 c.vmem[8:16] = bytes(range(0xE0, 0xE8))
                 # read slot 0's half into R13 and write it to the same half of slot 1, both in format 8
-                self.assertTrue(c.submit_job(0x01, 1, a=(half, 1), d=(2 + half, 1), flags=0x10))
+                self.assertTrue(c.submit_job(0x01, 1, a=(half, 1), d=(2 + half, 1), widths=W4))
                 c.run(lambda k: k.job is None, 100)
                 self.assertEqual((c.mant.ram[13], c.exp.ram[13], c.signs[13]), usim.unpack(4, value))
                 kept = bytes(range(0xE0, 0xE8))
                 self.assertEqual(bytes(c.vmem[8:16]), value + kept[4:] if half == 0 else kept[:4] + value)
                 # the element written in format 8 reads back in format 8 as the same value
-                self.assertTrue(c.submit_job(0x01, 1, a=(2 + half, 1), d=(4, 1), flags=0x10))
+                self.assertTrue(c.submit_job(0x01, 1, a=(2 + half, 1), d=(4, 1), widths=W4))
                 c.run(lambda k: k.job is None, 100)
                 self.assertEqual((c.mant.ram[13], c.exp.ram[13], c.signs[13]), usim.unpack(4, value))
         # without PACKED a format-8 read still takes the slot's bytes 4-7
@@ -456,27 +457,11 @@ class Programs(unittest.TestCase):
             c.scalar(0x02, regsel=0x07, fmt=fmt)
             self.assertEqual(bytes(c.opbuf), b, fmt)
 
-    def test_the_multiplier_places_its_product(self):
-        nop_a = uw.slice_i("NOP", "OR", "ZA")
-        words = [uw.encode({"A": 1, "MI": nop_a, "ALIGN": uw.ALIGN["LDMA"]}),
-                 uw.encode({"A": 2, "MI": nop_a, "ALIGN": uw.ALIGN["LDMB"]}),
-                 uw.encode({"DSRC": uw.DSRC["PROD"], "MSEL": 3 * 4 + 3, "B": 3,
-                            "MI": uw.slice_i("RAMF", "OR", "DZ")}),
-                 uw.encode({"DSRC": uw.DSRC["PROD"], "MSEL": 1 * 4 + 0, "B": 4,
-                            "MI": uw.slice_i("RAMF", "OR", "DZ")})]
-        c = self.card(words)
-        c.mant.ram[1] = (0xAB << 32) | (0x12 << 16)
-        c.mant.ram[2] = (0xCD << 32) | (0x34 << 8)
-        for _ in words:
-            c.step()
-        self.assertEqual(c.mant.ram[3], (0xAB * 0xCD) << 24)      # weight 6 at byte 3
-        self.assertEqual(c.mant.ram[4], 0x12 * 0x34)              # weight 1 at byte 0
-
     def test_the_aligner_sticky_and_the_lzc(self):
         nop_a = uw.slice_i("NOP", "OR", "ZA")
         to = uw.slice_i("RAMF", "OR", "DZ")
         words = [uw.encode({"A": 1, "MI": nop_a}),
-                 uw.encode({"DSRC": uw.DSRC["ALIGN"], "ALIGN": uw.ALIGN["RIMM"], "NEXT": 2, "B": 2, "MI": to}),
+                 uw.encode({"DSRC": uw.DSRC["ALIGN"], "ALIGN": uw.ALIGN["RIMM"], "NEXT": 16, "B": 2, "MI": to}),
                  uw.encode({"DSRC": uw.DSRC["LZC"], "B": 3, "MI": to})]
         c = self.card(words)
         c.mant.ram[1] = 0x0012345601
@@ -507,7 +492,7 @@ class Programs(unittest.TestCase):
             slot, half = divmod(i, 2)
             c.vmem[8 * (100 + slot) + 4 * half:8 * (100 + slot) + 4 * half + 4] = exact.encode(exact.MBF32, x)[:4]
         # every other element of A, from its second, into D's elements from slot 200 half 1, densely
-        self.assertTrue(c.submit_job(0x01, 3, a=(2 * 100 + 1, 2), d=(2 * 200 + 1, 1), flags=0x10, fmt=exact.MBF32))
+        self.assertTrue(c.submit_job(0x01, 3, a=(2 * 100 + 1, 2), d=(2 * 200 + 1, 1), widths=W4, fmt=exact.MBF32))
         c.run(lambda k: k.job is None, 1000)
         self.assertEqual(c.replies, [(0x01, 0, 3, usim.NO_EXCEPTION)])
         got = [exact.decode(exact.MBF32, c.vmem[8 * 200 + 4 * k:8 * 200 + 4 * k + 4]) for k in (1, 2, 3)]
@@ -559,8 +544,8 @@ class Kernel(unittest.TestCase):
         self.assertEqual(c.errcode, 0)
         r3 = (c.mant.ram[3], usim.sext(c.exp.ram[3], 12), c.signs[3])
         self.assertEqual(r3, usim.unpack(exact.MBF40, r3_bytes))     # the command's own mode, not the job's
-        # the job's arguments, as format 9 gave them: FLAGS, PARAM, SCALAR, FMT, OP; FMT and the mode
-        self.assertEqual((c.mant.ram[14], c.exp.ram[14]), (0x0106053300, exact.MBF32 | 0x90))
+        # the job's arguments, as format 9 gave them: FLAGS, WIDTHS, SCALAR, FMT, OP; FMT and the mode
+        self.assertEqual((c.mant.ram[14], c.exp.ram[14]), (0x0106050000, exact.MBF32 | 0x90))
 
 
 @unittest.skipUnless(HAVE_MPMATH, "no mpmath")
@@ -631,6 +616,7 @@ class Skeleton(unittest.TestCase):
 
 EXAMPLE = UCODE / "examples" / "example.uc"
 INT32 = 4
+W4 = 0b010101           # JOB's WIDTHS: four-byte elements for A, B and D (0.3's PACKED layout)
 
 
 def i32(xs):
@@ -969,7 +955,7 @@ class LDPTR(unittest.TestCase):
             slot, half = divmod(38 * per + i, per)
             v = struct.pack("<i", 100 + i)
             c.vmem[8 * slot + 4 * half:8 * slot + 4 * half + (4 if packed else 8)] = v + (b"" if packed else bytes(4))
-        c.submit_job(0x01, 1, b=(41 * per, stride), flags=0x10 if packed else 0, fmt=INT32,
+        c.submit_job(0x01, 1, b=(41 * per, stride), widths=W4 if packed else 0, fmt=INT32,
                      bounds=((0, 0), (40 * per, 6 * per), (0, 0)))
         c.fmt_latch = INT32                         # as the front end's JMAP sets it
         for _ in range(len(before) + 1 + len(words)):
@@ -1020,10 +1006,270 @@ class LDPTR(unittest.TestCase):
                     else:
                         self.assertEqual((bytes(c.vmem), c.job.status), (mem, 0x43))
             # a negative stride: from the handle's first element a step back leaves it, and a read gives 0
-            c = self.run_words(-start, ({"VMEM": uw.VMEM["RDB+"]},) + self.READ, packed=packed, stride=0xFF)
+            c = self.run_words(-start, ({"VMEM": uw.VMEM["RDB+"]},) + self.READ, packed=packed, stride=-1)
             self.assertEqual((self.value(c), c.job.status), (0, 0x43))
-            c = self.run_words(1 - start, ({"VMEM": uw.VMEM["RDB+"]},) + self.READ, packed=packed, stride=0xFF)
+            c = self.run_words(1 - start, ({"VMEM": uw.VMEM["RDB+"]},) + self.READ, packed=packed, stride=-1)
             self.assertEqual((self.value(c), c.job.status), (100 + 2 * per, 0))
+
+
+class NewCodes(unittest.TestCase):
+    """The microword's codes changed and added by ooap issue 46 (U1-U6) and the address units' widths, rows and
+    modes (H2-H5), word by word, from docs/microword.md."""
+
+    TO = uw.slice_i("RAMF", "OR", "DZ")
+    YA = uw.slice_i("NOP", "OR", "ZA")
+
+    def card(self, *words):
+        return usim.Card(mcfile.MC(0, 0, [uw.encode(w) for w in words] + [0], [(0x101, 0)], b""))
+
+    def steps(self, c, n):
+        for _ in range(n):
+            c.step()
+
+    def ldfmt(self, fmt):
+        return {"DSRC": uw.DSRC["IMM"], "NEXT": fmt, "MI": uw.slice_i("NOP", "OR", "DZ"), "VMEM": uw.VMEM["LDFMT"]}
+
+    def test_usim_product_parts(self):
+        # MA and MB from R1 and R2 (their bits 39-8, 32 bits each; bits 7-0 aren't the multiplier's), then each part
+        # on D into R3. Hand-worked: FixedMul(1.5, -2.0) is -3.0; 3 x 5 is 15; -1 x -1's top is 0, 1's low.
+        cases = [(0x18000, -0x20000), (3, 5), (-1, -1), (-2 ** 31, -2 ** 31), (0x12345678, -0x6543210F),
+                 (0xFFFFFFFF, 0xFFFFFFFF), (-7, 0x7FFFFFFF)]
+        hand = {(0x18000, -0x20000): {"FIX": -0x30000}, (3, 5): {"LO32": 15, "HI32": 0, "HI40": 0},
+                (-1, -1): {"LO32": 1, "HI32": 0}}
+        for x, y in cases:
+            a, b = x & 0xFFFFFFFF, y & 0xFFFFFFFF
+            signed, unsigned = usim.sext(a, 32) * usim.sext(b, 32), a * b
+            want = {"HI40": (unsigned >> 24, int(bool(unsigned & 0xFFFFFF))),
+                    "FIX": (((signed >> 16) & 0xFFFFFFFF) << 8, 0),
+                    "LO32": ((signed & 0xFFFFFFFF) << 8, 0),
+                    "HI32": (((signed >> 32) & 0xFFFFFFFF) << 8, 0)}
+            for part, v in hand.get((x, y), {}).items():
+                self.assertEqual(want[part][0], (v & 0xFFFFFFFF) << 8 if part != "HI40" else v, (x, y, part))
+            for part, code in uw.PROD.items():
+                with self.subTest(x=x, y=y, part=part):
+                    c = self.card({"A": 1, "MI": self.YA, "ALIGN": uw.ALIGN["LDMA"]},
+                                  {"A": 2, "MI": self.YA, "ALIGN": uw.ALIGN["LDMB"]},
+                                  {"DSRC": uw.DSRC["PROD"], "MSEL": code, "B": 3, "MI": self.TO})
+                    c.mant.ram[1], c.mant.ram[2] = (a << 8) | 0xA5, (b << 8) | 0x5A
+                    self.steps(c, 3)
+                    self.assertEqual((c.mant.ram[3], c.sticky), want[part])
+
+    def test_usim_barrel_shifts(self):
+        # the Y latch from R1 (and the E latch from R1's exponent), then the shift into R2. 0x8000000080's bit 7 is
+        # the one a right shift of 8 loses and of 7 keeps; 0xC000000001's bit 0 any right shift loses
+        for y in (0xC000000001, 0x8000000080):
+            for n in (0, 1, 7, 8, 39, 40):
+                right, lost = y >> n, int(bool(y & ((1 << n) - 1)))
+                left = (y << n) & usim.M_MASK
+                for mode, want in (("RIMM", (right, lost)), ("REXP", (right, lost)), ("LIMM", (left, 0))):
+                    with self.subTest(y=hex(y), n=n, mode=mode):
+                        shift = {"DSRC": uw.DSRC["ALIGN"], "ALIGN": uw.ALIGN[mode], "B": 2, "MI": self.TO}
+                        if mode != "REXP":
+                            shift["NEXT"] = n
+                        c = self.card({"A": 1, "MI": self.YA, "EI": self.YA}, shift)
+                        c.mant.ram[1], c.exp.ram[1] = y, n
+                        self.steps(c, 2)
+                        self.assertEqual((c.mant.ram[2], c.sticky), want)
+        c = self.card({"A": 1, "MI": self.YA, "EI": self.YA},
+                      {"DSRC": uw.DSRC["ALIGN"], "ALIGN": uw.ALIGN["REXP"], "B": 2, "MI": self.TO})
+        c.mant.ram[1], c.exp.ram[1] = 0xC000000001, -7 & usim.E_MASK
+        self.steps(c, 2)
+        self.assertEqual((c.mant.ram[2], c.sticky), (0xC000000001, 0))  # a negative difference shifts nothing
+        for n in (0, 1, 7, 8, 39, 40):                                   # left by the leading zeros: all of them
+            with self.subTest(lzc=n):
+                y = (1 << (39 - n)) | 1 if n < 40 else 0
+                c = self.card({"A": 1, "MI": self.YA},
+                              {"DSRC": uw.DSRC["ALIGN"], "ALIGN": uw.ALIGN["LLZC"], "B": 2, "MI": self.TO})
+                c.mant.ram[1] = y
+                self.steps(c, 2)
+                self.assertEqual(c.mant.ram[2], (y << n) & usim.M_MASK)
+                self.assertEqual(c.mant.ram[2] >> 39, int(n < 40))
+
+    def test_usim_dstep_divides(self):
+        # n / d by 17 DSTEPs: the divisor d at bits 16-31 (a bit's headroom under the top), the partial remainder
+        # from n in R2, Q from 0; each step adds or subtracts by the last step's latched N, and Q takes the
+        # inverse of this step's sign. The quotient is Q's low 17 bits; CARRY's own carry-in (0) is overridden.
+        step = {"A": 1, "B": 2, "MI": uw.slice_i("RAMQU", "ADD", "AB"), "MSEL": uw.SGN["DSTEP"],
+                "HOST": uw.HOST_FLAGS}
+        for n, d in ((1000, 7), (65535, 1), (0, 5), (12345, 12345), (65535, 65535), (100, 3), (1, 65535),
+                     (131071, 1), (65536 * 3 - 1, 3)):
+            with self.subTest(n=n, d=d):
+                c = self.card({"A": 2, "MI": self.YA, "HOST": uw.HOST_FLAGS}, *[step] * 17)
+                c.mant.ram[1], c.mant.ram[2] = d << 16, n
+                self.steps(c, 18)
+                self.assertEqual(c.mant.q & 0x1FFFF, n // d)
+
+    def test_usim_raw_formats_roundtrip(self):
+        # element 1 of a unit of width 1, 2 or 4 read raw into R3, then written raw through D: R3 holds it
+        # sign- or zero-extended to 32 bits at bits 39-8, and D's element alone takes its bytes back
+        for w, code in ((1, 3), (2, 2), (4, 1)):
+            for pattern in (b"\x00\x00\x00\x00", b"\x7f\xff\xff\x7f", b"\x80\x00\x00\x80", b"\xff\xff\xff\xff",
+                            b"\x5a\xa5\x3c\xc3"):
+                elem = pattern[:w]
+                for fmt in (usim.FMT_RAWS, usim.FMT_RAWU):
+                    with self.subTest(width=w, elem=elem.hex(), fmt=fmt):
+                        c = self.card(self.ldfmt(fmt), {"VMEM": uw.VMEM["RDA"]},
+                                      {"DSRC": uw.DSRC["VMEM"], "B": 3, "MI": self.TO},
+                                      {"A": 3, "MI": self.YA, "VMEM": uw.VMEM["WRD"]})
+                        c.vmem[0:8] = bytes([0x11] * w) + elem + bytes([0x22] * (8 - 2 * w))
+                        c.vmem[8:16] = bytes([0xEE] * 8)
+                        widths = code | code << 2 | code << 4
+                        c.submit_job(0x01, 1, a=(1, 1), d=(8 // w + 1, 1), widths=widths)
+                        self.steps(c, 4)
+                        v = int.from_bytes(elem, "little", signed=fmt == usim.FMT_RAWS)
+                        self.assertEqual(c.mant.ram[3], (v & 0xFFFFFFFF) << 8)
+                        self.assertEqual(bytes(c.vmem[8:16]), bytes([0xEE] * w) + elem + bytes([0xEE] * (8 - 2 * w)))
+
+    def test_usim_tstlt_signed_order(self):
+        # a - b with INT32s at bits 39-8 (RAWS's place): TSTLT's N is a < b, signed, also where the subtraction
+        # overflows (INT32_MIN against 1, INT32_MAX against -1), which N alone gets wrong
+        sub = {"A": 1, "B": 2, "MI": uw.slice_i("NOP", "SUBS", "AB"), "CARRY": uw.CARRY["ONE"][0],
+               "MSEL": uw.SGN["TSTLT"], "HOST": uw.HOST_FLAGS}
+        top = 2 ** 31
+        for a, b in ((-top, 1), (top - 1, -1), (1, -top), (-1, top - 1), (5, 5), (-3, 2), (2, -3), (-top, top - 1),
+                     (top - 1, -top), (0, 0)):
+            with self.subTest(a=a, b=b):
+                c = self.card(sub)
+                c.mant.ram[1], c.mant.ram[2] = (a & 0xFFFFFFFF) << 8, (b & 0xFFFFFFFF) << 8
+                self.steps(c, 1)
+                self.assertEqual(c.flags["N"], int(a < b))
+
+    ARGS = """
+        .context scalar
+    sa:     dsrc=IMM imm=9 mi=NOP,OR,DZ vmem=LDFMT
+            dsrc=OPBUF b=d mi=RAMF,OR,DZ ei=RAMF,OR,DZ
+            dsrc=IMM imm=13 mi=NOP,OR,DZ vmem=LDFMT
+            dsrc=OPBUF b=R9 mi=RAMF,OR,DZ ei=RAMF,OR,DZ seq=CRTN host=DONE
+        .map $44 sa
+        .context job
+    ja:     dsrc=IMM imm=9 mi=NOP,OR,DZ vmem=LDFMT
+            dsrc=OPBUF b=R12 mi=RAMF,OR,DZ ei=RAMF,OR,DZ
+            dsrc=IMM imm=13 mi=NOP,OR,DZ vmem=LDFMT
+            dsrc=OPBUF b=R13 mi=RAMF,OR,DZ ei=RAMF,OR,DZ
+    mid:    seq=CJS next=jnext
+            dsrc=IMM imm=9 mi=NOP,OR,DZ vmem=LDFMT
+            dsrc=OPBUF b=R14 mi=RAMF,OR,DZ ei=RAMF,OR,DZ
+            dsrc=IMM imm=13 mi=NOP,OR,DZ vmem=LDFMT
+            dsrc=OPBUF b=R15 mi=RAMF,OR,DZ ei=RAMF,OR,DZ host=ENDEL
+            seq=CJP next=idle host=JOBEND
+        .mapjob $01 ja
+    """
+
+    def test_usim_args2_fields(self):
+        # a job's ARGS (R12) and ARGS2 (R13), each field distinct; a scalar command served at jnext reads its own
+        # ARGS (REGSEL, CMD, into R[d]) and an ARGS2 of 0 (into R9); after it, the job's again (R14, R15)
+        with tempfile.TemporaryDirectory() as tmp:
+            src = pathlib.Path(tmp) / "a.uc"
+            src.write_text(f'    .bank 0\n    .include "{KERNEL}"\n' + textwrap.dedent(self.ARGS))
+            r = uasm.assemble(src, crom=False)
+        c = usim.Card(r.mc)
+        c.control = 0x02 | 0x10                                     # ROUND: the job's mode
+        self.assertTrue(c.submit_job(0x01, 1, flags=0x0A, scalar=5, param=0xBEEF, fmt=4, widths=0b011011,
+                                     modes=0b010001, rows=0x1234))
+        c.run(lambda k: k.upc == r.symbols["mid"], 100)
+        c.control = 0x02 | 0x80                                     # SINGLE: the command's
+        c.command(0x44, regsel=0x21, fmt=6)
+        c.run(lambda k: k.job is None, 200)
+        args = 0x0A | 0b011011 << 8 | 5 << 16 | 4 << 24 | 0x01 << 32
+        args2 = 0xBEEF | 0x1234 << 16 | 0b010001 << 32
+        for reg, want in ((12, args), (13, args2), (14, args), (15, args2)):
+            self.assertEqual((c.mant.ram[reg], c.exp.ram[reg]), (want, 4 | 0x10), reg)
+        self.assertEqual((c.mant.ram[2], c.exp.ram[2]), (0x21 << 16 | 0x44 << 32, 6 | 0x80))
+        self.assertEqual((c.mant.ram[9], c.exp.ram[9]), (0, 6 | 0x80))
+
+    def loop(self):
+        """An element's loop: the raw format, A read into R13, R13 written through D, the element's end, again."""
+        return self.card(self.ldfmt(usim.FMT_RAWU), {"VMEM": uw.VMEM["RDA+"]},
+                         {"DSRC": uw.DSRC["VMEM"], "B": 13, "MI": self.TO},
+                         {"A": 13, "MI": self.YA, "VMEM": uw.VMEM["WRD+"], "HOST": uw.HOST["ENDEL"],
+                          "SEQ": uw.SEQ["CJP"], "NEXT": 1})
+
+    def elements(self, c, n):
+        """Run n elements of loop(): the values A gave, and "element count zero" after each."""
+        self.steps(c, 1)
+        got = []
+        for _ in range(n):
+            self.steps(c, 3)
+            got.append((c.mant.ram[13] >> 8, c.cond(uw.COND["CZERO"])))
+        return got
+
+    def test_usim_address_modes(self):
+        mem = bytes((7 * i + 3) & 0xFF for i in range(64))
+        b1, b2, b4 = 3, 2, 1                                        # WIDTHS' codes for 1, 2 and 4 bytes
+        with self.subTest("bytes and halfwords, each lane"):
+            for code, w in ((b1, 1), (b2, 2), (b4, 4)):
+                c = self.loop()
+                c.vmem[0:64] = mem
+                c.submit_job(0x01, 5, a=(3, 1), d=(512 // w + 3, 1), widths=code | code << 4)
+                got = [v for v, _ in self.elements(c, 5)]
+                self.assertEqual(got, [int.from_bytes(mem[w * k:w * k + w], "little") for k in range(3, 8)], w)
+                self.assertEqual(bytes(c.vmem[512:512 + 3 * w]), bytes(3 * w))           # D's elements 0-2 kept
+                self.assertEqual(bytes(c.vmem[512 + 3 * w:512 + 8 * w]), mem[3 * w:8 * w])
+                self.assertEqual(bytes(c.vmem[512 + 8 * w:576]), bytes(64 - 8 * w))
+        with self.subTest("circular: wraps at its buffer's end"):
+            c = self.loop()
+            c.vmem[0:64] = mem
+            # A: a buffer of 5 bytes from byte 16, its first element its fourth; D: 8 bytes from 512
+            c.submit_job(0x01, 8, a=(19, 1), d=(512, 1), widths=b1 | b1 << 4, modes=usim.CIRCULAR,
+                         bounds=((16, 5), (0, 0), (512, 8)))
+            self.assertEqual([v for v, _ in self.elements(c, 8)], [mem[16 + k % 5] for k in (3, 4, 5, 6, 7, 8, 9, 10)])
+            c = self.loop()
+            c.vmem[0:64] = mem
+            c.submit_job(0x01, 4, a=(17, -2), d=(512, 1), widths=b1 | b1 << 4, modes=usim.CIRCULAR,
+                         bounds=((16, 5), (0, 0), (512, 8)))       # backwards by 2: 1, 4, 2, 0 of the buffer
+            self.assertEqual([v for v, _ in self.elements(c, 4)], [mem[16 + k] for k in (1, 4, 2, 0)])
+        with self.subTest("bit-reversed: PARAM's high byte the bits"):
+            for bits, order in ((3, (0, 4, 2, 6, 1, 5, 3, 7)), (2, (0, 2, 1, 3, 4, 6, 5, 7))):
+                for stride in (1, 2):
+                    c = self.loop()
+                    c.vmem[0:64] = mem
+                    c.submit_job(0x01, 8, a=(32, stride), d=(512, 1), widths=b1 | b1 << 4, modes=usim.BITREV,
+                                 param=bits << 8)
+                    self.assertEqual([v for v, _ in self.elements(c, 8)], [mem[32 + k * stride] for k in order],
+                                     (bits, stride))
+        with self.subTest("rows: each unit to its row's start plus its pitch"):
+            c = self.loop()
+            c.vmem[0:64] = mem
+            # 3 rows of 3: A from byte 2, pitch 10; D from byte 512 + 40, pitch -8; "count zero" at the last's end
+            c.submit_job(0x01, 3, a=(2, 1), d=(552, 1), widths=b1 | b1 << 4, rows=3, pitches=(10, 0, -8))
+            got = self.elements(c, 9)
+            self.assertEqual([v for v, _ in got], [mem[2 + 10 * r + k] for r in range(3) for k in range(3)])
+            self.assertEqual([z for _, z in got], [False] * 8 + [True])
+            for r in range(3):
+                self.assertEqual(bytes(c.vmem[552 - 8 * r:555 - 8 * r]), mem[2 + 10 * r:5 + 10 * r], r)
+            self.assertEqual(c.job.done, 9)
+
+    def test_usim_ldptr_wide_bounds(self):
+        # LDPTR at the 20-bit indices' limits: a handle of every byte of the 1 MB (width 1) from its first or its
+        # last byte, and handles at memory's top in bytes and in slots; a read through B after it, raw
+        top = 1 << 20
+        cases = [  # (width code, (lo, size), start, y, inside)
+            (3, (0, top), 0, top - 1, True), (3, (0, top), 0, top, False), (3, (0, top), 0, -1, False),
+            (3, (0, top), 0, 2 ** 21 + 5, False), (3, (0, top), 0, -2 ** 21 + 5, False),
+            (3, (0, top), top - 1, -(top - 1), True), (3, (0, top), top - 1, -top, False),
+            (3, (0, top), top - 1, 0, True), (3, (0, top), top - 1, 1, False),
+            (3, (top - 8, 8), top - 6, 5, True), (3, (top - 8, 8), top - 6, 6, False),
+            (3, (top - 8, 8), top - 6, -2, True), (3, (top - 8, 8), top - 6, -3, False),
+            (0, (top // 8 - 4, 4), top // 8 - 1, 0, True), (0, (top // 8 - 4, 4), top // 8 - 1, 1, False),
+            (0, (top // 8 - 4, 4), top // 8 - 1, -3, True), (0, (top // 8 - 4, 4), top // 8 - 1, -4, False)]
+        for code, bounds, start, y, inside in cases:
+            with self.subTest(width=code, bounds=bounds, start=start, y=y):
+                w = usim.WIDTH_BYTES[code]
+                c = self.card(self.ldfmt(usim.FMT_RAWU),
+                              {"A": 13, "MI": self.YA, "VMEM": uw.VMEM["LDPTR"], "NEXT": 2},
+                              {"VMEM": uw.VMEM["RDB"]}, {"DSRC": uw.DSRC["VMEM"], "B": 14, "MI": self.TO})
+                for k in range(-8, 8):                                  # the bytes about each place, each its own
+                    for at in (k, bounds[0] * w + k, (start + y) * w + k):
+                        if 0 <= at < top:
+                            c.vmem[at] = (at * 37 + 11) & 0xFF or 1
+                c.mant.ram[13] = y & usim.M_MASK
+                c.submit_job(0x01, 1, b=(start, 1), widths=code << 2, bounds=((0, 0), bounds, (0, 0)))
+                self.steps(c, 4)
+                at = (start + y) * w
+                want = int.from_bytes(c.vmem[at:at + min(w, 4)], "little") if inside else 0
+                self.assertEqual((c.mant.ram[14] >> 8, c.job.status), (want, 0 if inside else 0x43))
+                if inside:
+                    self.assertNotEqual(want, 0)
 
 
 if __name__ == "__main__":
