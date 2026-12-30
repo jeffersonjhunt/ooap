@@ -13,5 +13,5 @@ gwbasic   0.1
 # release to carry them.
 # host 0.4 (the array-processor design: JOB's LEN 44, typed integers, the direct mode, PROG_DEF and PROG_FREE,
 # PRECMD, 1 MB) and firmware 0.3 (the call table's new entries, the microword's new codes) came with ooap issue 46,
-# decided by the owner on 2026-12-30, changed in place: nothing had shipped. ooap-0.7 is the first release to carry
-# them.
+# decided by the owner on 2026-12-30, changed in place: nothing had shipped. vectors 0.3 (the job records on host 0.4's
+# 44-byte JOB) came with the same issue's step 5, changed in place. ooap-0.7 is the first release to carry them.
