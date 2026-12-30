@@ -362,7 +362,8 @@ The same record for a built-in operation and an overlay's (0.4: it was 24 bytes)
   bit-reversed operand, else the job is `E_BADJOB`, so its run is the same elements as a linear operand's. A
   bit-reversed operand is `E_BADJOB` on MATMUL, VPOLY and VFIR, whose PARAM is all 16 bits (*n*, the degree, the
   taps), and so is a bit-reversed operand whose run isn't COUNT elements (ooap issue 46): VGATHER's B (a table),
-  FFTPASS's B (COUNT ÷ 2 twiddles) and MAT4's B (a matrix of 16).
+  FFTPASS's B (COUNT ÷ 2 twiddles), MAT4's B (a matrix of 16) and VBIQUAD's B (its five
+  coefficients).
 
 **Before it runs** the card checks, and on a failure replies at once with nothing written: an operation it doesn't
 know, a reserved FLAGS, WIDTHS or MODES bit or +42-43 set, a mode 3, COUNT 0, ACC or COMPLEX where the operation takes
@@ -582,7 +583,7 @@ takes SAT where integer. "L" marks those the lane unit runs on the integer forma
 | `$25` | VSCATTER | | D[A] = B: A holds indices into D, B the values |
 | `$26` | VSCAN | | D = the running sum of A |
 | `$27` | VHIST | | D[A] += 1, or with ACC D[A] += B |
-| `$28` | VCMP | L | D = −1, 0 or 1 as A is less than, equal to or greater than B; with PARAM 1-4, a mask (−1 or 0) for <, ≤, =, ≠ |
+| `$28` | VCMP | L | D = −1, 0 or 1 as A is less than, equal to or greater than B (on FIXED −1.0, 0 or 1.0, raw ±65,536); with PARAM 1-4, a mask (−1 or 0, all ones on FIXED too) for <, ≤, =, ≠ |
 | `$29` | VSEL | L | D = A where the mask at B is set, else R[s] |
 | `$2A` | VCOMPRESS | | D = the A whose mask at B is set, in order; their count to R[s] |
 | `$2B` | VEXPAND | | the D whose mask at B is set take A's elements in order |
@@ -596,9 +597,9 @@ takes SAT where integer. "L" marks those the lane unit runs on the integer forma
 | `$40` | VPOLY | | D = the polynomial of A whose coefficients are at B, highest first, degree PARAM (Horner's rule) |
 | `$41` | VRAMP | L | D = R[s] + i × R[s+1], i the element's index; exact on the integer formats |
 | `$42` | VFIR | | D = A filtered by PARAM taps at B (all 16 bits of PARAM; no shift); A may be circular |
-| `$43` | VBIQUAD | | D = A through a biquad section: five coefficients at B, its state in R[s+1] on |
-| `$44` | VCROSS | | D = −1, 0 or 1, the sign of the exact 2-D cross product of A's and B's (x, y) pairs |
-| `$45` | VRAND | L | D = xorshift random numbers, seeded from R[s] and the seed written back to it |
+| `$43` | VBIQUAD | | D = A through a biquad section: five coefficients at B, its state in R[s] to R[s+3] |
+| `$44` | VCROSS | | D = −1, 0 or 1 (on FIXED −1.0, 0 or 1.0), the sign of the exact 2-D cross product of A's and B's (x, y) pairs |
+| `$45` | VRAND | L | D = xorshift random numbers, seeded from R[s] and the seed written back to it, exactly, all 32 bits, whatever SINGLE says; a seed of 0 stays 0 |
 | `$50` | MATMUL | | D (m × p) = A (m × n) × B (n × p), row-major: ROWS is m, PARAM n, COUNT p; each matrix's rows its pitch apart |
 | `$51` | MAT4 | | D = the 4 × 4 matrix at B times each 4-vector of A |
 | `$52` | VSORT | | D = A's indices in the order of A's keys, stable (an argsort); later (ooap issue 46's last step) |
@@ -642,7 +643,7 @@ needs neither the slices nor the ring. How it shares the card is [the spec, sect
   | Byte | What |
   | --- | --- |
   | +0 | the operation: an L operation of "Job operations", lane by lane, or VLD, VST, VSHUF, VLUT or VGATHER |
-  | +1 | bits 1-0 the lane width (0 8 bits, 1 16, 2 32; 3 is `E_BADJOB`); bit 2 SAT; bit 3 UNSIGNED; bit 4 CONST, the second source is the constant in +3; bit 5 FIXED, 32-bit lanes are FIXED (VMUL is FixedMul); bits 7-6 0. FIXED with UNSIGNED is `E_BADJOB` (ooap issue 46), as JOB's UNSIGNED on FIXED is |
+  | +1 | bits 1-0 the lane width (0 8 bits, 1 16, 2 32; 3 is `E_BADJOB`); bit 2 SAT; bit 3 UNSIGNED; bit 4 CONST, the second source is the constant in +3; bit 5 FIXED, 32-bit lanes are FIXED (VMUL is FixedMul); bits 7-6 0. FIXED on lanes narrower than 32 bits, or with UNSIGNED, is `E_BADJOB` (ooap issue 46), as JOB's UNSIGNED on FIXED is |
   | +2 | the destination register (high nibble) and the first source (low nibble) |
   | +3 | the second source (low nibble), or the constant with CONST |
 

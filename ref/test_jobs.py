@@ -166,10 +166,10 @@ class IntegerRules(unittest.TestCase):
         lo, hi = self.limits(fmt, unsigned)
         return sorted({0, 1, 2, lo, lo + 1, hi, hi - 1} | ({hi // 2, hi // 2 + 1} if unsigned else {-1}))
 
-    def one(self, op, fmt, a, b, flags, param=0):
+    def one(self, op, fmt, a, b, flags, param=0, bh=2):
         w = WIDTH[fmt]
         mem = {1: ints(fmt, [a]), 2: ints(fmt, [b]), 3: ints(fmt, [0])}
-        job = J.Job(op, flags, count=1, a=1, b=2, d=3, fmt=fmt, param=param, widths=J.widths(w, w, w))
+        job = J.Job(op, flags, count=1, a=1, b=bh, d=3, fmt=fmt, param=param, widths=J.widths(w, w, w))
         reply, _ = J.run(job.pack(), 0, REGS, mem)
         return read_ints(mem[3], fmt, 1, bool(flags & J.UNSIGNED))[0], reply.status
 
@@ -200,6 +200,29 @@ class IntegerRules(unittest.TestCase):
                                     else:
                                         want = ((t - lo) % span + lo, 0)
                                 self.assertEqual(self.one(op, fmt, a, b, flags), want)
+                # the shifts, by PARAM and by B: VSHL's true result a x 2^n held as the others are; VSAR's and VSHR's
+                # never overflow (VSHR shifts the bits unsigned)
+                bits = 8 * x.FORMAT_BYTES[fmt]
+                for op in (J.VSHL, J.VSAR, J.VSHR):
+                    for a in self.edges(fmt, unsigned):
+                        for n in (0, 1, bits // 2, bits - 1, bits, bits + 5):
+                            for by_b in (False, True):
+                                with self.subTest(fmt=fmt, unsigned=unsigned, sat=sat, op=op, a=a, n=n, by_b=by_b):
+                                    if op == J.VSHL:
+                                        t = a * 2 ** n
+                                    elif op == J.VSAR:
+                                        t = a // 2 ** n
+                                    else:
+                                        t = (a % 2 ** bits) // 2 ** n
+                                    if lo <= t <= hi:
+                                        want = (t, 0)
+                                    elif sat and op == J.VSHL:
+                                        want = (lo if t < lo else hi, J.E_OVF)
+                                    else:
+                                        want = ((t - lo) % span + lo, 0)
+                                    got = self.one(op, fmt, a, n, flags, bh=2) if by_b else \
+                                        self.one(op, fmt, a, 0, flags, param=n, bh=0)
+                                    self.assertEqual(got, want)
 
 
 class MultiplyAccumulate(unittest.TestCase):
@@ -253,3 +276,127 @@ class MultiplyAccumulate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NewOperations(unittest.TestCase):
+    """Host 0.4's new operations, each against a plain loop over the same elements in element order, written here."""
+
+    def job(self, op, fmt, mem, count, flags=0, param=0, regs=None, b=2, d=3, a=1, **kw):
+        w = WIDTH.get(fmt, J.W8)
+        job = J.Job(op, flags, count=count, a=a, b=b, d=d, fmt=fmt, param=param,
+                    widths=kw.pop("widths", J.widths(w, w, w)), **kw)
+        reply, after = J.run(job.pack(), 0, regs or REGS, mem)
+        return reply, after
+
+    @staticmethod
+    def wrap(v, lo, hi):
+        return (v - lo) % (hi - lo + 1) + lo
+
+    def test_ref_new_ops_against_loops(self):
+        # guards: VSCAN, VHIST, VCOMPRESS, VEXPAND, VSCATTER, VRAMP, VRAND, VFIR, VBIQUAD or VCROSS differing from a
+        # plain loop: empty masks, repeated indices, a filter's start on a circular A, a zero seed
+        I8, I16, I32 = x.INT8, x.INT16, x.INT32
+        # VSCAN: a running sum, INT16 wrapping, and INT8 saturating where the running sum is held at each element
+        a = [30000, 5000, -20000, -30000, -1, 7]
+        for flags, fmt, lo, hi in ((0, I16, -2 ** 15, 2 ** 15 - 1), (J.SAT, I16, -2 ** 15, 2 ** 15 - 1)):
+            mem = {1: ints(fmt, a), 3: ints(fmt, [0] * 6)}
+            reply, _ = self.job(J.VSCAN, fmt, mem, 6, flags, b=0)
+            acc, want, ovf = 0, [], None
+            for i, v in enumerate(a):
+                t = acc + v
+                if flags & J.SAT and not lo <= t <= hi:
+                    t, ovf = (lo if t < lo else hi), ovf if ovf is not None else i
+                acc = self.wrap(t, lo, hi)
+                want.append(acc)
+            self.assertEqual(read_ints(mem[3], fmt, 6), want)
+            self.assertEqual(reply.first, J.JR_NONE if ovf is None else ovf)
+        # VHIST: INT8 indices, repeated and out of range (-1, 9), into 8 INT16 counts; then with ACC, B's weights
+        idx = [3, 3, 0, 7, -1, 3, 9, 7]
+        weights = [5, -2, 100, 1, 50, 2, 9, 30000]
+        for acc in (False, True):
+            mem = {1: ints(I8, idx), 2: ints(I16, weights), 3: ints(I16, [10] * 8)}
+            reply, _ = self.job(J.VHIST, I16, mem, 8, J.ACC if acc else 0, param=I8, b=2 if acc else 0,
+                                widths=J.widths(J.W1, J.W2, J.W2))
+            want, first = [10] * 8, None
+            for k, i in enumerate(idx):
+                if not 0 <= i < 8:
+                    first = k if first is None else first
+                    continue
+                want[i] = self.wrap(want[i] + (weights[k] if acc else 1), -2 ** 15, 2 ** 15 - 1)
+            self.assertEqual(read_ints(mem[3], I16, 8), want)
+            self.assertEqual((reply.status, reply.first), (J.E_OPERR, first))
+        # VSCATTER: the last write to a repeated index wins, an index outside writes nothing
+        mem = {1: ints(I8, idx), 2: ints(I16, weights), 3: ints(I16, [0] * 8)}
+        self.job(J.VSCATTER, I16, mem, 8, param=I8, widths=J.widths(J.W1, J.W2, J.W2))
+        want = [0] * 8
+        for k, i in enumerate(idx):
+            if 0 <= i < 8:
+                want[i] = weights[k]
+        self.assertEqual(read_ints(mem[3], I16, 8), want)
+        # VCOMPRESS and VEXPAND, with masks empty, full and mixed; the count to R[s]
+        vals = [11, -12, 13, -14, 15, -16, 17, -18]
+        for mask in ([0] * 8, [1] * 8, [0, -1, 0, 5, 0, 0, 1, 0]):
+            mem = {1: ints(I32, vals), 2: ints(I32, mask), 3: ints(I32, [99] * 8)}
+            _, regs = self.job(J.VCOMPRESS, I32, mem, 8, scalar=4)
+            kept = [v for v, m in zip(vals, mask) if m]
+            self.assertEqual((read_ints(mem[3], I32, 8), regs[4]), (kept + [99] * (8 - len(kept)), len(kept)))
+            mem = {1: ints(I32, vals), 2: ints(I32, mask), 3: ints(I32, [99] * 8)}
+            self.job(J.VEXPAND, I32, mem, 8)
+            want, n = [], 0
+            for m in mask:
+                want.append(vals[n] if m else 99)
+                n += bool(m)
+            self.assertEqual(read_ints(mem[3], I32, 8), want)
+        # VRAMP: INT16 wrapping past its top; FIXED, a step of 0.5
+        mem = {3: ints(I16, [0] * 8)}
+        self.job(J.VRAMP, I16, mem, 8, a=0, b=0, regs=[F(32760), F(3)] + REGS[2:])
+        self.assertEqual(read_ints(mem[3], I16, 8), [self.wrap(32760 + 3 * i, -2 ** 15, 2 ** 15 - 1) for i in range(8)])
+        mem = {3: ints(x.FIXED, [0] * 4)}
+        self.job(J.VRAMP, x.FIXED, mem, 4, a=0, b=0, regs=[F(-1), F(1, 2)] + REGS[2:])
+        self.assertEqual(read_ints(mem[3], x.FIXED, 4), [-65536 + 32768 * i for i in range(4)])
+        # VRAND: xorshift32 (13, 17, 5) in element order, the state written back; a seed of 0 stays 0
+        for seed in (2463534242, 1, 0):
+            mem = {3: ints(I16, [7] * 8)}
+            _, regs = self.job(J.VRAND, I16, mem, 8, J.UNSIGNED, a=0, b=0, scalar=2,
+                               regs=REGS[:2] + [F(seed)] + REGS[3:])
+            st, want = seed, []
+            for _ in range(8):
+                st ^= (st << 13) % 2 ** 32
+                st ^= st >> 17
+                st ^= (st << 5) % 2 ** 32
+                want.append(st % 2 ** 16)
+            self.assertEqual((read_ints(mem[3], I16, 8, True), regs[2]), (want, st))
+        # VFIR: 3 taps over a circular A of 6, so the last results' taps wrap to A's start; INT16 wrapping, no shift
+        a = [1000, -2000, 3000, 32767, -32768, 5]
+        taps = [3, -1, 2]
+        mem = {1: ints(I16, a), 2: ints(I16, taps), 3: ints(I16, [0] * 8)}
+        n = len(mem[1]) // 2                        # the handle's elements: A's 6 and the slot's FILL after them
+        full = read_ints(mem[1], I16, n)
+        self.job(J.VFIR, I16, mem, 6, param=3, modes=J.modes(J.CIRCULAR))
+        want = [self.wrap(sum(taps[t] * full[(k + t) % n] for t in range(3)), -2 ** 15, 2 ** 15 - 1) for k in range(6)]
+        self.assertEqual(read_ints(mem[3], I16, 6), want)
+        # VBIQUAD on MBF40: coefficients and inputs that keep every step exact, against the loop in Fractions
+        coef = [F(1, 2), F(1, 4), F(1, 8), F(-1, 2), F(1, 4)]
+        xs = [F(1), F(0), F(0), F(2), F(-3), F(0)]
+        mem = {1: handle(x.MBF40, xs, 6), 2: handle(x.MBF40, coef, 5), 3: handle(x.MBF40, [], 6)}
+        state = [F(0), F(1), F(-1, 2), F(0), F(1)]
+        _, regs = self.job(J.VBIQUAD, x.MBF40, mem, 6, scalar=2, widths=0, regs=REGS[:2] + state[1:] + REGS[6:])
+        x1, x2, y1, y2 = state[1:]
+        want = []
+        for v in xs:
+            y = coef[0] * v + coef[1] * x1 + coef[2] * x2 - coef[3] * y1 - coef[4] * y2
+            want.append(y)
+            x1, x2, y1, y2 = v, x1, y, y1
+        self.assertEqual([element(mem[3], x.MBF40, i) for i in range(6)], want)
+        self.assertEqual(regs[2:6], [x1, x2, y1, y2])
+        # VCROSS: the exact sign, where the products pass 2^61 and differ by 1
+        big = 2 ** 31 - 1
+        pa = [big, big - 1, 3, 4, 0, 0, -big, big]
+        pb = [big - 1, big - 2, 6, 8, 5, 7, big, -big + 1]
+        mem = {1: ints(I32, pa), 2: ints(I32, pb), 3: ints(I32, [9] * 4)}
+        self.job(J.VCROSS, I32, mem, 4)
+        want = []
+        for k in range(4):
+            c = pa[2 * k] * pb[2 * k + 1] - pa[2 * k + 1] * pb[2 * k]
+            want.append((c > 0) - (c < 0))
+        self.assertEqual(read_ints(mem[3], I32, 4), want)

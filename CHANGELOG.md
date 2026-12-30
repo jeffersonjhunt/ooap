@@ -5,7 +5,7 @@ on its tag's Gitea release.
 
 ## Unreleased
 
-The array-processor design, step 5, part 1 (ooap issue 46): the reference and the vectors on host 0.4's JOB.
+The array-processor design, step 5 (ooap issue 46): the reference and the vectors on host 0.4's JOB.
 **Vectors contract 0.3, changed in place**; host 0.4 gains five rules, in place.
 
 - `ref/jobs.py`: the 44-byte JOB (element widths, rows and pitches, circular and bit-reversed operands, SAT and
@@ -18,7 +18,9 @@ The array-processor design, step 5, part 1 (ooap issue 46): the reference and th
 - `contracts/host.md`: DWPTR at byte 63, a program step refused at its run, an overlay's step after another
   overlay is loaded, AUTO on an APPEND record, and UNSIGNED with FIXED in a DOP.
 - `docs/ref.md`: the jobs' rules on the 44-byte JOB, the integer rules, and FixedDiv's D1.
-- Not yet: the lane unit's operations and the new job operations (part 2), and the microcode (steps 6 and 7).
+- `ref/lanes.py`: the lane unit, a slot at a time (part 2). `ref/jobs.py`: host 0.4's new job operations, VABS to
+  VRAND, and their vectors.
+- Not yet: the microcode (steps 6 and 7); VSORT (the issue's last step).
 
 The OO-AP as an array processor, step 2 (ooap issue 46, decided by the owner 2026-12-30): **host contract 0.4 and
 firmware contract 0.3, changed in place** (no OO-AP has shipped). Vectors 0.2 and gwbasic 0.1 unchanged.

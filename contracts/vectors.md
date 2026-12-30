@@ -168,7 +168,10 @@ length, since a job's handles differ in size. **0.3** (ooap issue 46) changes th
   float formats; VSUM's and VDOT's guard bits); rows and pitches (a transpose by a 2-D VCOPY, rows of bytes with a
   negative pitch, MATMUL's sizes from ROWS, PARAM and COUNT, one 200 wide); circular and bit-reversed operands (an
   FFT pass reordering as it loads); byte and halfword elements (VGATHER through a byte-indexed palette); and host
-  0.4's refusals. FXDIV's scalar records follow FixedDiv's answers and flags where id's code has none (host 0.4,
+  0.4's refusals; and host 0.4's new operations, VABS to VRAND, on the floats in every mode that takes them and on the
+  integer formats in `mbf` (VRAND's in every mode, for its state's write-back), with masks empty and full, indices
+  repeated and out of range, a filter over a circular A and a zero seed. The shifts and the bitwise operations, the
+  integer formats alone, have mode `mbf` alone. FXDIV's scalar records follow FixedDiv's answers and flags where id's code has none (host 0.4,
   D1); the scalar records' layout and headers are 0.1's.
 - **A file's commit** is the commit it was made at. It keeps that commit while the model would make the same
   records, so contract (d)'s data, which name a vectors file by its CRC-32, stay tied to it.
@@ -184,7 +187,8 @@ length, since a job's handles differ in size. **0.3** (ooap issue 46) changes th
 - **0.3 (2026-12-30, ooap issue 46), with host 0.4, changed in place** (no OO-AP has shipped): the job record carries
   the 44-byte JOB at +8-51, so R0-R7 move to +56 and +96, the REPLY to +136-141, the microcycles to +144 and the
   handles to +152, and a job file's header names minor 3. The set `job` gains the integer formats, rows and
-  pitches, the address modes and host 0.4's refusals; VFXMUL's and VFXDIV's files go with the operations.
+  pitches, the address modes and host 0.4's refusals, and host 0.4's new operations (VABS to VRAND); VFXMUL's and
+  VFXDIV's files go with the operations.
   FXDIV's scalar records carry FixedDiv's flags and D1's answers; the scalar records' layout is unchanged.
 
 - **0.2, AP7 (2026-12-18), decided by the owner:** job files: the header's record length 0 and format `$FF`, the job record
