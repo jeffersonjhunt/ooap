@@ -2,7 +2,8 @@
 
 **Status: AP6 (2026-12-18); AP8's kernel (2026-12-19, ooap issue 16); LDPTR and the bounded address units (2026-12-29,
 ooap issue 29); the one-cycle multiplier, the barrel shifter, DSTEP, TSTLT, the raw formats, ARGS2 and the address
-units' widths, rows and modes (2026-12-30, ooap issue 46, U1-U6 and H2-H5, decided by the owner with the design).**
+units' widths, rows and modes (2026-12-30, ooap issue 46, U1-U6 and H2-H5, decided by the owner with the design);
+the address units' group, own-rows and indexed modes (2026-12-30, ooap issue 46, the owner's "yes").**
 What each field of the 72-bit microword does, code by code.
 [The spec's section 8](spec.md#8-the-microcode-engine) gives the fields, their bits, and the codes of SEQ, COND and
 the slices; this page gives the rest, which section 8 left to AP6, and the datapath's behaviour that a build needs
@@ -218,20 +219,40 @@ address for the 1 MB), a **stride** (16 bits, signed, in elements), its row's st
 (JOB's MODES). The front end sets them from JOB's handles, offsets, strides, pitches, WIDTHS and MODES when the job
 starts.
 
+**The units' three modes** (**decided**, ooap issue 46: the owner's "yes" of 2026-12-30). The front end also sets each
+unit's way of moving from the operation (OP), for the built-in operations only, as `ref/jobs.py`'s `Unit` and `units`
+place their elements and as contracts/host.md has a pair's and a vector's strides and pitches count pairs and
+vectors. An overlay's units are all group width 1 and neither of the others, so they move as they always did.
+
+- **(a) The group width** *w*, every unit: 1; 2 for a pair (every operand with COMPLEX, FFTPASS's three, VATAN2's D,
+  VCROSS's A and B); 4 for MAT4's A and D (a vector). The unit's element is a group's part: a step goes to the
+  group's next element, and from the group's last element the unit moves on to the next group, by stride × *w*; a
+  row moves by pitch × *w*. With *w* 1 that is the step and the row as they were.
+- **(b) Rows by its own steps** (VCOMPRESS's D, VEXPAND's A, the packed operand): the unit counts its own groups
+  stepped, and after COUNT of them it goes to its row's start plus its pitch (× *w*), as a row's end takes the others;
+  it ignores ENDEL's row change. So its packed element *n* is row *n* ÷ COUNT's element *n* mod COUNT, however many
+  of the others' elements went by.
+- **(c) Indexed** (VSCATTER's and VHIST's D, VGATHER's B, the table): its LDPTR places it at its row's start + Y ×
+  stride × *w*, Y's low *b* bits reversed first in a bit-reversed unit (as its step reverses its element's number),
+  with LDPTR's bounds check and OPERR (below); its steps then go through the group as (a). Its row's start moves
+  at ENDEL's row change as any unit's does.
+
 - **A read** of an element narrower than a slot takes its bytes into the latch's bytes from 0, the rest 0, or, with
   the format latch at 8 in the read's word, into bytes 4-7; a slot's read, and any read with the format latch at
   10 (BYTE), takes the whole slot. The latch keeps the width it was read at, for RAWS and RAWU. **A write** writes
   only the format's bytes, at most the element's width from its start (for format 8, the value's bytes 4-7). So an
   element written and read back in the same format gives the same value (ooap issues 40 and 44).
-- **A step** (RDA+ … WRD+): a linear unit adds the stride; a **circular** unit adds it modulo its handle's elements
-  (the handle's whole length is the buffer), so it never leaves the handle; a **bit-reversed** unit counts its
-  element *n* in the row and goes to the row's start plus *n* with its low *b* bits reversed (the bits above as
-  they are), times the stride, *b* being PARAM's high byte.
+- **A step** (RDA+ … WRD+): within a group (a), the group's next element; from a group's last element, a linear
+  unit adds the stride × *w*; a **circular** unit adds it modulo its handle's elements (the handle's whole length is
+  the buffer), so it never leaves the handle; a **bit-reversed** unit counts its group *n* in the row and goes to the
+  row's start plus *n* with its low *b* bits reversed (the bits above as they are), times the stride × *w*, *b*
+  being PARAM's high byte.
 - **Rows** (H4): a row counter sits beside the element counter. At the end of a row (HOST ENDEL taking the element
-  counter to 0 with rows still to run), every unit goes to its row's start plus its pitch (a circular one's modulo
-  its handle), in the same cycle, and the element counter is COUNT again. So "element count zero" (COND 9) comes at
-  the last row's end only, and a 2-D job's microcode is a 1-D loop. A row's start inside the handle clears a unit's
-  outside bit, as an LDPTR does; a handle-0 unit stays outside.
+  counter to 0 with rows still to run), every unit but one that runs its rows by its own steps (b) goes to its row's
+  start plus its pitch × *w* (a circular one's modulo its handle), in the same cycle, and the element counter is
+  COUNT again. So "element count zero" (COND 9) comes at the last row's end only, and a 2-D job's microcode is a 1-D
+  loop. A row's start inside the handle clears a unit's outside bit, as an LDPTR does; a handle-0 unit stays
+  outside.
 
 **COND `D`, AODD** (**PROPOSED**, ooap issue 46's step 3; it was PACKED's half): pointer A's element index is odd,
 in elements of its width, whatever the width. With four-byte elements it is the high half of a slot, as the half
@@ -250,9 +271,15 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
   where the step's wrap is one compare and subtract). A circular unit's job start is its first element as placed,
   taken modulo the handle at the job's start, so a first element past the handle's end counts from the element it
   lands on, and LDPTR 0 is that element (ooap issue 52); a bit-reversed unit's next step goes on from its row's next
-  element as its mode says. **There is no multiply by the stride:** the stride is kept, for stepping (RDB+ walks a
-  record's fields after an LDPTR to it); an overlay scales Y by its record's size itself, by shifts or the
-  multiplier.
+  element as its mode says. An LDPTR places the unit at a group's first element. **There is no multiply by the
+  stride** but in an indexed unit (c): elsewhere the stride is kept, for stepping (RDB+ walks a record's fields after
+  an LDPTR to it), and an overlay scales Y by its record's size itself, by shifts or the multiplier.
+- **An indexed unit's LDPTR** (c) loads its row's start + Y × stride × *w* instead, checked against its handle as
+  any LDPTR is, so an index outside the handle is OPERR and the access dropped (a read gives 0), VSCATTER's,
+  VHIST's and VGATHER's rule. A Y beyond its 21 bits is outside, but where the stride is 0 (the product is 0
+  whatever Y is). A **circular** indexed unit's sum is taken modulo its handle, as contracts/host.md has every
+  circular index (**PROPOSED**: that modulo is a divide where the rest is a multiply and compare, and its cost is the
+  owner's to weigh; `tools/usim.py` takes it, as `ref/jobs.py` does).
 - **Each unit keeps its handle's bounds,** and every access through it is checked. A unit outside its handle, by an
   LDPTR or by a step, has its **outside** bit set; an LDPTR inside the handle clears it. While it is set, a read
   gives 0 (the format's 0) and a write is dropped, each reporting OPERR at that element as a job exception (the first
@@ -268,7 +295,11 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
 - **Its cost** (grown with H3's 20-bit indices, RD46-9): a 2-bit decode of NEXT, gated by VMEM 15; the check is Y's
   top 20 bits all equal to its sign, leaving Y 21 bits signed; the start less the handle's first element is 20 bits
   unsigned (a byte handle has up to 2^20 elements); their sum, a 22-bit signed add, compared with 0 and the size; and
-  a compare on every access. There is no "× stride".
+  a compare on every access. **The three modes** (above) add one multiplier, for an indexed unit's LDPTR: Y's 21
+  bits by the stride's 16, signed (× *w* is a shift of 0-2 bits), one for the three units, as a word loads one
+  unit; on the LFE5U-45F it is beside the 12 of its 72 multipliers that docs/design.md's "What fits" counts for the
+  multiplier and the lane unit. And a 2-bit counter of a group's parts in each unit, and a 16-bit count of its own
+  groups, compared with COUNT, in a unit that runs its rows by its own steps.
 
 ## HOST: the host's side
 

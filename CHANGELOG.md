@@ -5,6 +5,14 @@ on its tag's Gitea release.
 
 ## Unreleased
 
+The array-processor design, the address units' three modes (ooap issue 46, before step 7). Contracts unchanged.
+
+- `docs/microword.md`, VMEM: the front end sets each unit's mode from a built-in operation: a group width (pairs,
+  MAT4's vectors) whose stride and pitch count groups, rows by a unit's own steps (VCOMPRESS's D, VEXPAND's A), and
+  an indexed LDPTR at the row's start + Y × stride × width (VSCATTER's and VHIST's D, VGATHER's B); one multiplier.
+- `tools/usim.py`: the units so, the group widths taken from `ref.jobs.units`; JOBEND's REPLY counts every row's
+  elements, COUNT × ROWS, not COUNT.
+
 The array-processor design, step 6 (ooap issue 46): the float arithmetic and the scalar fixed-point commands in
 bank 0's microcode. Contracts unchanged.
 
