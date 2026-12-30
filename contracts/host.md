@@ -361,7 +361,8 @@ The same record for a built-in operation and an overlay's (0.4: it was 24 bytes)
   times its stride. It reverses the element index, never the byte index. COUNT must be a multiple of 2^*b* on a
   bit-reversed operand, else the job is `E_BADJOB`, so its run is the same elements as a linear operand's. A
   bit-reversed operand is `E_BADJOB` on MATMUL, VPOLY and VFIR, whose PARAM is all 16 bits (*n*, the degree, the
-  taps).
+  taps), and so is a bit-reversed operand whose run isn't COUNT elements (ooap issue 46): VGATHER's B (a table),
+  FFTPASS's B (COUNT ÷ 2 twiddles) and MAT4's B (a matrix of 16).
 
 **Before it runs** the card checks, and on a failure replies at once with nothing written: an operation it doesn't
 know, a reserved FLAGS, WIDTHS or MODES bit or +42-43 set, a mode 3, COUNT 0, ACC or COMPLEX where the operation takes

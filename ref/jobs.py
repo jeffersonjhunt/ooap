@@ -123,6 +123,7 @@ SHAPES = {
 }
 TRANS = {VSIN: x.FSIN, VCOS: x.FCOS, VEXP: x.FEXP, VLN: x.FLN}
 WHOLE_PARAM = (MATMUL, VPOLY, VFIR)                # PARAM is all 16 bits: no bit-reversed operand
+BITREV_NO_B = (VGATHER, FFTPASS, MAT4)             # B's run isn't COUNT elements: no bit-reversed B (R57-1)
 SHIFTS = (VSHL, VSAR, VSHR)
 INDEXED = (VGATHER, VSCATTER, VHIST)               # PARAM's low nibble the indices' format, at A
 MASKED = (VSEL, VCOMPRESS, VEXPAND)                # B is a mask: an element is set when it isn't 0
@@ -401,7 +402,7 @@ def badjob(j):
     rev = [o for o in used if j.mode(o) == BITREVERSED]
     if rev:
         b = bitrev_bits(j)
-        if j.op in WHOLE_PARAM or j.op in (FTOA, ATOF) or (j.op == VGATHER and "B" in rev):
+        if j.op in WHOLE_PARAM or j.op in (FTOA, ATOF) or (j.op in BITREV_NO_B and "B" in rev):
             return True
         if not 1 <= b <= 20 or j.count % (1 << b):
             return True

@@ -1151,6 +1151,8 @@ def refused_cases(rng):
             J.Job(J.VADD, count=4, a=1, b=2, d=3, param=3 << 8, modes=J.modes(J.BITREVERSED)),   # COUNT not 8n
             J.Job(J.VADD, count=1, a=1, b=2, d=3, param=21 << 8, modes=J.modes(J.BITREVERSED)),  # past 20 bits
             J.Job(J.VGATHER, count=2, a=1, b=2, d=3, param=1 << 8, modes=J.modes(b=J.BITREVERSED)),
+            J.Job(J.FFTPASS, count=8, a=1, b=2, d=3, param=3 << 8, modes=J.modes(b=J.BITREVERSED)),   # R57-1
+            J.Job(J.MAT4, count=2, a=1, b=2, d=3, param=1 << 8, modes=J.modes(b=J.BITREVERSED)),
             J.Job(J.FTOA, count=1, d=3, modes=J.modes(d=J.CIRCULAR)),                   # text is linear
             J.Job(J.VADD, count=2, a=9, b=2, d=3, modes=J.modes(J.CIRCULAR)),           # E_HANDLE
             J.Job(J.VADD, count=1, a=1, aoff=4, b=2, d=3, widths=J.widths(J.W8), fmt=x.MBF40),    # E_RANGE
