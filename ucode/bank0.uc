@@ -5,7 +5,7 @@
 ; AP8 writes it a group at a time (the plan's section 6). Group 1 (ooap issue 16): the kernel, the primitives, and
 ; FLD and FST, the scalar entries that run the primitives over the FLD vectors; and the call table (ooap issue
 ; 29), with fldv and fstv, FLD's and FST's job-safe entries; the call table's exact integer entries (ooap issue
-; 46, step 4), fixint.uc.
+; 46, step 4), fixint.uc; and the float arithmetic, FADD to FSQRT, and the scalar FXMUL, FXDIV and FXRECIP (step 6).
 
         .bank 0
         .revision 2

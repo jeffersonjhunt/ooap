@@ -5,6 +5,17 @@ on its tag's Gitea release.
 
 ## Unreleased
 
+The array-processor design, step 6 (ooap issue 46): the float arithmetic and the scalar fixed-point commands in
+bank 0's microcode. Contracts unchanged.
+
+- `ucode/sfloat.uc`: FADD, FSUB, FMUL, FDIV and FSQRT ($08-$0B, $0D, and with the register bit $48-$4B, $4D) on the
+  one-cycle multiplier (FMUL's HI40), the barrel shifter (FADD's alignment by REXP) and DSTEP (FDIV's quotient and
+  FSQRT's root, a bit a step), nearest-even mode rounding the true value once and MBF mode taking GW-BASIC's steps.
+  `ucode/fixint.uc`: FXMUL, FXDIV and FXRECIP ($20-$22) on `fxmul`, `fxdiv` and `udiv32`.
+- `tools/test_usim.py`: bank 0 over the basic and edge vectors of the five float operations and the three
+  fixed-point ones; the no-routine example is FSIN now that FADD has one.
+- Not yet: the job operations (step 7).
+
 The array-processor design, step 5 (ooap issue 46): the reference and the vectors on host 0.4's JOB.
 **Vectors contract 0.3, changed in place**; host 0.4 gains five rules, in place.
 
