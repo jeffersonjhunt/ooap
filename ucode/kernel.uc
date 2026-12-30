@@ -67,8 +67,8 @@ sync:   seq=CJP next=idle host=JOBEND
 args:   dsrc=IMM imm=FMT_ARGS mi=NOP,OR,DZ vmem=LDFMT host=CLRSTK
         dsrc=OPBUF b=RM mi=RAMF,OR,DZ ei=RAMF,OR,DZ seq=CRTN
 
-; jargs: a job's routine's first call. The argument latch into RJ (AP7: FLAGS, PARAM, SCALAR, FMT and OP in its
-; mantissa's bytes 0-4; FMT and the mode in its exponent), then jrest.
+; jargs: a job's routine's first call. The argument latch into RJ (ARGS, ooap issue 46: FLAGS, WIDTHS, SCALAR,
+; FMT and OP in its mantissa's bytes 0-4; FMT and the mode in its exponent), then jrest.
 ; jrest: what a job keeps across a served command put back: RM from RJ, the format latch from RJ's FMT byte,
 ; sticky cleared.
 
@@ -76,7 +76,7 @@ args:   dsrc=IMM imm=FMT_ARGS mi=NOP,OR,DZ vmem=LDFMT host=CLRSTK
 jargs:  dsrc=IMM imm=FMT_ARGS mi=NOP,OR,DZ vmem=LDFMT
         dsrc=OPBUF b=RJ mi=RAMF,OR,DZ ei=RAMF,OR,DZ
 jrest:  a=RJ b=RM mi=RAMF,OR,ZA ei=RAMF,OR,ZA
-        dsrc=ALIGN align=RIMM imm=3 mi=NOP,OR,DZ vmem=LDFMT
+        dsrc=ALIGN align=RIMM imm=24 mi=NOP,OR,DZ vmem=LDFMT
         seq=CRTN host=CLRSTK
 
 ; jnext: a job's loop calls it at each element's end (spec, section 6): a scalar command that waits is served, by

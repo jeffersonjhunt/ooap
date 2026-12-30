@@ -98,7 +98,7 @@ class Fields(Case):
         self.assertEqual((f["DSRC"], f["NEXT"]), (6, 0xFFF))
 
     def test_the_multiplier_and_the_counter(self):
-        self.assertEqual(self.word("dsrc=PROD msel=2,3 mi=RAMF,ADD,DA a=1 b=1")["MSEL"], 2 * 4 + 3)
+        self.assertEqual(self.word("dsrc=PROD msel=LO32 mi=RAMF,ADD,DA a=1 b=1")["MSEL"], uw.PROD["LO32"])
         f = self.word("seq=LDCT count=33")
         self.assertEqual((f["SEQ"], f["NEXT"]), (uw.SEQ["LDCT"], 33))
 
@@ -178,11 +178,20 @@ class Refused(Case):
         self.refused("x: seq=CJP next=x dsrc=IMM imm=1 mi=QREG,OR,DZ\n", line=1, has="share NEXT/IMM")
         self.refused("seq=CJP\n", line=1, has="needs next=")
         self.refused("dsrc=IMM mi=QREG,OR,DZ\n", line=1, has="give imm=")
-        self.refused("dsrc=ALIGN align=RIMM imm=5\n", line=1, has="0-4 bytes")
+        self.refused("dsrc=ALIGN align=RIMM imm=41\n", line=1, has="0-40 bits")
         self.refused("align=RIMM imm=1\n", line=1, has="only dsrc=ALIGN reads")
         self.refused("seq=CJP next=nowhere\n", line=1, has="nowhere isn't defined")
         self.refused("dsrc=IMM imm=$1000 mi=QREG,OR,DZ\n", line=1, has="12 bits")
-        self.refused("sgn=COPY dsrc=PROD msel=0,0\n", line=1, has="sgn= and dsrc=PROD")
+        self.refused("sgn=COPY dsrc=PROD msel=HI40\n", line=1, has="sgn= and dsrc=PROD")
+
+    def test_uasm_refuses_bad_new_codes(self):
+        # DSTEP and TSTLT are the sign unit's, in MSEL: a word whose DSRC is the product reads MSEL as the product's
+        # part instead, so either there would silently be a product part (ooap issue 46, U1, U3, U5)
+        for sgn in ("DSTEP", "TSTLT"):
+            with self.subTest(sgn=sgn):
+                self.refused(f"dsrc=PROD sgn={sgn} a=1 b=2 mi=RAMQU,ADD,AB flags\n", line=1, has="sgn= and dsrc=PROD")
+                self.refused(f"dsrc=PROD msel=FIX sgn={sgn} b=2 mi=RAMF,OR,DZ flags\n", line=1,
+                             has="sgn= and dsrc=PROD")
 
     def test_the_pipeline(self):
         self.refused("x: seq=CJP cond=Z next=x mi=NOP,OR,ZA flags\n", line=1, has="reads the last cycle's")

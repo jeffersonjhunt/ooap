@@ -39,7 +39,8 @@ CONT, both slice groups NOP, everything else 0):
     mi=RAMF,ADD,AB  ei=...      the mantissa and exponent slices: destination, function, source
     a=R8 b=9  a=s b=d           the register addresses; s and d are REGSEL's nibbles (RSEL)
     dsrc= align= carry= vmem= host=   by name
-    msel=i,j                    with dsrc=PROD, the multiplier's bytes; sgn= otherwise, the sign unit
+    msel=HI40                   with dsrc=PROD, the product's part (HI40, FIX, LO32, HI32); sgn= otherwise, the
+                                sign unit (DSTEP and TSTLT among its operations)
     flags                       HOST's FLAGS bit: latch the slice flags at the end of this word
     brk                         BRK
 
@@ -474,19 +475,14 @@ class Assembler:
         f["RSEL"] = rsel
         dsrc = next(k for k, c in uw.DSRC.items() if c == f["DSRC"])
         align = next(k for k, c in uw.ALIGN.items() if c == f["ALIGN"])
-        if align in ("RIMM", "LIMM", "REXP", "LLZC") and dsrc != "ALIGN":
+        if align in uw.ALIGN_SHIFTS and dsrc != "ALIGN":
             self.err(ln, f"align={align} shifts what only dsrc=ALIGN reads")
         if "msel" in seen:
             if dsrc != "PROD":
                 self.err(ln, "msel= takes dsrc=PROD; without it the field is the sign unit's, sgn=")
-            p = seen["msel"].split(",")
-            try:
-                i, j = (int(x, 0) for x in p)
-                if not (0 <= i < uw.MSEL_BYTES and 0 <= j < uw.MSEL_BYTES):
-                    raise ValueError
-                f["MSEL"] = i * uw.MSEL_BYTES + j
-            except ValueError:
-                self.err(ln, f"msel= is i,j, bytes 0-{uw.MSEL_BYTES - 1}")
+            c = self.field_name(ln, uw.PROD, seen["msel"], "product part")
+            if c is not None:
+                f["MSEL"] = c
         if "sgn" in seen:
             if dsrc == "PROD":
                 self.err(ln, "sgn= and dsrc=PROD share MSEL: the sign unit can't work in a product's word")
@@ -540,8 +536,8 @@ class Assembler:
                 self.err(ln, f"{k}={v} is {n}: NEXT/IMM is 12 bits")
                 continue
             if k in ("imm", "crom") and align in uw.ALIGN_USES_IMM and dsrc not in uw.DSRC_USES_IMM \
-                    and n > uw.ALIGN_MAX_BYTES:
-                self.err(ln, f"align={align} shifts 0-{uw.ALIGN_MAX_BYTES} bytes, not {n}")
+                    and n > uw.ALIGN_MAX_BITS:
+                self.err(ln, f"align={align} shifts 0-{uw.ALIGN_MAX_BITS} bits, not {n}")
             f["NEXT"] = n
 
         # LDPTR: the address unit it loads is NEXT's low 2 bits (docs/microword.md, "VMEM"), so its word neither
@@ -566,7 +562,8 @@ class Assembler:
                 changes |= uw.COND_FLAGS
             if sgn in uw.SGN_FLAG and f["HOST"] & uw.HOST_FLAGS:
                 changes.add("N")
-            if align in ("RIMM", "REXP") or mdest == "RAMD" or (f["HOST"] & 7) == uw.HOST["CLRSTK"]:
+            if (dsrc == "ALIGN" and align in ("RIMM", "REXP")) or mdest == "RAMD" \
+                    or (f["HOST"] & 7) == uw.HOST["CLRSTK"] or (dsrc == "PROD" and f["MSEL"] == uw.PROD["HI40"]):
                 changes.add("STICKY")
             if mdest in uw.DEST_WRITES_Q:
                 changes.add("Q0")
@@ -677,8 +674,9 @@ class Assembler:
             out.add("Q")
         align = ALIGN_NAME.get(f["ALIGN"])
         host = f["HOST"] & 7
-        if host == uw.HOST["CLRSTK"] or mdest == "RAMD" or (dsrc == "ALIGN" and align in ("RIMM", "REXP")):
-            out.add("sticky")
+        if host == uw.HOST["CLRSTK"] or mdest == "RAMD" or (dsrc == "ALIGN" and align in ("RIMM", "REXP")) \
+                or (dsrc == "PROD" and f["MSEL"] == uw.PROD["HI40"]):
+            out.add("sticky")       # an aligner's right shift, RAMD and the product's HI40 OR bits into it
         if f["HOST"] & uw.HOST_FLAGS:
             out.add("flags")
         vmem = VMEM_NAME.get(f["VMEM"], "")

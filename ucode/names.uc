@@ -12,8 +12,11 @@
 
         .equ MODE_ROUND   $10           ; the mode word's bits (R8's exponent): CONTROL's ROUND and SINGLE,
         .equ MODE_SINGLE  $80           ; beside FMT in bits 0-3 (docs/microword.md, format 9)
-        .equ FMT_ARGS     9             ; the crossbar's formats of its own
+        .equ FMT_ARGS     9             ; the crossbar's formats of its own (docs/microword.md)
         .equ FMT_BYTE     10
+        .equ FMT_RAWS     11            ; an element's raw bits, sign-extended, at mantissa bits 39-8
+        .equ FMT_RAWU     12            ; the same, zero-extended
+        .equ FMT_ARGS2    13            ; the job's PARAM, ROWS and MODES
 
 ; The registers the routines share (spec, section 8: R0-R7 the host's). The scalar unit's scratch R8-R11 holds
 ; them; a job's routine may use them too within an element, and keeps nothing there across an element's end.

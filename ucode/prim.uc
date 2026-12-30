@@ -14,12 +14,12 @@
         .context scalar
 
 ; -- norm: RW (its mantissa not 0) normalized: the leading 1 to bit 39, the exponent less the shift ---------------
-; LZC counts the Y latch's leading zeros: the exponent takes them all, the aligner the whole bytes, and the loop
-; the bits left.
+; LZC counts the Y latch's leading zeros: the exponent takes them all, and the barrel shifter takes them all in one
+; word (ooap issue 46, U2), so the loop that follows finds bit 39 set at once.
 
 norm:   a=RW mi=NOP,OR,ZA                                       ; the Y latch: RW's mantissa
         dsrc=LZC a=RW b=RW mi=NOP,OR,ZA ei=RAMF,SUBR,DA carry=ONE ; the exponent less the zeros; the latch kept
-        dsrc=ALIGN align=LLZC b=RW mi=RAMF,OR,DZ flags          ; the whole bytes
+        dsrc=ALIGN align=LLZC b=RW mi=RAMF,OR,DZ flags          ; all the zeros
 nloop:  seq=CRTN cond=NORM
         a=RW b=RW mi=RAMU,OR,ZA carry=Z flags seq=CJP next=nloop  ; a bit at a time
 
@@ -35,7 +35,7 @@ round:  a=RW mi=NOP,OR,ZA flags                                 ; Z: RW is 0
         dsrc=IMM imm=MODE_SINGLE a=RM ei=NOP,AND,DA flags       ; EZERO: 32 bits
         seq=CJP cond=EZERO next=rstk
         a=RW mi=NOP,OR,ZA
-        dsrc=ALIGN align=RIMM imm=1 b=RW mi=RAMF,OR,DZ          ; 24 bits: a byte right, its bits into sticky
+        dsrc=ALIGN align=RIMM imm=8 b=RW mi=RAMF,OR,DZ          ; 24 bits: a byte right, its bits into sticky
 rstk:   seq=CJP cond=STICKY next=rfold
         seq=CJP next=rbits
 rfold:  dsrc=IMM imm=1 a=RW b=RW mi=RAMF,OR,DA host=CLRSTK      ; sticky into bit 0, below the guard
@@ -50,7 +50,7 @@ rdown:  dsrc=IMM imm=$7F a=RW b=RW mi=RAMF,ADD,DA carry=Z       ; + a half less 
 rcut:   dsrc=IMM imm=MODE_SINGLE a=RM ei=NOP,AND,DA flags
         dsrc=IMM imm=$FF a=RW b=RW mi=RAMF,NOTRS,DA             ; the bits below the precision dropped
         seq=CJP cond=EZERO next=rtop a=RW mi=NOP,OR,ZA          ; (the Y latch kept: RW's mantissa)
-        dsrc=ALIGN align=LIMM imm=1 b=RW mi=RAMF,OR,DZ          ; 24 bits: back a byte left
+        dsrc=ALIGN align=LIMM imm=8 b=RW mi=RAMF,OR,DZ          ; 24 bits: back a byte left
 rtop:   a=RW mi=NOP,OR,ZA flags                                 ; Z: the carry left the top
         seq=CJP cond=Z next=rcarry
         seq=CRTN
@@ -80,7 +80,7 @@ max:    dsrc=ZERO b=RW mi=RAMF,EXNOR,DZ                         ; all 40 bits 1
         dsrc=IMM imm=$FF a=RW b=RW mi=RAMF,NOTRS,DA             ; 32 bits
         seq=CJP cond=EZERO next=maxe
         dsrc=IMM imm=$FF mi=NOP,OR,DZ
-        dsrc=ALIGN align=LIMM imm=1 a=RW b=RW mi=RAMF,NOTRS,DA  ; 24 bits
+        dsrc=ALIGN align=LIMM imm=8 a=RW b=RW mi=RAMF,NOTRS,DA  ; 24 bits
 maxe:   dsrc=IMM imm=127 b=RW ei=RAMF,OR,DZ seq=CRTN
 
 ; -- denorm: RW's mantissa shifted right until its exponent is RK's ------------------------------------------------
@@ -91,7 +91,7 @@ denorm: a=RW b=RK ei=QREG,SUBR,AB carry=ONE                     ; Q: the bits to
         a=RK b=RW ei=RAMF,OR,ZA                                 ; RW's exponent RK's
 dloop:  dsrc=IMM imm=8 a=RW mi=NOP,OR,ZA ei=QREG,SUBR,DQ carry=ONE flags   ; a byte less to go; the Y latch RW's
         seq=CJP cond=ENEG next=dbits a=RW mi=NOP,OR,ZA
-        dsrc=ALIGN align=RIMM imm=1 b=RW mi=RAMF,OR,DZ          ; a byte right
+        dsrc=ALIGN align=RIMM imm=8 b=RW mi=RAMF,OR,DZ          ; a byte right
         seq=CJP next=dloop
 dbits:  dsrc=IMM imm=8 ei=QREG,ADD,DQ                           ; the 0-7 bits left
 dbit:   ei=NOP,OR,ZQ flags                                      ; EZERO: none

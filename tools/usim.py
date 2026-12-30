@@ -18,7 +18,9 @@ the leading-zero counter, the multiplier, the constant ROM, the crossbar, vector
 the host's side (the scalar unit's registers, and a job's arguments as the front end hands them over). A small model
 of the front end stands beside it (ooap issue 29): handles, a command ring with JOB and UCLOAD, UCLOAD's transfer and
 its checks, and an overlay operation's checks (contracts/host.md); a built-in operation's own checks are ref.jobs'.
-The address units are bounded (LDPTR, docs/microword.md, "VMEM"). It is written
+The address units are bounded (LDPTR, docs/microword.md, "VMEM"), and take ooap issue 46's widths, rows and modes
+(H2-H5) through submit_job; the ring's JOB and the vectors' job records are still 0.3's 24 bytes until ref/ and the
+vectors take the 44 (that issue's step 5), so the front end reads their PACKED as four-byte elements. It is written
 from those documents, never from a datasheet, and is independent of ooe-6502's engine: two engines that agree are a
 check. The standard library only.
 """
@@ -36,11 +38,18 @@ import microword as uw  # noqa: E402
 M_BITS, E_BITS = 40, 12
 M_MASK, E_MASK = (1 << M_BITS) - 1, (1 << E_BITS) - 1
 STACK_DEPTH = 5
-VMEM_SLOTS = 32768
+VMEM_SLOTS = 131072     # 1 MB (ooap issue 46)
 TEXT_BYTES = 32
-FMT_INT32HI = 8         # the crossbar's own format: OPBUF's bytes 4-7 as an INT32 (the fixed-point commands)
-FMT_ARGS = 9            # the argument latch: the running command's or job's arguments (docs/microword.md)
-FMT_BYTE = 10           # one byte of TEXT or of a slot, at the text pointer (docs/microword.md)
+FMT_INT32HI = uw.FMT_LATCH["INT32HI"]   # the crossbar's own: OPBUF's bytes 4-7 as an INT32 (the fixed-point commands)
+FMT_ARGS = uw.FMT_LATCH["ARGS"]         # the argument latch: the command's or the job's arguments (docs/microword.md)
+FMT_BYTE = uw.FMT_LATCH["BYTE"]         # one byte of TEXT or of a slot, at the text pointer (docs/microword.md)
+FMT_RAWS = uw.FMT_LATCH["RAWS"]         # an element's raw two's complement bits, sign-extended (ooap issue 46, U4)
+FMT_RAWU = uw.FMT_LATCH["RAWU"]         # the same, zero-extended
+FMT_ARGS2 = uw.FMT_LATCH["ARGS2"]       # the job's second argument latch: PARAM, ROWS, MODES (U6)
+RAW_FORMATS = (FMT_RAWS, FMT_RAWU)
+WIDTH_BYTES = (8, 4, 2, 1)              # JOB's WIDTHS codes: a slot, four bytes, two, one (contracts/host.md)
+LINEAR, CIRCULAR, BITREV = 0, 1, 2      # JOB's MODES codes
+OLD_PACKED = 0x10                       # the 24-byte JOB's PACKED flag, until ref/ and the vectors take the 44 bytes
 MODE_BITS = 0x90        # CONTROL's ROUND (bit 4) and SINGLE (bit 7): the mode
 TRACE_HEADER = "# ooap trace 1\n#    cycle upc  microword          d          ed  mf         ef  flags\n"
 FLAG_LETTERS = "ZNCVLEXS"
@@ -53,10 +62,11 @@ JOB_CMD, UCLOAD_CMD = 0x20, 0x30
 OVERLAY_OPS = range(0x80, 0xC0)
 E_BADJOB, E_NOUCODE = 0x44, 0x45
 FORMAT_BYTES = {0: 5, 1: 4, 2: 1, 3: 2, 4: 4, 5: 4, 6: 4, 7: 8}
-# what a VMEM write changes, by the format latch: (the first byte, the bytes), in a slot; under PACKED the same
-# length from the half's start. Format 8 (INT32HI) is bytes 4-7; 10 (BYTE) is the text pointer's byte, apart;
-# 9 and 11-15 write nothing (docs/microword.md, "The crossbar")
-WRITE_BYTES = {**{f: (0, n) for f, n in FORMAT_BYTES.items()}, 8: (4, 4)}
+# what a VMEM write changes, by the format latch: (the first byte, the bytes), in a slot; in an element narrower than
+# a slot, at most its width from the element's start. Format 8 (INT32HI) is bytes 4-7; 10 (BYTE) is the text
+# pointer's byte, apart; RAWS and RAWU the element's low bytes; 9 and 13-15 write nothing (docs/microword.md)
+WRITE_BYTES = {**{f: (0, n) for f, n in FORMAT_BYTES.items()}, FMT_INT32HI: (4, 4), FMT_RAWS: (0, 4),
+               FMT_RAWU: (0, 4)}
 
 
 def _code_names(table):
@@ -81,11 +91,16 @@ def lzc(v):
 
 # -- the crossbar: memory's byte lanes to and from the sign, the exponent and the mantissa (docs/microword.md) ------
 
-def unpack(fmt, b):
-    """A value's bytes in a format (FMT's codes, and FMT_INT32HI) to (mantissa, exponent, sign): the mantissa 40
-    bits with its leading 1 at bit 39 for a float, the exponent 12 bits two's complement, so the value is
-    -1^sign x mantissa x 2^(exponent - 40)."""
+def unpack(fmt, b, width=4):
+    """A value's bytes in a format (FMT's codes, FMT_INT32HI and the raw formats) to (mantissa, exponent, sign): the
+    mantissa 40 bits with its leading 1 at bit 39 for a float, the exponent 12 bits two's complement, so the value is
+    -1^sign x mantissa x 2^(exponent - 40). A raw format (RAWS, RAWU) gives the element's `width` bytes (1, 2 or 4;
+    a slot's first 4) as two's complement, sign- or zero-extended to 32 bits, at mantissa bits 39-8, with the
+    exponent and the sign 0: the crossbar only places the bits (ooap issue 46, U4)."""
     b = bytes(b) + bytes(8 - len(b))
+    if fmt in RAW_FORMATS:
+        v = int.from_bytes(b[:min(width, 4)], "little", signed=fmt == FMT_RAWS)
+        return (v & 0xFFFFFFFF) << 8, 0, 0
     if fmt == 0:        # MBF40
         if b[0] == 0:
             return 0, 0, 0
@@ -139,6 +154,8 @@ def pack(fmt, mant, exp, sign, buf):
         m = ((mant >> 8) & 0xFFFFFFFF) << 24
         buf[0:8] = bytes(8) if zero else (m & ((1 << 48) - 1)).to_bytes(6, "little") + bytes(
             [(sign << 7) | ((m >> 48) & 0x7F), (e + 128) & 0xFF])
+    elif fmt in RAW_FORMATS:            # mantissa bits 39-8 as they are, unrounded: the write keeps the low bytes
+        buf[0:4] = ((mant >> 8) & 0xFFFFFFFF).to_bytes(4, "little")
 
 
 # -- the Am2901 group ------------------------------------------------------------------------------------------------
@@ -302,37 +319,81 @@ class Sequencer:
 
 # -- vector memory's address units -----------------------------------------------------------------------------------
 
+def bitrev(i, bits):
+    """i with its low `bits` bits reversed and the bits above them as they are (a bit-reversed unit, H5)."""
+    low = i & ((1 << bits) - 1)
+    return (i >> bits << bits) | int(format(low, f"0{bits}b")[::-1], 2) if bits else i
+
+
 @dataclass
 class Pointer:
-    """An address unit (docs/microword.md, "VMEM"): the element's index (the slot, or slot x 2 + half with PACKED),
-    its stride, and its bounds: its handle's first element (lo) and its elements (size), with the job's start, the
-    operand's first element. A unit outside its handle, by LDPTR or a step, or from the job's start (a handle of 0), is
-    `outside`: a read through it gives 0 and a write is dropped, each with OPERR, until an LDPTR inside the handle."""
+    """An address unit (docs/microword.md, "VMEM"; ooap issue 46, H2-H5): the element's index, in elements of the
+    unit's width (1, 2, 4 or 8 bytes: element i is vector memory's bytes i x width on), its stride (16 bits,
+    signed), its bounds: its handle's first element (lo) and its elements (size), with the job's start, the
+    operand's first element; its row's start and its pitch; and its mode: linear, circular (every index taken
+    modulo the handle's elements) or bit-reversed (a row's element n at the row's start plus n with its low `bits`
+    bits reversed, times the stride). A unit outside its handle, by LDPTR or a step, or from the job's start (a
+    handle of 0), is `outside`: a read through it gives 0 and a write is dropped, each with OPERR, until an LDPTR
+    or a row's start inside the handle."""
     index: int = 0
     stride: int = 0
     lo: int = 0
     size: int = VMEM_SLOTS
     start: int = 0
     outside: bool = False
+    width: int = 8
+    mode: int = LINEAR
+    bits: int = 0
+    pitch: int = 0
+    row: int = 0            # the row's start, an index
+    n: int = 0              # the element's number in its row (the bit-reversed mode's)
 
-    def slot_half(self, packed):
-        return (self.index >> 1, self.index & 1) if packed else (self.index, 0)
+    def __post_init__(self):
+        self.row = self.start
 
-    def step(self, packed):
-        rel = self.index - self.lo + self.stride
-        if 0 <= rel < self.size:
-            self.index = self.lo + rel
-        else:
-            self.outside = True
+    @property
+    def address(self):
+        return self.index * self.width
 
-    def ldptr(self, y):
-        """The index <- the job's start + y, y the mantissa's 40-bit two's complement, at full width: no wrap and
-        no truncation to the unit's bits, then checked against the handle."""
-        rel = self.start - self.lo + y
+    def _place(self, index):
+        """The index, if it is inside the handle (a circular unit's taken modulo it); else outside, the index kept."""
+        rel = index - self.lo
+        if self.mode == CIRCULAR and self.size:
+            rel %= self.size
         if 0 <= rel < self.size:
             self.index, self.outside = self.lo + rel, False
         else:
             self.outside = True
+
+    def step(self):
+        if self.mode == BITREV:
+            self.n += 1
+            target = self.row + bitrev(self.n, self.bits) * self.stride
+        else:
+            target = self.index + self.stride
+        was = self.outside
+        self._place(target)
+        self.outside |= was         # a step never brings a unit back inside: only LDPTR and a row's start do
+
+    def next_row(self):
+        """At a row's end (H4): the row's start plus its pitch."""
+        self.row += self.pitch
+        if self.mode == CIRCULAR and self.size:
+            self.row = self.lo + (self.row - self.lo) % self.size
+        self.n = 0
+        self._place(self.row)
+
+    def ldptr(self, y):
+        """The index <- the job's start + y, y the mantissa's 40-bit two's complement, checked as the unit's
+        20-bit indices are (H3): y's top bits all its sign (21 bits signed), the start less the handle's first
+        element (20 bits unsigned), their sum (22 bits signed) against 0 and the handle's elements. No wrap, no
+        truncation, and no modulo, in any mode."""
+        if -(1 << 20) <= y < 1 << 20:
+            rel = self.start - self.lo + y
+            if 0 <= rel < self.size:
+                self.index, self.outside = self.lo + rel, False
+                return
+        self.outside = True
 
 
 @dataclass
@@ -344,6 +405,9 @@ class Job:
     param: int = 0
     fmt: int = 0
     mode: int = 0           # CONTROL's ROUND and SINGLE at the job's start
+    widths: int = 0         # JOB's WIDTHS, MODES and ROWS (ooap issue 46, U6): ARGS and ARGS2 give them
+    modes: int = 0
+    rows: int = 0
     done: int = 0
     first: int = NO_EXCEPTION
     status: int = 0
@@ -404,10 +468,12 @@ class Card:
         self.y_latch = self.e_latch = 0
         self.ma = self.mb = 0
         self.vm_latch = bytes(8)
+        self.vm_width = 8                   # the width of the unit the latch was read through: the raw formats'
         self.rom_index = 0
         self.fmt_latch = 0
         self.text_ptr = 0
         self.count = 0
+        self.row_count = self.rows_left = 0
         self.ptr = {"A": Pointer(), "B": Pointer(), "D": Pointer()}
         self.seq.reset()
         self.upc = 0
@@ -431,22 +497,31 @@ class Card:
         # command between elements, from the idle loop or at the job's jnext (ooap issue 37)
         self.cmd_cycle = self.cycle
 
-    def submit_job(self, op, count, a=(0, 1), b=(0, 1), d=(0, 1), flags=0, scalar=0, param=0, fmt=0, bounds=None):
+    def submit_job(self, op, count, a=(0, 1), b=(0, 1), d=(0, 1), flags=0, scalar=0, param=0, fmt=0, bounds=None,
+                   widths=0, modes=0, rows=0, pitches=(0, 0, 0)):
         """A JOB the front end has taken and checked: its pointers (the operands' first elements, as indices into
-        vector memory, and their strides), its count and its arguments; bounds, each pointer's handle as (its
-        first element, its elements), else all of vector memory. Returns False, with the REPLY queued, where the
-        routine isn't loaded (E_NOUCODE)."""
+        vector memory in elements of each unit's width, and their strides, 16 bits signed), its count (a row's
+        elements) and its arguments; bounds, each pointer's handle as (its first element, its elements), else all
+        of vector memory; WIDTHS, MODES, ROWS and the pitches as JOB's 44 bytes give them (contracts/host.md).
+        Returns False, with the REPLY queued, where the routine isn't loaded (E_NOUCODE)."""
         if 0x100 + op not in self.store.named:
             self.replies.append((op, 0x45, 0, NO_EXCEPTION))
             return False
-        self.job = Job(op, count, flags, scalar, param, fmt, self.control & MODE_BITS)
-        whole = (0, VMEM_SLOTS * (2 if flags & 0x10 else 1))
-        for name, (index, stride), (lo, size) in zip("ABD", (a, b, d), bounds or (whole,) * 3):
+        self.job = Job(op, count, flags, scalar, param, fmt, self.control & MODE_BITS, widths & 0x3F, modes & 0x3F,
+                       rows & 0xFFFF)
+        for k, (name, (index, stride)) in enumerate(zip("ABD", (a, b, d))):
+            width = WIDTH_BYTES[widths >> 2 * k & 3]
+            lo, size = bounds[k] if bounds else (0, 8 * VMEM_SLOTS // width)
             # A unit starts outside unless its first element is in its handle: so one with handle 0 (no
             # elements) reads 0 and writes nothing, each with OPERR, until an LDPTR inside a handle (R30-1).
-            self.ptr[name] = Pointer(index, sext(stride, 8), lo, size, index, not 0 <= index - lo < size)
-        self.text_ptr = 4 * (self.ptr["A"].index & 1) if self.packed else 0
-        self.count = count & 0xFFFF
+            p = Pointer(index, sext(stride, 16), lo, size, index, False, width, modes >> 2 * k & 3,
+                        (param >> 8) & 0xFF, sext(pitches[k], 24))
+            p._place(index)
+            p.row = p.index
+            self.ptr[name] = p
+        self.text_ptr = self.ptr["A"].address % 8
+        self.count = self.row_count = count & 0xFFFF
+        self.rows_left = max(rows & 0xFFFF, 1) - 1
         self.job_pending = True
         self.status = (self.status | ST_JOBS) & ~ST_IDLE
         return True
@@ -456,10 +531,6 @@ class Card:
         kept for the REPLY, and the job runs on."""
         if self.job and self.job.first == NO_EXCEPTION:
             self.job.first, self.job.status = self.job.done, dict(JOB_ERRORS)[bit]
-
-    @property
-    def packed(self):
-        return bool(self.job and self.job.flags & 0x10)
 
     # -- the front end: handles, the ring, UCLOAD's transfer (contracts/host.md) -----------------------------------
 
@@ -557,14 +628,15 @@ class Card:
             return mcfile.E_HANDLE, None
         ptrs, bounds = self.job_addresses(j)
         for h, (index, stride), (lo, size) in zip((ha, hb, hd), ptrs, bounds):
-            first, last = index - lo, index - lo + (count - 1) * sext(stride, 8)
+            first, last = index - lo, index - lo + (count - 1) * stride
             if h and not (0 <= first < size and 0 <= last < size):
                 return mcfile.E_RANGE, None
         return None, (ptrs, bounds)
 
     def job_addresses(self, j):
-        """Each operand's first element as an index into vector memory, with PACKED's halves (slot x 2 + half),
-        its stride, and its handle's bounds (handle 0: none, so its unit starts outside)."""
+        """Each operand's first element as an index into vector memory, its stride and its handle's bounds (handle
+        0: none, so its unit starts outside), from the 24-byte JOB that ref/ and the vectors still write: PACKED's
+        halves are 4-byte elements (slot x 2 + half), as the 44-byte JOB's WIDTHS gives them."""
         flags, ha, aoff, hb, boff, hd, doff, stra, strb, strd = j[1], *j[3:12]
         packed = bool(flags & 0x10)
         per = 2 if packed else 1
@@ -572,7 +644,7 @@ class Card:
         for h, off, stride in ((ha, aoff, stra), (hb, boff, strb), (hd, doff, strd)):
             slot, slots = self.handles.get(h, (0, 0)) if h else (0, 0)
             first = (off & 0x7FFF) * per + (off >> 15 if packed else 0)
-            ptrs.append((slot * per + first if h else 0, stride & 0xFF))
+            ptrs.append((slot * per + first if h else 0, sext(stride, 8)))
             bounds.append((slot * per, slots * per))
         return ptrs, bounds
 
@@ -608,7 +680,8 @@ class Card:
                 self.replies.append((op, status, 0, NO_EXCEPTION))
                 return
             (a, b, d), bounds = setup
-        if self.submit_job(op, count, a, b, d, flags, scalar, param, fmt, bounds):
+        flags, widths = old_flags(flags)
+        if self.submit_job(op, count, a, b, d, flags, scalar, param, fmt, bounds, widths=widths):
             self.run(lambda c: c.job is None, max_cycles)
 
     # -- one microcycle ----------------------------------------------------------------------------------------------
@@ -622,7 +695,7 @@ class Card:
         if name in self.flags:
             return bool(self.flags[name])
         return bool({"STICKY": self.sticky, "CZERO": self.count == 0, "HOST": self.host_pending,
-                     "JOB": self.job_pending, "Q0": self.mant.q & 1, "HALF": self.ptr["A"].index & 1 and self.packed,
+                     "JOB": self.job_pending, "Q0": self.mant.q & 1, "AODD": self.ptr["A"].index & 1,
                      "HALT": self.halt_request}[name])
 
     def regs(self, f):
@@ -634,16 +707,35 @@ class Card:
             s = d = self.job.scalar if self.job else 0
         return (s if f["RSEL"] & 1 else f["A"]), (d if f["RSEL"] & 2 else f["B"])
 
-    def args(self):
-        """The argument latch, format 9 (docs/microword.md): (mantissa D, exponent D). The exponent is FMT and the
-        mode (ROUND, SINGLE), as at CMD's write or the job's start; RSEL's rule picks the command's or the job's."""
+    def args(self, second=False):
+        """The argument latches, format 9 (ARGS) and 13 (ARGS2) (docs/microword.md; ooap issue 46, U6): (mantissa
+        D, exponent D). ARGS's mantissa is the job's FLAGS, WIDTHS, SCALAR, FMT and OP in bytes 0-4, ARGS2's its
+        PARAM in bytes 0-1, ROWS in 2-3 and MODES in 4. While a scalar command is served, ARGS is its REGSEL (byte
+        2) and CMD (byte 4) and ARGS2 0: RSEL's rule picks the command's or the job's. Both exponents are FMT and
+        the mode (ROUND, SINGLE), as at CMD's write or the job's start."""
         if self.serving:
-            return (self.regsel << 16) | (self.cmd << 32), self.cmd_fmt | self.cmd_mode
+            return (0 if second else (self.regsel << 16) | (self.cmd << 32)), self.cmd_fmt | self.cmd_mode
         if self.job:
             j = self.job
-            m = j.flags | (j.param << 8) | (j.scalar << 16) | ((j.fmt & 0xFF) << 24) | (j.op << 32)
+            if second:
+                m = (j.param & 0xFFFF) | (j.rows << 16) | (j.modes << 32)
+            else:
+                m = j.flags | (j.widths << 8) | (j.scalar << 16) | ((j.fmt & 0xFF) << 24) | (j.op << 32)
             return m, (j.fmt & 0xF) | j.mode
         return 0, 0
+
+    def product(self, part):
+        """The multiplier (ooap issue 46, U1): MA's and MB's bits 39-8, 32 bits each, multiplied whole in one cycle,
+        and the part MSEL names on D, with the bits HI40 drops for sticky: (D, lost)."""
+        a, b = (self.ma >> 8) & 0xFFFFFFFF, (self.mb >> 8) & 0xFFFFFFFF
+        if part == uw.PROD["HI40"]:
+            p = a * b                                           # unsigned: a mantissa's
+            return p >> 24, int(bool(p & 0xFFFFFF))
+        p = (sext(a, 32) * sext(b, 32)) & ((1 << 64) - 1)       # signed, as two's complement's 64 bits
+        shift = {uw.PROD["FIX"]: 16, uw.PROD["LO32"]: 0, uw.PROD["HI32"]: 32}.get(part)
+        if shift is None:
+            return 0, 0                                         # a reserved code gives 0
+        return ((p >> shift) & 0xFFFFFFFF) << 8, 0
 
     def dbus(self, f, imm):
         """(mantissa D, exponent D, the crossbar's sign, the aligner's sticky bits)."""
@@ -651,10 +743,10 @@ class Card:
         if src in ("VMEM", "OPBUF") and self.fmt_latch == FMT_BYTE:
             b = self.text[self.text_ptr] if src == "OPBUF" else self.vm_latch[self.text_ptr % 8]
             return b, 40, 0, 0
-        if src == "OPBUF" and self.fmt_latch == FMT_ARGS:
-            return (*self.args(), 0, 0)
+        if src == "OPBUF" and self.fmt_latch in (FMT_ARGS, FMT_ARGS2):
+            return (*self.args(self.fmt_latch == FMT_ARGS2), 0, 0)
         if src == "VMEM":
-            return (*unpack(self.fmt_latch, self.vm_latch), 0)
+            return (*unpack(self.fmt_latch, self.vm_latch, self.vm_width), 0)
         if src == "OPBUF":
             return (*unpack(self.fmt_latch, self.opbuf), 0)
         if src == "ZERO":
@@ -663,9 +755,8 @@ class Card:
             a = (imm + self.rom_index) & 0x1FFF
             v = self.store.crom[a] if a < len(self.store.crom) else 0
         elif src == "PROD":
-            i, j = divmod(f["MSEL"], uw.MSEL_BYTES)
-            p = ((self.ma >> (8 + 8 * i)) & 0xFF) * ((self.mb >> (8 + 8 * j)) & 0xFF)
-            v = (p << (8 * max(0, i + j - 3))) & M_MASK
+            v, lost = self.product(f["MSEL"])
+            return v, v & E_MASK, 0, lost
         elif src == "ALIGN":
             v, lost = self.aligner(ALIGN_NAMES.get(f["ALIGN"], "PASS"), imm)
             return v, v & E_MASK, 0, lost
@@ -676,21 +767,22 @@ class Card:
         return v, v & E_MASK, 0, 0
 
     def aligner(self, mode, imm):
-        """The Y latch shifted by whole bytes; a right shift's bytes out are ORed into sticky."""
+        """The barrel shifter (ooap issue 46, U2): the Y latch shifted by 0-40 bits, from IMM, the E latch (the
+        exponent difference; 0 if it isn't positive) or the leading-zero count; past 40, everything goes. A right
+        shift's bits out are ORed into sticky; a left shift's are lost."""
         y = self.y_latch
         if mode == "RIMM":
-            n = imm & 7
+            n = imm
         elif mode == "REXP":
-            e = sext(self.e_latch, E_BITS)
-            n = 0 if e <= 0 else min(e >> 3, 5)
+            n = max(sext(self.e_latch, E_BITS), 0)
         elif mode == "LIMM":
-            return (y << (8 * (imm & 7))) & M_MASK, 0
+            return (y << min(imm, M_BITS)) & M_MASK, 0
         elif mode == "LLZC":
-            return (y << (8 * min(lzc(y) >> 3, 5))) & M_MASK, 0
+            return (y << lzc(y)) & M_MASK, 0
         else:
             return y, 0
-        n = min(n, 5)
-        return y >> (8 * n), int(bool(y & ((1 << (8 * n)) - 1)))
+        n = min(n, M_BITS)
+        return y >> n, int(bool(y & ((1 << n) - 1)))
 
     def step(self):
         """Run one microword. Returns False when the card is halted and nothing ran."""
@@ -714,11 +806,19 @@ class Card:
         def fill_of(cout, msb):
             return {"0": 0, "1": 1, "STICKY": self.sticky, "COUT": cout, "SIGN": msb}[fill_src]
 
-        mr = self.mant.compute(f["MI"], a, b, d, cin, fill_of)
-        er = self.exp.compute(f["EI"], a, b, ed, cin, fill_of)
-
         # the sign unit (MSEL, when D isn't the product)
         sgn = SGN_NAMES.get(f["MSEL"]) if DSRC_NAMES[f["DSRC"]] != "PROD" else None
+
+        if sgn == "DSTEP":
+            # a divide step (ooap issue 46, U3), the mantissa group's: add (R + S) when the latched N is set, else
+            # subtract (S - R), the carry-in to match; the shift's fill is the quotient bit, not this cycle's sign
+            neg = self.flags["N"]
+            mi = (f["MI"] & ~0o070) | (uw.FUNC["ADD" if neg else "SUBR"] << 3)
+            mr = self.mant.compute(mi, a, b, d, 0 if neg else 1, lambda cout, msb: msb ^ 1)
+        else:
+            mr = self.mant.compute(f["MI"], a, b, d, cin, fill_of)
+        er = self.exp.compute(f["EI"], a, b, ed, cin, fill_of)
+
         sa, sb = self.signs[a], self.signs[b]
         new_sign = {"COPY": sa, "NEG": sa ^ 1, "CLR": 0, "SET": 1, "XOR": sa ^ sb, "XBAR": xsign, "INV": sb ^ 1,
                     "N": mr["f"] >> (M_BITS - 1)}.get(sgn)
@@ -746,24 +846,25 @@ class Card:
 
         # vector memory and the address units
         vname = VMEM_NAMES.get(f["VMEM"], "NONE")
-        vm_latch = None
+        vm_latch = vm_width = None
         if vname[:2] in ("RD", "WR"):
             p = self.ptr[vname[2]]
-            slot, half = p.slot_half(self.packed)
-            base = 8 * (slot % VMEM_SLOTS)
+            at = p.address % (8 * VMEM_SLOTS)       # the element's first byte, by the unit's width (H2)
+            base = at & ~7                          # its slot's
+            w = p.width
             if p.outside:                   # outside its handle: a read gives 0, a write is dropped; OPERR
                 self.job_exception(3)
                 if vname.startswith("RD"):
-                    vm_latch = bytes(8)
+                    vm_latch, vm_width = bytes(8), w
             elif vname.startswith("RD"):
-                raw = self.vmem[base:base + 8]
-                packed = self.packed and self.fmt_latch != FMT_BYTE     # a byte read latches the whole slot
-                if not packed:
-                    vm_latch = bytes(raw)
-                elif self.fmt_latch == FMT_INT32HI:     # format 8 reads bytes 4-7: the half goes there, as written
-                    vm_latch = bytes(4) + bytes(raw[4 * half:4 * half + 4])
-                else:
-                    vm_latch = bytes(raw[4 * half:4 * half + 4]) + bytes(4)
+                elem = bytes(self.vmem[at:at + w])
+                vm_width = w
+                if w == 8 or self.fmt_latch == FMT_BYTE:    # a slot, and a byte read, latch the whole slot
+                    vm_latch = bytes(self.vmem[base:base + 8])
+                elif self.fmt_latch == FMT_INT32HI:     # format 8 reads bytes 4-7: the element goes there
+                    vm_latch = bytes(4) + (elem + bytes(4))[:4]
+                else:                                   # else at the latch's start, the rest 0
+                    vm_latch = elem + bytes(8 - w)
             elif self.fmt_latch == FMT_BYTE:
                 self.vmem[base + self.text_ptr % 8] = mr["y"] & 0xFF
                 text_steps += 1
@@ -771,13 +872,17 @@ class Card:
                 buf = bytearray(8)
                 pack(self.fmt_latch, mr["y"], er["y"], sa, buf)
                 # only the format's bytes change (docs/microword.md, "The crossbar"): its own offset and length in
-                # the slot, or, PACKED, from the half's start; formats 9 and 11-15 write nothing
+                # a slot, or, in a narrower element, at most its width from the element's start; formats 9 and
+                # 13-15 write nothing
                 lo, n = WRITE_BYTES.get(self.fmt_latch, (0, 0))
                 if n:
-                    at = base + 4 * half if self.packed else base + lo
-                    self.vmem[at:at + min(n, 4 if self.packed else 8)] = buf[lo:lo + min(n, 4 if self.packed else 8)]
+                    if w == 8:
+                        self.vmem[base + lo:base + lo + n] = buf[lo:lo + n]
+                    else:
+                        n = min(n, w)
+                        self.vmem[at:at + n] = buf[lo:lo + n]
             if vname.endswith("+"):
-                p.step(self.packed)
+                p.step()
 
         # the sequencer, on the conditions as the last cycle left them
         cc = self.cond(f["COND"])
@@ -808,6 +913,8 @@ class Card:
                 n = sa
             elif sgn == "TSTX":
                 n = sa ^ sb
+            elif sgn == "TSTLT":
+                n = n ^ mr["ovr"]               # signed "less than" (ooap issue 46, U5)
             self.flags.update(Z=int(mr["f"] == 0), N=n, C=mr["cout"], V=mr["ovr"],
                               NORM=mr["written"] >> (M_BITS - 1), ENEG=er["f"] >> (E_BITS - 1),
                               EZERO=int(er["f"] == 0))
@@ -820,7 +927,7 @@ class Card:
         elif aname == "LDMB":
             self.mb = mr["y"]
         if vm_latch is not None:
-            self.vm_latch = vm_latch
+            self.vm_latch, self.vm_width = vm_latch, vm_width
         if vname == "LDROM":
             self.rom_index = mr["y"] & 0x1FFF
         elif vname == "LDFMT":
@@ -833,6 +940,11 @@ class Card:
             self.count = (self.count - 1) & 0xFFFF
             if self.job:
                 self.job.done += 1
+            if self.count == 0 and self.rows_left:      # a row's end (H4): every unit to its next row's start,
+                self.rows_left -= 1                     # and "element count zero" only at the last row's end
+                self.count = self.row_count
+                for q in self.ptr.values():
+                    q.next_row()
         self.y_latch, self.e_latch = mr["y"], er["y"]
         self.text_ptr = (self.text_ptr + text_steps) % TEXT_BYTES
         if serve:                           # CJV took the command's vector: from here on it is the command's
@@ -888,6 +1000,14 @@ FRONT_END_REFUSALS = (0x03, 0x0D, 0x44)     # E_HANDLE, E_RANGE, E_BADJOB: the f
 
 class VectorError(Exception):
     pass
+
+
+def old_flags(flags):
+    """The 24-byte JOB's FLAGS (ref/ and the vectors' until ooap issue 46's step 5) as (FLAGS, WIDTHS): its PACKED
+    is four-byte elements for all three operands, and its bit is the 44-byte JOB's UNSIGNED, so it goes."""
+    if flags & OLD_PACKED:
+        return flags & ~OLD_PACKED, 0b010101
+    return flags, 0
 
 
 def read_vectors(path):
@@ -975,15 +1095,16 @@ def run_job_record(card, rec):
         slot += len(before) // 8
     for i, r in enumerate(rec["regs"]):
         _scalar(card, FLD, regsel=i << 4, fmt=FMT_MBF40, opbuf=bytes(r) + bytes(3))
-    packed = bool(flags & 0x10)
+    packed = bool(flags & OLD_PACKED)
 
     def index(handle, off):
         s = base.get(handle, 0) + (off & 0x7FFF)
         return 2 * s + (off >> 15) if packed else s
 
     card.replies.clear()
-    if card.submit_job(op, count, (index(ha, aoff), stra & 0xFF), (index(hb, boff), strb & 0xFF),
-                       (index(hd, doff), strd & 0xFF), flags, scalar, param, fmt):
+    flags, widths = old_flags(flags)
+    if card.submit_job(op, count, (index(ha, aoff), stra), (index(hb, boff), strb), (index(hd, doff), strd),
+                       flags, scalar, param, fmt, widths=widths):
         card.run(lambda c: c.job is None, 1 << 24)
     if card.job is not None or len(card.replies) != 1:
         raise VectorError(f"job ${op:02X}: no REPLY")

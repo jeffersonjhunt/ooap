@@ -429,7 +429,7 @@ bank (the plan's question 5).
 **COND (pass when the source is true):** `0` always · `1` Z (mantissa F = 0) · `2` N (F39) · `3` C (mantissa
 carry) · `4` V · `5` normalized (F39 = 1 after normalize) · `6` exponent negative · `7` exponent zero · `8` sticky ·
 `9` element count zero · `A` host command pending · `B` job pending · `C` Q0 (multiply and divide steps) · `D`
-packed half (what it tests with element widths in place of PACKED is ooap issue 46's step 3's) · `E` host halt
+AODD, pointer A's element index odd (it was PACKED's half; [microword.md](microword.md#vmem-vector-memory-and-the-address-units)) · `E` host halt
 request · `F` never.
 
 **Slices:** each group has the Am2901's behaviour exactly: a 16-word two-port register file (the A and B addresses
