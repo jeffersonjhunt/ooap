@@ -277,9 +277,8 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
 - **An indexed unit's LDPTR** (c) loads its row's start + Y × stride × *w* instead, checked against its handle as
   any LDPTR is, so an index outside the handle is OPERR and the access dropped (a read gives 0), VSCATTER's,
   VHIST's and VGATHER's rule. A Y beyond its 21 bits is outside, but where the stride is 0 (the product is 0
-  whatever Y is). A **circular** indexed unit's sum is taken modulo its handle, as contracts/host.md has every
-  circular index (**PROPOSED**: that modulo is a divide where the rest is a multiply and compare, and its cost is the
-  owner's to weigh; `tools/usim.py` takes it, as `ref/jobs.py` does).
+  whatever Y is). An indexed unit is never circular: the front end refuses a circular one with `E_BADJOB`
+  (contracts/host.md; the owner, 2026-12-30), so its sum is never taken modulo.
 - **Each unit keeps its handle's bounds,** and every access through it is checked. A unit outside its handle, by an
   LDPTR or by a step, has its **outside** bit set; an LDPTR inside the handle clears it. While it is set, a read
   gives 0 (the format's 0) and a write is dropped, each reporting OPERR at that element as a job exception (the first
@@ -297,8 +296,8 @@ microcode could walk a table, follow a node's child or keep a stack in vector me
   unsigned (a byte handle has up to 2^20 elements); their sum, a 22-bit signed add, compared with 0 and the size; and
   a compare on every access. **The three modes** (above) add one multiplier, for an indexed unit's LDPTR: Y's 21
   bits by the stride's 16, signed (× *w* is a shift of 0-2 bits), one for the three units, as a word loads one
-  unit; on the LFE5U-45F it is beside the 12 of its 72 multipliers that docs/design.md's "What fits" counts for the
-  multiplier and the lane unit. And a 2-bit counter of a group's parts in each unit, and a 16-bit count of its own
+  unit: on the LFE5U-45F, 13 of its 72 multipliers with the multiplier's and the lane unit's (docs/design.md,
+  "What fits"). And a 2-bit counter of a group's parts in each unit, and a 16-bit count of its own
   groups, compared with COUNT, in a unit that runs its rows by its own steps.
 
 ## HOST: the host's side

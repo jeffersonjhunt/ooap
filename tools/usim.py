@@ -419,11 +419,16 @@ class Pointer:
         truncation, and no modulo, in any mode.
 
         An indexed unit (mode c) instead goes to its row's start + y x stride x w (y's low `bits` bits reversed
-        in a bit-reversed unit, a circular unit's taken modulo its handle, as ref.jobs' Unit.index does), checked
-        against its handle the same way."""
+        in a bit-reversed unit, as ref.jobs' Unit.index does), checked against its handle the same way, never
+        taken modulo: a circular indexed operand is E_BADJOB (ref.jobs.badjob, which the front end runs)."""
         if self.indexed:
             k = bitrev(y, self.bits) if self.mode == BITREV else y
-            self._at(self.row + k * self.stride * self.w)
+            target = self.row + k * self.stride * self.w
+            self.group, self.part = target, 0
+            if 0 <= target - self.lo < self.size:
+                self.index, self.outside = target, False
+            else:
+                self.outside = True
             return
         if -(1 << 20) <= y < 1 << 20:
             rel = self.start - self.lo + y
@@ -438,8 +443,8 @@ def unit_modes(op, count, flags, param, fmt, widths, modes, rows, strides, pitch
     where it runs its rows by its own steps else 0, indexed)}; {} for an overlay's or an operation the reference
     doesn't know, whose units keep today's rules. The group widths are ref.jobs.units' own, imported, so there is
     one source; which unit runs its rows by its own steps (VCOMPRESS's D, VEXPAND's A: ref.jobs' _pack, packed
-    element n at row n // COUNT) and which is indexed (VGATHER's B, VSCATTER's and VHIST's D: _gather's and
-    _indexed's element i) are named here, as ref.jobs reads those operands."""
+    element n at row n // COUNT) is named here, as ref.jobs reads it; which is indexed (VGATHER's B, VSCATTER's and
+    VHIST's D) is ref.jobs.INDEXED_OPERAND."""
     from ref import jobs as J
     if op not in J.SHAPES:
         return {}
@@ -450,7 +455,7 @@ def unit_modes(op, count, flags, param, fmt, widths, modes, rows, strides, pitch
     own = {J.VCOMPRESS: "D", J.VEXPAND: "A"}.get(op)
     if own in out:
         out[own] = (out[own][0], count & 0xFFFF, False)
-    indexed = {J.VGATHER: "B", J.VSCATTER: "D", J.VHIST: "D"}.get(op)
+    indexed = J.INDEXED_OPERAND.get(op)
     if indexed in out:
         out[indexed] = (out[indexed][0], 0, True)
     return out

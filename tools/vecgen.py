@@ -1164,6 +1164,9 @@ def refused_cases(rng):
             J.Job(J.MAT4, count=2, a=1, b=2, d=3, param=1 << 8, modes=J.modes(b=J.BITREVERSED)),
             J.Job(J.VBIQUAD, count=2, a=1, b=2, d=3, param=1 << 8, modes=J.modes(b=J.BITREVERSED)),  # R58-1
             J.Job(J.FTOA, count=1, d=3, modes=J.modes(d=J.CIRCULAR)),                   # text is linear
+            J.Job(J.VGATHER, count=2, a=1, b=2, d=3, modes=J.modes(b=J.CIRCULAR)),      # an indexed operand isn't
+            J.Job(J.VSCATTER, count=2, a=1, b=2, d=3, modes=J.modes(d=J.CIRCULAR)),     # circular (ooap issue 46)
+            J.Job(J.VHIST, count=2, a=1, d=3, modes=J.modes(d=J.CIRCULAR)),
             J.Job(J.VADD, count=2, a=9, b=2, d=3, modes=J.modes(J.CIRCULAR)),           # E_HANDLE
             J.Job(J.VADD, count=1, a=1, aoff=4, b=2, d=3, widths=J.widths(J.W8), fmt=x.MBF40),    # E_RANGE
             ]

@@ -126,6 +126,7 @@ WHOLE_PARAM = (MATMUL, VPOLY, VFIR)                # PARAM is all 16 bits: no bi
 BITREV_NO_B = (VGATHER, FFTPASS, MAT4, VBIQUAD)    # B's run isn't COUNT elements: no bit-reversed B (R57-1, R58-1)
 SHIFTS = (VSHL, VSAR, VSHR)
 INDEXED = (VGATHER, VSCATTER, VHIST)               # PARAM's low nibble the indices' format, at A
+INDEXED_OPERAND = {VGATHER: "B", VSCATTER: "D", VHIST: "D"}     # the operand A's indices index: never circular
 MASKED = (VSEL, VCOMPRESS, VEXPAND)                # B is a mask: an element is set when it isn't 0
 INT_MULTIPLY = (VMUL, VSCALE, SAXPY, VLERP, VDOT)  # PARAM's low byte the product's shift, on the integer formats
 INT_NO_COMPLEX = (VMUL, VDOT)                      # a complex product has no integer rule here
@@ -382,6 +383,8 @@ def badjob(j):
     used = operands(j)
     if any(j.mode(o) == 3 for o in used):
         return True
+    if j.op in INDEXED_OPERAND and j.mode(INDEXED_OPERAND[j.op]) == CIRCULAR:
+        return True                                 # an indexed operand isn't circular (ooap issue 46)
     fmts = element_formats(j)
     if any(f not in x.FORMAT_BYTES or x.FORMAT_BYTES[f] > j.width(o) for o, f in fmts.items()):
         return True
