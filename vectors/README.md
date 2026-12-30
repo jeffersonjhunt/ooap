@@ -11,8 +11,8 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 - **Error distributions** of the card's transcendentals are recorded here at each microcode release: none yet.
 - **The check:** `tools/vecgen.py --check vectors` makes the set again and compares it byte for byte (`tools/check.sh` runs it).
 
-531 files, 26046 records, 2989360 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `635b5ceafc7b`, `7309ce93ad07`, `8e7f71872b58`, `910920cb4ef3`, `b34a3cf8d6f8`, `b58fcd84d576`, `c435e33600e0`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
-`7477f56180ec614891cb2d9b01afab9c3042d9992908a08a937ba7d824593b08`.
+531 files, 26049 records, 2990464 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `635b5ceafc7b`, `7309ce93ad07`, `8e7f71872b58`, `910920cb4ef3`, `b34a3cf8d6f8`, `b58fcd84d576`, `bdde1f49a746`, `c435e33600e0`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
+`9cf446bcf8e90e92eb0df07a9f89fde5701bca7771038c28beeb9d09e8b77f0b`.
 
 | File | Records | Made at | sha256 |
 |---|---:|---|---|
@@ -374,7 +374,7 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `job/matmul-mbf.vec` | 8 | `b58fcd84d576` | `b5467104dd8f349cf2943e1918a8bf7fe9675609d5daff9c868ceaed65c30853` |
 | `job/matmul-ne-single.vec` | 3 | `b58fcd84d576` | `15d3818bf65f68f8a4c94a04068bbb1a2a0df91ca8d27d0afdd0e16706f686a0` |
 | `job/matmul-ne.vec` | 3 | `b58fcd84d576` | `e2422f1d6c026149f060b3140e71a8b6348ffb7509cc01aa806c234e06f6e514` |
-| `job/refused-mbf.vec` | 49 | `7309ce93ad07` | `acbdcaf2f44c96368b3577863793269875634569aa62dadd086d1868bcaf3244` |
+| `job/refused-mbf.vec` | 52 | `bdde1f49a746` | `ab803ba95d59bd5360f951b24f67892e3714b6062a56fe42b245867f57e9c583` |
 | `job/saxpy-mbf-single.vec` | 5 | `b58fcd84d576` | `3b257a2d8670cd508f3796fbec6fef3663c47b1f1ad5dcb0299257fd880dafd4` |
 | `job/saxpy-mbf.vec` | 20 | `b58fcd84d576` | `0dd49c8817296ad7436f82a11e14d7f509949d711161ab45b621bfe0b953c4e7` |
 | `job/saxpy-ne-single.vec` | 5 | `b58fcd84d576` | `1ba1dc12a2779b0292f168b93bc853138b416ceaca94a6f1e5e10ee79fd6537b` |
