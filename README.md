@@ -2,7 +2,7 @@ OO-AP, the One Off Array Processor
 ==================================
 
 The OO-AP is the OO-2's math card: a microcoded floating-point array processor in the style of a 1970s attached
-processor. It has bit-slice ALUs (Am2901-style), an Am2910-style sequencer and a 72-bit horizontal microword. Programs
+processor. It has Am2901-style ALU slices, an Am2910-style sequencer and a 72-bit horizontal microword. Programs
 use it two ways:
 
 - **scalar commands,** like an FPU;
@@ -11,20 +11,19 @@ use it two ways:
 It loads and stores GW-BASIC's MBF singles and doubles, MBF40 and IEEE binary32, and 16.16 fixed point for games. On
 the OO-2's bus it is module 5, ID `$51`, and a device-protocol card of class 4.
 
-The card is built three times, from one microcode source:
+The card is built twice, from one microcode source:
 
 1. a model in the emulator (ooe-6502);
-2. an FPGA card (Lattice ECP5);
-3. a discrete bit-slice card.
+2. an FPGA card (Lattice ECP5, the LFE5U-45F).
 
-This repository holds what those three builds share:
+This repository holds what the two builds share:
 
 - the card's design and spec;
 - the microcode (from AP6);
 - the tools: the vendoring, pin and header tools, the vector generator, and from AP6 the microassembler;
 - the reference model (Python, with mpmath);
 - the test vectors;
-- later, the RTL and the boards.
+- later, the RTL and the card's board.
 
 The emulator's model, OODOS's device group and the C compiler's floating point are in their own repositories. Each
 uses this one through versioned contracts, at a pinned release.

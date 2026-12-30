@@ -1,7 +1,7 @@
 # The OO-AP: the card's spec
 
-**Status: draft, AP2 (2026-12-06).** This is the OO-AP's spec for every build: the model in ooe-6502, the FPGA card
-and the discrete card. It was oo-2's `hw/expansion/ooap-emulator-spec.md`, brought here with its history
+**Status: draft, AP2 (2026-12-06).** This is the OO-AP's spec for both builds: the model in ooe-6502 and the FPGA
+card. It was oo-2's `hw/expansion/ooap-emulator-spec.md`, brought here with its history
 ([the plan, section 2](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#2-what-ooap-owns-and-what-stays-elsewhere)) and rewritten for the OO-2: the OO-1's
 bus, its emulator's files and its OODOS 1.0 rules are gone, and the corrections of
 [the plan's section 6](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#the-corrections-ap2-makes) are made.
@@ -60,9 +60,8 @@ Read, before building any part of it:
 - **The model** (ooe-6502): a high-level engine (HLE) that gives the microcode's results exactly with modelled
   timing, so software can start before the microcode exists; then the microcode engine, and a `check` engine that
   runs both and fails on any difference.
-- **The FPGA card:** the RTL, one module a discrete chip group, and the protocol's front end
+- **The FPGA card:** the RTL, one module a unit of the datapath, and the protocol's front end
   ([design.md, "Host interface"](design.md#host-interface)).
-- **The discrete card:** the same, in chips, on three boards.
 
 **Not here**
 
@@ -119,7 +118,7 @@ block can't be reached until the machine leaves it.
 
 ## 3. Timing
 
-- **The card's clock is its own:** 25 MHz for the FPGA build, 6 MHz for the discrete. Everything the card does is
+- **The card's clock is its own:** 25 MHz on the FPGA card. Everything the card does is
   counted in its microcycles, one microword each.
 - **The microcode is the timing reference** (the plan's question 3, (c)). The HLE's counts are section 7's table
   until a routine is measured; then they are held to a bound for each operation, and the `check` engine compares
@@ -132,7 +131,7 @@ block can't be reached until the machine leaves it.
   queued. The commands after it wait, as the protocol's order says.
 - **The protocol's transfers** take bus time only; how fast the card's front end fills vector memory from DP_DATA is
   a build's, and none may slow a grant beyond /WAIT.
-- **In ooe-6502** the card is a rational clock domain on the machine's master tick, so 25 MHz and 6 MHz stay exact,
+- **In ooe-6502** the card is a rational clock domain on the machine's master tick, so 25 MHz stays exact,
   native and in WASM alike ([the plan, section 8](https://github.com/jeffersonjhunt/ooap/blob/9e98cfd72bc5147086273e5a346ba3d87c4e021b/docs/plan.md#8-timing)). The model's own timing notes are ooe-6502's.
 
 ## 4. The card's own registers
@@ -385,7 +384,7 @@ does, and the datapath's behaviour around them (the crossbar, the sign unit, the
 [microword.md](microword.md), written at AP6; its PROPOSED items are the owner's.
 
 **The microword freezes when AP8's kernel runs** (the plan's question 4). After that, a change goes to the owner,
-with why, and into [design.md's change log](design.md#change-log): the FPGA and discrete builds depend on it.
+with why, and into [design.md's change log](design.md#change-log): the model and the FPGA card depend on it.
 
 ## 9. The toolchain and the `.MC` file
 
@@ -419,8 +418,8 @@ STATUS's HALTED, and a debug routine in bank 0 that copies R0-R15, Q and the fla
 and the flags. The model, the RTL's testbenches and a hardware build's on-chip logic analyzer all write it, so any
 two traces diff. Its format is [trace.md](trace.md), written at AP6.
 
-How a build shows its state (ooe-6502's debugger commands, the FPGA's analyzer over JTAG or a UART, the discrete
-card's headers and LEDs) is the build's own.
+How a build shows its state (ooe-6502's debugger commands, the FPGA's analyzer over JTAG or a UART) is the build's
+own.
 
 ## 11. Tests
 
@@ -455,11 +454,10 @@ rounding by default; no doubles in v1; the microcode the timing reference; the m
 runs; UCLOAD bank 1 only; a scalar command served between a job's elements, with R8-R11 and R12-R15 split; the
 model's default engine chosen on a measurement; exceptions reported in a job's REPLY, the job run to its end; a
 job's rounding CONTROL's at its start; CORDIC within 1 ulp; offsets' bit 15 the packed half and strides counted in
-elements; the front end on the FPGA's logic or a soft core, a microcontroller on the discrete control board; the
-LFE5U-25F on the iCESugar-Pro to prototype and the LFE5U-45F in caBGA-256 with external vector SRAM for the card;
-MIT for everything here; `usim.py`; DP_FWVER's major.minor the host contract's version; these documents moved with
-their history. The OO-1's decisions (module 5, the ID byte `$51`, DMA by module ID, channel 4 under OODOS) stand on
-the OO-2 as oo-2's `hw/design.md` has them.
+elements; the front end on the FPGA's logic or a soft core; the LFE5U-25F on the iCESugar-Pro to prototype and the
+LFE5U-45F in caBGA-256 with external vector SRAM for the card; MIT for everything here; `usim.py`; DP_FWVER's
+major.minor the host contract's version; these documents moved with their history. The OO-1's decisions (module 5,
+the ID byte `$51`, DMA by module ID, channel 4 under OODOS) stand on the OO-2 as oo-2's `hw/design.md` has them.
 
 **Still the owner's, not to be made alone:**
 
@@ -487,3 +485,5 @@ the OO-2 as oo-2's `hw/design.md` has them.
 - **2026-12-29, ooap issue 29, decided by the owner:** section 4's DP_CTRL RESET during a load; section 7's overlays
   (bank 1 emptied at the open, the entries written last, `E_UCNEED`, EMPTY, OVINFO, a JOB waiting for an open
   transfer, the call table, LDPTR); game overlays the games' own.
+- **2026-12-30, ooap issue 46, decided by the owner (2026-12-29):** the OO-AP is FPGA only. Two builds, the model
+  and the FPGA card; the discrete card, its clock and its debug headers dropped.

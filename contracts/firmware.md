@@ -41,10 +41,9 @@ both CRCs (the protocol's), and then the body's: the `.MC` magic, its format ver
 its entries, and its `needs` bits (a bit this firmware doesn't know). Any failure is the protocol's `E_FIRMWARE`, and
 nothing is written.
 
-**PROPOSED: the image is the microcode only.** A build's own front end (the FPGA's bitstream, a soft core's program,
-the discrete control board's microcontroller's program) is that build's, loaded by its own path, and isn't in the
-`OOFW` image at 0.1. If a later build wants its front end updated by FW_BEGIN too, the body gains a section after
-the `.MC`, as an addition.
+**PROPOSED: the image is the microcode only.** A build's own front end (the FPGA's bitstream, a soft core's program)
+is that build's, loaded by its own path, and isn't in the `OOFW` image at 0.1. If a later build wants its front end
+updated by FW_BEGIN too, the body gains a section after the `.MC`, as an addition.
 
 ## The `.MC` file
 
@@ -88,9 +87,8 @@ header *h* can name, + 9 × 4,096 + 8 × 64 + 4.
 - **An entry not named** holds `$0001`, the kernel's no-routine trap (decided, 2026-12-18): a scalar command that reaches
   it ends with NOUCODE. The front end refuses a job whose entry wasn't named with `E_NOUCODE`, before it runs, so a
   job never reaches the trap. The resident microcode keeps `$0000` for its reset and `$0001` for the trap.
-- **The constant ROM** is 40,960 bytes at most, the discrete build's five 8K×8 parts: words of 40 bits, five bytes
-  each, least significant byte first, word 0 first. The FPGA build holds what the file gives; a word past it reads
-  0. Its layout is below.
+- **The constant ROM** is 40,960 bytes at most (8,192 words): words of 40 bits, five bytes each, least significant
+  byte first, word 0 first. The FPGA build holds what the file gives; a word past it reads 0. Its layout is below.
 - **An overlay for UCLOAD** is a bare `.MC` with bank 1: no `OOFW` header. The card checks it as contracts/host.md's
   UCLOAD says, and refuses a bad one whole, leaving bank 1 empty.
 
