@@ -6,7 +6,9 @@
 ; complement, or unsigned where an entry reads RM's FLAG_UNSIGNED (the job's FLAGS, which jrest puts in RM). The
 ; sign bits beside the registers aren't the value's. The entries take RW (R9) and RT (R10) and answer in RW (imul's
 ; high half in RK, R11; icmp's answer in the flags). Each ends with CRTN, never DONE, and touches neither OPBUF nor
-; TEXT, so an overlay's job may call it, and a scalar routine too; none calls another routine (depth 0).
+; TEXT; none calls another routine (depth 0). An overlay's job may call any of them. ildv, istv, idiv and imul are
+; job-only: they read RM's FLAGS (FLAG_UNSIGNED, FLAG_SAT) or its FMT byte, which jrest puts there from the job's
+; arguments. fxmul, fxdiv and icmp are context-free: they read only RW and RT, so a scalar routine may call them too.
 
         .org $600
         .context scalar
