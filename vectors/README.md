@@ -11,8 +11,8 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 - **Error distributions** of the card's transcendentals are recorded here at each microcode release: none yet.
 - **The check:** `tools/vecgen.py --check vectors` makes the set again and compares it byte for byte (`tools/check.sh` runs it).
 
-531 files, 25998 records, 2984752 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `635b5ceafc7b`, `7309ce93ad07`, `8e7f71872b58`, `b58fcd84d576`, `c435e33600e0`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
-`dcae4807a0da0f73228e97278461156f54b811121a339c53faf5d5d05ebc8fab`.
+531 files, 25998 records, 2984752 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `635b5ceafc7b`, `7309ce93ad07`, `8e7f71872b58`, `b34a3cf8d6f8`, `b58fcd84d576`, `c435e33600e0`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
+`178e24783f56155022799c83c8eb39b530d6fbfd5899ce9aff486d5e494fafed`.
 
 | File | Records | Made at | sha256 |
 |---|---:|---|---|
@@ -430,7 +430,7 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `job/vcount-ne-single.vec` | 3 | `c435e33600e0` | `d81e94bd096794effd1fa0c490266216e1c3fb87156c214143bc036d94953341` |
 | `job/vcount-ne.vec` | 3 | `c435e33600e0` | `1531199fda089ea9990ea92463d61af5d8a47ff8cd8c5b25c2365b965af10717` |
 | `job/vcross-mbf-single.vec` | 3 | `c435e33600e0` | `b841288fbaa6f925c7e5c3ef551bba4eaef762a84ea6bbd9fcdb3933db2cd108` |
-| `job/vcross-mbf.vec` | 12 | `7309ce93ad07` | `988637181a734ed8330fe1402e31b85b4824ab65422ad914328b1a1221187d10` |
+| `job/vcross-mbf.vec` | 12 | `b34a3cf8d6f8` | `9f3415af428f98d013ea1e2b19aa20a034c0f65743e72cbd8c934a9d8c0f085a` |
 | `job/vcross-ne-single.vec` | 3 | `c435e33600e0` | `490a9b75908597ea933b9a08f177902ba7e0ec87d829edf2cd00e7a886c5064d` |
 | `job/vcross-ne.vec` | 3 | `c435e33600e0` | `7c862ef4db6b66ec5f60e2a75cb2232cdbf391a0f4aa26c82add1020737de7d4` |
 | `job/vdiv-mbf-single.vec` | 4 | `b58fcd84d576` | `401c94c80a31b8814f04e5ebf7a081b0d2254f6c88393e0abe568d9cb8024721` |

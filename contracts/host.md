@@ -243,8 +243,8 @@ follow the same rules on their lanes.
   FIXED is FixedMul. With PARAM's low 5 bits not 0, the full product is shifted right arithmetically by that many
   bits first (PARAM 15 on INT16 is a DSP's Q15 multiply); with PARAM's bit 5 also set, it is rounded half up
   before the shift.
-- **Multiply-accumulate** (VDOT, SAXPY with ACC, VFIR): the products are summed exactly, in an accumulator with 16
-  guard bits (48 bits for INT8 and INT16, 80 for INT32 and FIXED), so 65,536 products never overflow; then PARAM's
+- **Multiply-accumulate** (VDOT, SAXPY with ACC, VFIR, MATMUL, MAT4): the products are summed exactly, in an
+  accumulator with 16 guard bits (48 bits for INT8 and INT16, 80 for INT32 and FIXED), so 65,536 products never overflow; then PARAM's
   shift and rounding apply, for VDOT and SAXPY (VFIR's PARAM is its tap count, so VFIR's sum has no shift and no
   rounding, ooap issue 49); then the sum is wrapped, or saturated with SAT, to the destination's format once, at the
   end. FIXED's sum is of the products shifted by 16 bits, so a sum of FixedMuls is C's loop of
@@ -341,15 +341,16 @@ The same record for a built-in operation and an overlay's (0.4: it was 24 bytes)
 | +0-1 | its handle; 0 for none |
 | +2-4 | its first element, in elements from the handle's start |
 | +5-6 | its stride, signed, in elements; 0 repeats one element |
-| +7-9 | its row pitch, signed, in elements: where each row starts after the one before |
+| +7-9 | its row pitch, signed, in elements (in pairs or vectors, as the stride): where each row starts after the one before |
 
 **Elements, rows and modes** (0.4):
 
 - **An element** is its operand's width: a slot (8 bytes), or 4, 2 or 1 bytes. Element *i* of a handle is its bytes
   *i* × width on, so a handle of bytes is a byte array, and two 4-byte elements share a slot (the 0.3 PACKED
   layout). An element holds a value in FMT, at its start, loaded as FLD loads and stored as FST stores; a store
-  writes only the format's bytes. A format wider than its operand's width is `E_BADJOB`. A pair (COMPLEX) is two
-  elements, re then im, and a stride then counts pairs.
+  writes only the format's bytes. A format wider than its operand's width is `E_BADJOB`. A pair (COMPLEX, and
+  VATAN2's result, VCROSS's operands and FFTPASS's points) is two elements, re then im (x then y), and a stride
+  and a pitch then count pairs (MAT4's vector is four, and they count vectors; ooap issue 59).
 - **A row** is COUNT elements, each its stride from the last. A job of ROWS rows runs a row, then moves each operand
   to its row's start plus its pitch, ROWS times (each operand's own pitch, in the same step). With ROWS 0 or 1 the
   pitches are unused. So a transpose is a 2-D VCOPY with A's stride and pitch swapped.
@@ -366,15 +367,16 @@ The same record for a built-in operation and an overlay's (0.4: it was 24 bytes)
   coefficients).
 
 **Before it runs** the card checks, and on a failure replies at once with nothing written: an operation it doesn't
-know, a reserved FLAGS, WIDTHS or MODES bit or +42-43 set, a mode 3, COUNT 0, ACC or COMPLEX where the operation takes
-neither, SAT or UNSIGNED with a format they don't apply to (UNSIGNED takes INT8, INT16 and INT32; SAT the integer
-formats and FIXED), *s* out of range for the operation, a format wider than an operand's width, a format it can't
-take, or the operation's own arguments out of range (docs/ref.md, "Jobs"), is `E_BADJOB`; an operation whose routine
-isn't loaded is `E_NOUCODE`; a handle that doesn't exist is the protocol's `E_HANDLE`; an operand's run outside its
-handle, any element of any row (a negative stride or pitch can reach before its start), is the protocol's
-`E_RANGE`. For a built-in operation the refusals come in that order (docs/spec.md, "Running a job"; ref/jobs.py):
-`E_BADJOB` first, then `E_NOUCODE`, `E_HANDLE` and `E_RANGE`. An overlay's operation is checked `E_NOUCODE` first
-(below), since what its fields mean is the overlay's own.
+know, a reserved FLAGS, WIDTHS or MODES bit or +42-43 set, a mode 3 on an operand the operation uses, COUNT 0, ACC
+or COMPLEX where the operation takes neither, SAT or UNSIGNED with a format they don't apply to (UNSIGNED takes
+INT8, INT16 and INT32; SAT the integer formats and FIXED), *s* out of range for the operation, a format wider than
+the width of an operand the operation uses, a format it can't take, or the operation's own arguments out of range
+(docs/ref.md, "Jobs"), is `E_BADJOB` (an operand the operation doesn't use isn't checked: its mode and its width are
+ignored); an operation whose routine isn't loaded is `E_NOUCODE`; a handle that doesn't exist is the protocol's
+`E_HANDLE`; an operand's run outside its handle, any element of any row (a negative stride or pitch can reach before
+its start), is the protocol's `E_RANGE`. For a built-in operation the refusals come in that order (docs/spec.md,
+"Running a job"; ref/jobs.py): `E_BADJOB` first, then `E_NOUCODE`, `E_HANDLE` and `E_RANGE`. An overlay's operation
+is checked `E_NOUCODE` first (below), since what its fields mean is the overlay's own.
 **MATMUL's runs** (ooap issue 49) are its matrices', each by its own stride and pitch: A *m* rows of *n* elements,
 B *n* rows of *p*, D *m* rows of *p* (ROWS *m*, PARAM *n*, COUNT *p*).
 
@@ -547,10 +549,11 @@ time; a program that wants several libraries' microcode assembles them into its 
 ## Job operations
 
 JOB's OP, and DOP's (0.4, renumbered in place where it helps). "A", "B" and "D" are the operands' elements in turn;
-R[s] is SCALAR's register. With ACC, a result that would go to D is also added into R[s]; with COMPLEX, an element
-is a (re, im) pair of the format's size. Every element-wise operation is typed by FMT ("Integer arithmetic") and
-takes SAT where integer. "L" marks those the lane unit runs on the integer formats and FIXED, a slot at a time
-(docs/spec.md, section 7); on the float formats they run in the slices, as every operation not marked does.
+R[s] is SCALAR's register. With ACC, a result that would go to D is also added into R[s] (but SAXPY's, below); with
+COMPLEX, an element is a (re, im) pair of the format's size. Every element-wise operation is typed by FMT ("Integer
+arithmetic") and takes SAT where integer. "L" marks those the lane unit runs on the integer formats and FIXED, a
+slot at a time (docs/spec.md, section 7); on the float formats they run in the slices, as every operation not marked
+does.
 
 | OP | Name | L | What |
 | --- | --- | :-: | --- |
@@ -566,7 +569,7 @@ takes SAT where integer. "L" marks those the lane unit runs on the integer forma
 | `$12` | VMUL | L | D = A × B; on FIXED, FixedMul |
 | `$13` | VDIV | | D = A ÷ B; on FIXED, FixedDiv |
 | `$14` | VSCALE | L | D = R[s] × A |
-| `$15` | SAXPY | L | D = R[s] × A + B |
+| `$15` | SAXPY | L | D = R[s] × A + B; with ACC, on the integer formats, the fused multiply-accumulate ("Integer arithmetic"): R[s] × A exact, shifted, plus B, held to the format once, and R[s] not changed; ACC on a float format is `E_BADJOB` |
 | `$16` | VLERP | L | D = A + R[s] × (B − A) |
 | `$17` | VCLAMP | L | D = A clamped to R[s] and R[s+1] |
 | `$18` | VFXRECIP | | D = FixedRecip(A) |
@@ -581,7 +584,7 @@ takes SAT where integer. "L" marks those the lane unit runs on the integer forma
 | `$23` | VMIN | L | R[s] = the smallest A, R[s+1] its index (the first, on a tie) |
 | `$24` | VGATHER | | D = T[A]: A holds indices, T is the table at B, on any width (palettes and colormaps) |
 | `$25` | VSCATTER | | D[A] = B: A holds indices into D, B the values |
-| `$26` | VSCAN | | D = the running sum of A |
+| `$26` | VSCAN | | D = the running sum of A, across the whole job (not per row); on the integer formats the sum is wrapped, or saturated with SAT, at each element, and the next adds to that |
 | `$27` | VHIST | | D[A] += 1, or with ACC D[A] += B |
 | `$28` | VCMP | L | D = −1, 0 or 1 as A is less than, equal to or greater than B (on FIXED −1.0, 0 or 1.0, raw ±65,536); with PARAM 1-4, a mask (−1 or 0, all ones on FIXED too) for <, ≤, =, ≠ |
 | `$29` | VSEL | L | D = A where the mask at B is set, else R[s] |
@@ -596,7 +599,7 @@ takes SAT where integer. "L" marks those the lane unit runs on the integer forma
 | `$3B-$3D` | VAND, VOR, VXOR | L | the integer formats only: D = A AND, OR or XOR B |
 | `$40` | VPOLY | | D = the polynomial of A whose coefficients are at B, highest first, degree PARAM (Horner's rule) |
 | `$41` | VRAMP | L | D = R[s] + i × R[s+1], i the element's index; exact on the integer formats |
-| `$42` | VFIR | | D = A filtered by PARAM taps at B (all 16 bits of PARAM; no shift); A may be circular |
+| `$42` | VFIR | | D = A filtered by PARAM taps at B, the correlation form: D[k] = Σ over *t* = 0 to PARAM − 1 of B[t] × A[k+t] (all 16 bits of PARAM; no shift); A may be circular |
 | `$43` | VBIQUAD | | D = A through a biquad section: five coefficients at B, its state in R[s] to R[s+3] |
 | `$44` | VCROSS | | D = −1, 0 or 1 (on FIXED −1.0, 0 or 1.0), the sign of the exact 2-D cross product of A's and B's (x, y) pairs |
 | `$45` | VRAND | L | D = xorshift random numbers, seeded from R[s] and the seed written back to it, exactly, all 32 bits, whatever SINGLE says; a seed of 0 stays 0 |

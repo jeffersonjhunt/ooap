@@ -185,8 +185,8 @@ were decided by the owner on 2026-12-18, and those of host 0.4 on ooap issue 46.
 - **An element's exceptions** are its loads', its operation's steps' and its stores' OVF, UNF, DZ and OPERR, ORed.
   INEXACT and BADOP aren't exceptions. The first element with any is the REPLY's; its status is the lowest of those
   bits, in the order OVF, UNF, DZ, OPERR, as microword.md's HOST ERR keeps it.
-- **A pair** (COMPLEX, VATAN2's result, FFTPASS's points) is two elements, re then im, at consecutive indices.
-  **MAT4's vector** is four. For these, the operand's stride and pitch count pairs or vectors, and its offset names
+- **A pair** (COMPLEX, VATAN2's result, VCROSS's operands, FFTPASS's points) is two elements, re then im, at
+  consecutive indices. **MAT4's vector** is four. For these, the operand's stride and pitch count pairs or vectors, and its offset names
   the first one's first element.
 
 **The order and the address units**
@@ -217,10 +217,11 @@ were decided by the owner on 2026-12-18, and those of host 0.4 on ooap issue 46.
   rounded half up first when PARAM's bit 5 is set, then wrapped or saturated. On FIXED the shift is FixedMul's 16
   and PARAM's low byte is 0. SAXPY without ACC rounds the product and then the add, each step its own; SAXPY with
   ACC (integers alone) and VLERP are fused: the exact sum of B and the shifted product, one wrap or saturation.
-- **Multiply-accumulate** (VDOT, SAXPY with ACC, MATMUL, MAT4): the sum of the exact products, in element order,
-  in a 16-guard-bit accumulator that never wraps inside it; then PARAM's shift (VDOT), FIXED's products each
-  shifted by 16 before they are summed; then one wrap or saturation at the end. ACC adds R[s] after the shift. The
-  REPLY's exception is the last element's.
+- **Multiply-accumulate** (VDOT, SAXPY with ACC, VFIR, MATMUL, MAT4, as host.md lists them): the sum of the exact
+  products, in element order, in a 16-guard-bit accumulator that never wraps inside it; then PARAM's shift (VDOT and
+  SAXPY; VFIR's, MATMUL's and MAT4's sums have none), FIXED's products each shifted by 16 before they are summed;
+  then one wrap or saturation at the end. VDOT's ACC adds R[s] after the shift, and VDOT's REPLY's exception is the
+  last element's.
 - **Divide** (VDIV): truncated toward 0. By 0: *hi*, or *lo* for a negative dividend, 0 for 0, with DZ. *lo* ÷ −1
   wraps to *lo*, or with SAT is *hi* with OVF. On FIXED, VDIV is FixedDiv with D1's answers (below).
 - **VCONV** between formats: an integer to a float as FLD loads it (the mode's precision); a float to an integer
@@ -272,7 +273,7 @@ rules above on an integer format)
 | VRAMP | D = R[s] + *e* × R[s+1], *e* the element's number across rows; integers exact, then wrapped or saturated; floats the product rounded, then the sum |
 | VFIR | D's element *k* = Σ over *t* = 0 to PARAM − 1 of B's tap *t* × A's element *k* + *t*, in *t*'s order; integers the multiply-accumulate's rule with no shift; floats each product and add rounded, from 0. PARAM all 16 bits, 1 or more; A may be circular |
 | VBIQUAD | floats only: direct form I. B's elements 0-4 are b0, b1, b2, a1, a2; R[s]-R[s+3] hold x[n−1], x[n−2], y[n−1], y[n−2]. y = b0·x + b1·x[n−1] + b2·x[n−2] − a1·y[n−1] − a2·y[n−2], each product and each add or subtract rounded in that order; the state is written back at the end |
-| VCROSS | D = −1, 0 or 1, the sign of *ax* × *by* − *ay* × *bx*, exact, A's and B's elements (*x*, *y*) pairs (a stride counts pairs), D's one element each, in D's format (−1.0, 0 or 1.0 on FIXED and the floats) |
+| VCROSS | D = −1, 0 or 1, the sign of *ax* × *by* − *ay* × *bx*, exact, A's and B's elements (*x*, *y*) pairs (a stride and a pitch count pairs), D's one element each, in D's format (−1.0, 0 or 1.0 on FIXED and the floats) |
 | VRAND | integers only: the state is R[s] read as an unsigned 32-bit integer; each element in order steps it by xorshift32 (13, 17, 5) and takes its low bits in D's format (FIXED all 32); the state goes back to R[s] exactly, all 32 bits, whatever SINGLE says. A state of 0 stays 0 |
 
 - **A complex product** is four products and two sums: (*ar* × *br* − *ai* × *bi*, *ar* × *bi* + *ai* × *br*), the
