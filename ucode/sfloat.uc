@@ -124,6 +124,12 @@ fstv:   seq=CJS next=fstcvt
 ; and FSQRT rounds once in both. On the one-cycle multiplier (FMUL's PROD HI40), the barrel shifter (FADD's
 ; alignment by REXP, every normalize by LLZC) and DSTEP (FDIV's quotient bits, FSQRT's root bits): ooap issue 46,
 ; step 6. They work in RW (src, then the result), RT (R[d]), RK and Q, and end in fdone, R[d] = RW.
+;
+; FADD, FMUL and FDIV are each a scalar end around a core (ooap issue 46, step 7): faddc, fmulc and fdivc take RT
+; (R[d]'s operand, its sign too) and RW (src's) and answer in RW, ending with CRTN, never DONE, so a job's routine
+; calls them too (jobs.uc). A core goes one deep (round, range, norm, max and the rest); the scalar ends call getd
+; and the core, so FADD, FSUB, FMUL and FDIV go two deep, as they did. A core in MBF mode sets ROUND in RM (mbfrnd,
+; rnde), which a job's routine puts back from RJ before it reads the mode again.
 
 ; SRC: src into RW, by FMT, with RM the mode word; then on to the operation's own words
         .macro SRC body
@@ -154,14 +160,16 @@ fmulr:  SRCR fmul1
 fdivr:  SRCR fdiv1
 fsqrtr: SRCR fsqrt1
 
-; the ends: R[d] = RW; R[d] unchanged; R[d] = 0 with UNF, or 0; RW = +-max (its sign) with OVF, then R[d]
+; the scalar ends: R[d] = RW; R[d] = 0
 fdone:  a=RW b=d mi=RAMF,OR,ZA ei=RAMF,OR,ZA sgn=COPY seq=CRTN host=DONE
-fkeep:  seq=CRTN host=DONE
-funf:   dsrc=IMM imm=ERR_UNF mi=NOP,OR,DZ host=ERR
 fz:     dsrc=ZERO b=d mi=RAMF,OR,DZ ei=RAMF,OR,DZ sgn=CLR seq=CRTN host=DONE
-fovf:   dsrc=IMM imm=ERR_OVF mi=NOP,OR,DZ host=ERR
-        seq=CJS next=max
-        seq=CJP next=fdone
+
+; the cores' ends, each with RW the answer: RW = RT, R[d]'s operand; RW = 0 with UNF; RW = +-max (its sign) with OVF
+ckeep:  a=RT b=RW mi=RAMF,OR,ZA ei=RAMF,OR,ZA sgn=COPY seq=CRTN
+cunf:   dsrc=IMM imm=ERR_UNF mi=NOP,OR,DZ host=ERR
+        seq=CJP next=zero
+covf:   dsrc=IMM imm=ERR_OVF mi=NOP,OR,DZ host=ERR
+        seq=CJP next=max
 
 ; getd: RT = R[d], its sign too. A word can read R[d] only as B, and the sign unit copies only S[A] to S[B], so
 ; S[RT] is S[RW], turned where TSTX says S[d] differs
@@ -194,10 +202,14 @@ rnde:   dsrc=IMM imm=MODE_ROUND a=RM b=RM ei=RAMF,OR,DA
 
 fsub1:  b=RW sgn=INV
 fadd1:  seq=CJS next=getd
-        a=RW mi=NOP,OR,ZA flags                                 ; Z: src 0, R[d] as it is
-        seq=CJP cond=Z next=fkeep
+        seq=CJS next=faddc
+        seq=CJP next=fdone
+
+; faddc: RW = RT + RW
+faddc:  a=RW mi=NOP,OR,ZA flags                                 ; Z: src 0, R[d] as it is
+        seq=CJP cond=Z next=ckeep
         a=RT mi=NOP,OR,ZA flags                                 ; Z: R[d] 0, src
-        seq=CJP cond=Z next=fdone
+        seq=CRTN cond=Z
         a=RT b=RW ei=NOP,SUBS,AB carry=ONE flags                ; R[d]'s exponent less src's: ENEG, src's larger
         seq=CJP cond=ENEG next=fa1
         a=RW b=RK mi=QREG,OR,ZA ei=QREG,OR,ZA sgn=COPY          ; swap: R[d]'s to RW, src's to RT
@@ -217,13 +229,12 @@ fa2:    a=RT b=RW sgn=TSTX flags                                ; N: the signs d
         seq=CJP next=fane
 fac:    dsrc=IMM imm=1 a=RW b=RW mi=RAMD,OR,ZA ei=RAMF,ADD,DA carry=F1   ; the carry in at bit 39, the exponent + 1
 fane:   seq=CJS next=round
-        seq=CJS next=range
-        seq=CJP next=fdone
+        seq=CJP next=range
 fasub:  a=RT b=RW mi=RAMF,SUBR,AB carry=ONE flags               ; L - S; C clear: S was larger (equal exponents)
         seq=CJP cond=C next=fas1
         a=RW b=RW mi=RAMF,SUBS,ZA carry=ONE sgn=INV             ; negated, and its sign turned
 fas1:   a=RW mi=NOP,OR,ZA flags                                 ; Z: an exact 0
-        seq=CJP cond=Z next=fz
+        seq=CJP cond=Z next=zero
         seq=CJS next=norm
         seq=CJP next=fane
 
@@ -239,7 +250,7 @@ fam:    dsrc=IMM imm=MODE_SINGLE a=RM ei=NOP,AND,DA flags       ; EZERO: p 32
         seq=CJP next=fam1
 fam32:  dsrc=IMM imm=33 ei=NOP,SUBR,DQ carry=ONE flags
 fam1:   seq=CJP cond=ENEG next=fam2
-        seq=CJP next=fdone                                      ; p + 1 or more apart: L
+        seq=CRTN                                                ; p + 1 or more apart: L
 fam2:   a=RT b=RW sgn=TSTX flags                                ; N: a difference
         seq=CJP cond=N next=fms
         a=RT b=RW mi=RAMF,ADD,AB flags                          ; C: a carry out
@@ -249,8 +260,8 @@ fam2:   a=RT b=RW sgn=TSTX flags                                ; N: a differenc
 fmac:   dsrc=IMM imm=1 a=RW b=RW mi=RAMD,OR,ZA ei=RAMF,ADD,DA carry=F1
         seq=CJS next=mbfrnd
 fmov:   dsrc=IMM imm=128 a=RW ei=NOP,SUBR,DA carry=ONE flags    ; ENEG: in range
-        seq=CJP cond=ENEG next=fdone
-        b=RW sgn=CLR seq=CJP next=fovf                          ; +max
+        seq=CRTN cond=ENEG
+        b=RW sgn=CLR seq=CJP next=covf                          ; +max
 
 fms:    dsrc=IMM imm=MODE_SINGLE a=RM ei=NOP,AND,DA flags
         seq=CJP cond=EZERO next=fms1
@@ -291,13 +302,12 @@ fms2:   a=RT b=RW mi=RAMF,SUBR,AB carry=ONE flags               ; L - S, the ext
         seq=CJP cond=C next=fms3
         a=RW b=RW mi=RAMF,SUBS,ZA carry=ONE sgn=INV
 fms3:   a=RW mi=NOP,OR,ZA flags                                 ; Z: an exact 0
-        seq=CJP cond=Z next=fz
+        seq=CJP cond=Z next=zero
         seq=CJS next=norm
         dsrc=IMM imm=127 a=RW ei=NOP,ADD,DA flags               ; ENEG: at or below 2^-128
-        seq=CJP cond=ENEG next=funf
+        seq=CJP cond=ENEG next=cunf
         seq=CJS next=mbfrnd
-        seq=CJS next=range
-        seq=CJP next=fdone
+        seq=CJP next=range
 
 ; -- FMUL ----------------------------------------------------------------------------------------------------------
 ; The mantissas' bits 39-8 into the multiplier, the product's top 40 bits from HI40 in one word, the rest into
@@ -306,10 +316,14 @@ fms3:   a=RW mi=NOP,OR,ZA flags                                 ; Z: an exact 0
 ; top bits only, normalized, rounded as $ROUNS, ranged (its overflow signed).
 
 fmul1:  seq=CJS next=getd
-        a=RT mi=NOP,OR,ZA flags                                 ; Z: R[d] 0
-        seq=CJP cond=Z next=fz
+        seq=CJS next=fmulc
+        seq=CJP next=fdone
+
+; fmulc: RW = RT x RW
+fmulc:  a=RT mi=NOP,OR,ZA flags                                 ; Z: R[d] 0
+        seq=CJP cond=Z next=zero
         a=RW mi=NOP,OR,ZA flags                                 ; Z: src 0
-        seq=CJP cond=Z next=fz
+        seq=CJP cond=Z next=zero
         a=RT b=RW mi=NOP,OR,ZA ei=RAMF,ADD,AB sgn=XOR align=LDMA   ; MA: R[d]'s; the exponents' sum; the sign
         a=RW mi=NOP,OR,ZA align=LDMB
         dsrc=PROD msel=HI40 b=RW mi=RAMF,OR,DZ                  ; the product's top 40 bits; the rest into sticky
@@ -318,11 +332,10 @@ fmul1:  seq=CJS next=getd
         seq=CJS next=norm
         seq=CJP next=fane
 fmm:    dsrc=IMM imm=127 a=RW ei=NOP,ADD,DA flags               ; ENEG: the sum under -127
-        seq=CJP cond=ENEG next=funf
+        seq=CJP cond=ENEG next=cunf
         seq=CJS next=norm
         seq=CJS next=mbfrnd
-        seq=CJS next=range
-        seq=CJP next=fdone
+        seq=CJP next=range
 
 ; -- FDIV ----------------------------------------------------------------------------------------------------------
 ; src 0: DZ, +-max by R[d]'s sign (+ for 0 / 0). R[d] 0: 0. Else 34 quotient bits by DSTEP, of the mantissas a
@@ -338,10 +351,14 @@ fmm:    dsrc=IMM imm=127 a=RW ei=NOP,ADD,DA flags               ; ENEG: the sum 
         .endm
 
 fdiv1:  seq=CJS next=getd
-        a=RW mi=NOP,OR,ZA flags                                 ; Z: src 0
+        seq=CJS next=fdivc
+        seq=CJP next=fdone
+
+; fdivc: RW = RT / RW
+fdivc:  a=RW mi=NOP,OR,ZA flags                                 ; Z: src 0
         seq=CJP cond=Z next=fdz
         a=RT mi=NOP,OR,ZA flags                                 ; Z: R[d] 0
-        seq=CJP cond=Z next=fz
+        seq=CJP cond=Z next=zero
         dsrc=ZERO mi=QREG,OR,DZ                                 ; Q 0: the quotient's bits come in below
         a=RT b=RW mi=NOP,OR,ZB ei=RAMF,SUBS,AB carry=ONE sgn=XOR   ; Y: m_b; the exponents' difference; the sign
         dsrc=ALIGN align=RIMM imm=1 b=RK mi=RAMF,OR,DZ          ; RK: 2D
@@ -382,15 +399,14 @@ fdvr:   seq=CJS next=norm
         seq=CJP next=fane
 fdvm:   dsrc=IMM imm=128 a=RW ei=NOP,SUBR,DA carry=ONE flags    ; ENEG: under 2^127
         seq=CJP cond=ENEG next=fdvm1
-        seq=CJP next=fovf                                       ; +-max
+        seq=CJP next=covf                                       ; +-max
 fdvm1:  dsrc=IMM imm=127 a=RW ei=NOP,ADD,DA flags               ; ENEG: under 2^-128
-        seq=CJP cond=ENEG next=funf
+        seq=CJP cond=ENEG next=cunf
         seq=CJS next=rnde
         seq=CJP next=fmov                                       ; the rounding's overflow: +max
 fdz:    dsrc=IMM imm=ERR_DZ mi=NOP,OR,DZ host=ERR
         a=RT b=RW sgn=COPY                                      ; R[d]'s sign
-        seq=CJS next=max
-        seq=CJP next=fdone
+        seq=CJP next=max
 
 ; -- FSQRT ---------------------------------------------------------------------------------------------------------
 ; A negative: 0 with OPERR. 0: 0. Else the exponent made even (an odd one + 1, the mantissa a bit right), so the

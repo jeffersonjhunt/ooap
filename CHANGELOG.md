@@ -5,6 +5,18 @@ on its tag's Gitea release.
 
 ## Unreleased
 
+The array-processor design, step 7 (ooap issue 46): the job operations the lane unit doesn't take, in bank 0's
+microcode, **bank 0's revision 3** (the owner: it moves once, when these land). Contracts unchanged; `calls.sym`'s
+entries unchanged.
+
+- `ucode/jobs.uc`: VSCATTER, VSCAN, VHIST, VCOMPRESS, VEXPAND, VCOUNT and VCROSS on every format, and VABS, VNEG,
+  VMIN2, VMAX2, VAVG, VCMP, VSEL and VRAMP on the float formats, each an element at a time through ENDEL and `jnext`;
+  the integer formats' adds on their bits at the mantissa's top, so the format's own carry and overflow decide.
+- `ucode/sfloat.uc`: FADD, FMUL and FDIV each a scalar end around a core (`faddc`, `fmulc`, `fdivc`) that a job
+  calls, the scalar commands keeping their depth of 2. `ucode/names.uc`: `FLAG_ACC`.
+- `tools/test_usim.py`: bank 0 over these operations' job vectors (the element-wise ones' float records), the
+  multi-row VCOMPRESS and VEXPAND records holding the own-rows units through the Card's ENDEL (ooap issue 66, item 1).
+
 The array-processor design, the address units' three modes (ooap issue 46, before step 7). **Host 0.4, one rule
 in place** (the owner, 2026-12-30): a circular operand that A's indices index (VGATHER's B, VSCATTER's and VHIST's
 D) is `E_BADJOB`.

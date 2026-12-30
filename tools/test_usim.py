@@ -39,6 +39,13 @@ COVERED = sorted((ROOT / "vectors").glob("*/fld-*.vec")) + [ROOT / "vectors" / "
 FX_VECTORS = sorted(p for s in ("basic", "edge") for p in (ROOT / "vectors" / s).glob("fx*.vec"))
 FLOAT_VECTORS = sorted(p for s in ("basic", "edge") for op in ("fadd", "fsub", "fmul", "fdiv", "fsqrt")
                        for p in (ROOT / "vectors" / s).glob(f"{op}-*.vec"))
+# ooap issue 46, step 7: the job operations bank 0's microcode runs (ucode/jobs.uc), over their job vectors: every
+# record of the operations it takes on every format, and the float formats' records of the element-wise ones whose
+# integer formats are the lane unit's
+JOB_ALL_FORMATS = ("vscatter", "vscan", "vhist", "vcompress", "vexpand", "vcount", "vcross")
+JOB_FLOAT_LANES = ("vabs", "vneg", "vmin2", "vmax2", "vavg", "vcmp", "vsel", "vramp")
+JOB_VECTORS = sorted(p for op in JOB_ALL_FORMATS + JOB_FLOAT_LANES
+                     for p in (ROOT / "vectors" / "job").glob(f"{op}-*.vec"))
 try:
     import mpmath  # noqa: F401
     HAVE_MPMATH = True
@@ -585,6 +592,34 @@ class Vectors(unittest.TestCase):
         # guards: FADD, FSUB, FMUL, FDIV or FSQRT differing from the reference after the move to the barrel shifter
         # and the one-cycle multiplier
         self.run_files(FLOAT_VECTORS)
+
+    def test_usim_int_job_vectors(self):
+        # guards: any of these operations differing from the reference, bit for bit, in element order: the REPLY
+        # (status, elements done, the first exception's element), R0-R7 after, and every handle's bytes. Run through
+        # the Card's front end and ENDEL, so the VCOMPRESS and VEXPAND records over ROWS >= 2 hold the units that
+        # run their rows by their own steps (D's, A's) to ref's packed addresses (ooap issue 66, item 1)
+        import make_fw
+        image = make_fw.build(1)[0]
+        rows = set()
+        for path in JOB_VECTORS:
+            with self.subTest(path.relative_to(ROOT).as_posix()):
+                lanes = path.name.split("-")[0] in JOB_FLOAT_LANES
+                failures, n = [], 0
+                for k, rec in enumerate(usim.read_vectors(path)):
+                    jj = J.Job.unpack(rec["args"])
+                    if rec["status"] in usim.FRONT_END_REFUSALS or (lanes and jj.fmt in J.INTEGER):
+                        continue
+                    got = usim.run_job_record(usim.Card(image), rec)
+                    want = (rec["status"], rec["done"], rec["first"], [bytes(r) for r in rec["regs_after"]],
+                            [bytes(a) for _, _, a in rec["handles"]])
+                    n += 1
+                    if jj.rows > 1:
+                        rows.add(jj.op)
+                    if got != want:
+                        failures.append((k, usim._show(got), usim._show(want)))
+                self.assertEqual(failures[:3], [])
+                self.assertTrue(n)
+        self.assertLessEqual({J.VCOMPRESS, J.VEXPAND}, rows)
 
     def test_usim_float_register_source(self):
         # guards: a register-source FADD, FSUB, FMUL, FDIV or FSQRT ($48-$4B, $4D: src is R[s], CMD's bit 6)
