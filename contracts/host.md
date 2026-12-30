@@ -361,7 +361,8 @@ The same record for a built-in operation and an overlay's (0.4: it was 24 bytes)
   times its stride. It reverses the element index, never the byte index. COUNT must be a multiple of 2^*b* on a
   bit-reversed operand, else the job is `E_BADJOB`, so its run is the same elements as a linear operand's. A
   bit-reversed operand is `E_BADJOB` on MATMUL, VPOLY and VFIR, whose PARAM is all 16 bits (*n*, the degree, the
-  taps).
+  taps), and so is a bit-reversed operand whose run isn't COUNT elements (ooap issue 46): VGATHER's B (a table),
+  FFTPASS's B (COUNT ÷ 2 twiddles) and MAT4's B (a matrix of 16).
 
 **Before it runs** the card checks, and on a failure replies at once with nothing written: an operation it doesn't
 know, a reserved FLAGS, WIDTHS or MODES bit or +42-43 set, a mode 3, COUNT 0, ACC or COMPLEX where the operation takes
@@ -461,11 +462,19 @@ DRUN ("The direct mode"). There are up to 31, numbered 1-31.
   PROG_DEF behind a UCLOAD is checked against the new overlay. At a run the step waits for a UCLOAD under way to
   end, as a JOB does; if its routine isn't loaded then (bank 1 left empty), the step is refused with nothing
   written, DERR `E_NOUCODE`.
+- **An overlay's step after another overlay is loaded** (ooap issue 46): the card keeps no record of which overlay a
+  program was defined against. At a run the step's operation number is looked up in the overlay loaded then, and if
+  that overlay has a routine for it, the routine runs on the step's fields, whatever it does. The address units are
+  bounded to the step's handles, checked at PROG_DEF, so the card is safe; what the step means is the host's to
+  keep. A host that loads a different overlay defines again the programs that name its operations.
 - **AUTO** (ooap issue 49): the program runs when DIN has filled VL lanes of its input register at the lane width *w*
   (in bytes) of its first DOP step: the DIN write of the register's byte VL × *w* − 1, VL as it is at that write,
   issues it as a DRUN would. When VL × *w* is past 64 no write fills it. AUTO never fires while DSEEK is on, since
   DIN writes go to the seek's handle then. A PROG_DEF that leaves an AUTO program with no DOP step is `E_PARAM`, and
   so is AUTO on a program whose input register another defined program's AUTO already takes.
+- **AUTO on an APPEND record is ignored** (ooap issue 46): a program's AUTO, and its input and output registers,
+  are those of the record that defined it, without APPEND. An APPEND record's +1, +2 and AUTO bit change nothing, and
+  aren't checked beyond their ranges.
 - **PROG_DEF waits for a run under way to end** (ooap issue 49), as PROG_FREE does.
 - **Refused with the protocol's `E_PARAM`, nothing defined:** a program number 0 or past 31; a register past 15
   (but +2's `$FF`); a reserved bit set; an unknown tag; a step cut off by LEN; APPEND to a program not defined; more
@@ -633,7 +642,7 @@ needs neither the slices nor the ring. How it shares the card is [the spec, sect
   | Byte | What |
   | --- | --- |
   | +0 | the operation: an L operation of "Job operations", lane by lane, or VLD, VST, VSHUF, VLUT or VGATHER |
-  | +1 | bits 1-0 the lane width (0 8 bits, 1 16, 2 32; 3 is `E_BADJOB`); bit 2 SAT; bit 3 UNSIGNED; bit 4 CONST, the second source is the constant in +3; bit 5 FIXED, 32-bit lanes are FIXED (VMUL is FixedMul); bits 7-6 0 |
+  | +1 | bits 1-0 the lane width (0 8 bits, 1 16, 2 32; 3 is `E_BADJOB`); bit 2 SAT; bit 3 UNSIGNED; bit 4 CONST, the second source is the constant in +3; bit 5 FIXED, 32-bit lanes are FIXED (VMUL is FixedMul); bits 7-6 0. FIXED with UNSIGNED is `E_BADJOB` (ooap issue 46), as JOB's UNSIGNED on FIXED is |
   | +2 | the destination register (high nibble) and the first source (low nibble) |
   | +3 | the second source (low nibble), or the constant with CONST |
 
@@ -680,7 +689,7 @@ needs neither the slices nor the ring. How it shares the card is [the spec, sect
 | Case | What happens |
 | --- | --- |
 | A write to any direct register but DCTL while BUSY | ignored; ERR set, DERR the protocol's `E_BUSY`; the run goes on |
-| DIN past a register's last byte | the write is dropped; ERR, DERR `E_RANGE`; DWPTR stays at the end: after the write of byte 63 it reads byte 63, and each DIN write after it is dropped this way until DWPTR is written or a program's end moves it |
+| DIN past a register's last byte | the write is dropped; ERR, DERR `E_RANGE`; DWPTR stays at the end: after the write of byte 63 it reads byte 63, and each DIN write after it is dropped this way until DWPTR is written or a program's end moves it. **DWPTR reads 63 both before and after byte 63 is written** (ooap issue 46): the pointer is 6 bits and doesn't carry. A host knows a register is full by counting its own writes (64 from byte 0); one past it is DERR `E_RANGE` |
 | DWPTR or DRPTR written with a byte past 63 (+0) or a register past 15 (+1) | refused; ERR, DERR the protocol's `E_PARAM`; the pointer unchanged, both bytes |
 | DSEEK naming a handle the card doesn't have, or an offset past its end | refused at the seek; ERR, DERR the protocol's `E_HANDLE` or `E_RANGE`; DIN writes are dropped until a good seek or the next issue's run ends |
 | DIN, after a good DSEEK, past the seek's handle's end | the write is dropped; ERR, DERR `E_RANGE` |
@@ -688,6 +697,7 @@ needs neither the slices nor the ring. How it shares the card is [the spec, sect
 | VGATHER with an index outside the table at DSEEK's handle | that lane reads 0 and the instruction runs on; OPERR, the first kept in DSTAT and DELEM |
 | DRUN of a program not defined, or DOP with an unknown operation or bad bits | refused; ERR, DERR `E_BADJOB`; nothing changes |
 | An exception inside a run (OVF and the rest) | the run goes on, as a job does; the first is kept in DSTAT, DELEM and DPSTEP |
+| A program's step refused at its run (an overlay step's `E_NOUCODE`, a VLD's or VST's `E_RANGE`, a DOP step whose VL lanes don't fit, `E_BADJOB`) (ooap issue 46) | the run ends at that step: nothing of the step is written and the steps after it don't run; ERR, DERR its code (the first error still wins), DPSTEP the step; then DONE, and DWPTR, DRPTR and DSEEK as at any program's end. What the steps before it wrote stays |
 
 **The resets:**
 
@@ -768,6 +778,11 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
   registers, DOP, its errors and its resets; PROG_DEF (`$21`) and PROG_FREE (`$22`); the reserved handle `$FFFF`;
   MEM_FREE of a handle a program names is `E_BUSY`. A MEM_ transfer runs beside a job. DP_MEMSIZE 16, 1 MB.
   **PROPOSED:** a job's COUNT × ROWS at most 65,535.
+- **0.4, five rules settled in step 5 (ooap issue 46; the owner, 2026-12-30: "as recommended"), in place:** DWPTR reads 63
+  before and after byte 63 is written, and a host counts its writes; a program's run ends at a step refused at its
+  run, DERR and DPSTEP naming it; an overlay's step runs whatever the overlay loaded at the run has for its number,
+  the host's to define again after another UCLOAD; AUTO, and the registers, on an APPEND record are ignored;
+  UNSIGNED with FIXED in a DOP is `E_BADJOB`.
 - **0.4, the rules left unclear (ooap issue 49), decided by the owner, in place:** when AUTO fires and its
   `E_PARAM`s; a bit-reversed operand reverses the element index, COUNT a multiple of 2^*b*, and not on MATMUL, VPOLY
   or VFIR; VFIR's sum has no shift; DOP's constant, and VRAMP and VRAND open in a DOP; DSEEK's life, VLD and VST not

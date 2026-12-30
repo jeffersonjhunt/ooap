@@ -1,6 +1,6 @@
 host      0.4
 firmware  0.3
-vectors   0.2
+vectors   0.3
 gwbasic   0.1
 # the contracts' versions in this release, major.minor (docs/plan.md, section 3); each contract's change log is in
 # its document. "-" is a contract drafted but not yet in a release. gwbasic's came with AP4 (its first data):

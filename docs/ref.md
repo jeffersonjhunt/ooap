@@ -159,45 +159,77 @@ match it bit for bit; `ref.exact` measures it.
     a new table goes after these. The seeds aren't used yet: FDIV and FSQRT are correctly rounded, however the
     microcode reaches them.
 
-## Jobs (AP7, 2026-12-18)
+## Jobs (AP7, 2026-12-18; host 0.4's JOB, ooap issue 46)
 
 **Status: for the owner's review.** `ref.jobs` ([ref/jobs.py](../ref/jobs.py)) runs a JOB as every build must:
-its checks, then its elements one at a time, in index order, each made by the scalar steps above and written to
-vector memory before the next element is read. JOB's layout is [contract (a)'s](../contracts/host.md#job-20-len-44);
-these are the rules behind it. The choices the spec and the plan left open were decided by the owner on 2026-12-18, as written here.
+its checks, then its elements one at a time, in order, each made by the scalar steps above or by the integer rules
+below, and written to vector memory before the next element is read. JOB's 44 bytes are
+[contract (a)'s](../contracts/host.md#job-20-len-44); these are the rules behind them. The choices left open at AP7
+were decided by the owner on 2026-12-18, and those of host 0.4 on ooap issue 46.
 
 **What an element is**
 
-- **The elements' format** is JOB's new byte +21, FMT, with contract (a)'s codes (host 0.2). The JOB
-  layout had no format, and the scalar unit's FMT register can't serve: a host writes it before every scalar
-  command, and a queued job starts when the ring reaches it. A JOB of host 0.1 sends 0 there, which is MBF40.
-  VCONV takes its two formats from PARAM instead, and VFXMUL, VFXDIV and VFXRECIP, FTOA, ATOF and SYNC ignore FMT.
-- **Unpacked,** an element is a slot, its format's bytes at the slot's start. **With PACKED,** it is a half slot, and
-  the format must fit 4 bytes (IEEE32, the integers, FIXED, MBF32); MBF40 and MBF64 are `E_BADJOB`.
-- **An element is loaded** as FLD loads OPBUF (the mode's conversion, SINGLE's 24 bits, IEEE32's specials), and
-  **stored** as FST stores it (rounded by the mode, saturated or flushed). A store writes only its format's bytes;
-  the rest of the slot, or of the half, is left as it was.
+- **The elements' format** is JOB's +3, FMT, with contract (a)'s codes. VCONV takes its two formats from PARAM
+  instead, VGATHER's A its index format from PARAM's low nibble, and VFXRECIP (FIXED always), FTOA, ATOF and SYNC
+  ignore FMT.
+- **An element's width** is the operand's in WIDTHS (+2): a slot (8 bytes), 4, 2 or 1 byte. Element *i* of a
+  handle is its bytes *i* × width on. A format wider than its operand's width is `E_BADJOB`.
+- **A float element is loaded** as FLD loads OPBUF (the mode's conversion, SINGLE's 24 bits, IEEE32's specials),
+  and **stored** as FST stores it (rounded by the mode, saturated or flushed). A store writes only its format's
+  bytes; the rest of the element's width is left as it was.
+- **An integer element** (INT8, INT16, INT32, FIXED, with every format the job names one of them) is never a
+  float: it is its two's complement bits, signed, or unsigned with UNSIGNED, and the operation is the integer rules
+  below. R[s] reaches it as FST would store the register in the job's format (truncated toward 0, held to the
+  format's range with OPERR; FIXED in 1/65,536ths), and an integer result reaching R[s] is loaded as FLD loads it
+  (rounded to 24 bits under SINGLE). An integer result is never rounded by the mode.
 - **An element's exceptions** are its loads', its operation's steps' and its stores' OVF, UNF, DZ and OPERR, ORed.
   INEXACT and BADOP aren't exceptions. The first element with any is the REPLY's; its status is the lowest of those
   bits, in the order OVF, UNF, DZ, OPERR, as microword.md's HOST ERR keeps it.
-- **A pair** (COMPLEX, VATAN2's result, FFTPASS's points) is two elements, re then im, at consecutive indices, so
-  one slot with PACKED and a 4-byte format, two slots without. **MAT4's vector** is four. For these, the operand's
-  stride counts pairs or vectors, and its offset names the first one's first element.
+- **A pair** (COMPLEX, VATAN2's result, FFTPASS's points) is two elements, re then im, at consecutive indices.
+  **MAT4's vector** is four. For these, the operand's stride and pitch count pairs or vectors, and its offset names
+  the first one's first element.
 
-**The order**
+**The order and the address units**
 
-- **Element by element:** element *k* of an operand is its offset's index plus *k* × its stride × its width (1, or
-  2 for a pair, 4 for MAT4's vector). Its loads come first, then its steps, then its stores, then ACC's add.
+- **Rows, then elements:** a job is ROWS rows (0 means 1) of COUNT elements. Element *k* of row *r* of an operand is
+  at its offset plus *r* × its pitch plus *k* × its stride, all in elements of its width (times 2 for a pair, 4 for
+  MAT4's vector). The element's number, the REPLY's done and first, is *r* × COUNT + *k*; COUNT × ROWS is at most
+  65,535. Each element's loads come first, then its steps, then its stores, then ACC's add.
+- **Circular** (MODES 1): every index is taken modulo the handle's elements, so an offset past the end and a run
+  longer than the handle wrap; such an operand is never `E_RANGE`.
+- **Bit-reversed** (MODES 2): element *k* of a row is at the row's start plus rev(*k*) × the stride, rev reversing
+  the low *b* bits of *k*, *b* PARAM's high byte (1-20), and COUNT a multiple of 2^*b*. A bit-reversed integer element
+  is moved by its bits.
 - **Overlap is the order's:** a result written over a later element's operand is what that element reads. A job
   whose D runs one element behind A makes a running result; BITREV in place, without a copy, gives what this order
   gives.
-- **Each step is a scalar command's,** in the job's mode: FADD, FSUB, FMUL and FDIV are GW-BASIC's steps in MBF mode
-  and correctly rounded in nearest-even mode; FSQRT and the transcendentals are `ref.exact`'s and `ref.card`'s.
-  Each step rounds its own result; nothing is held wider between steps.
-- **A sum** starts from 0 and adds in element order (VSUM, VDOT, MATMUL's and MAT4's dot products). With ACC, VSUM
-  and VDOT start from R[s] instead.
+- **Each float step is a scalar command's,** in the job's mode: FADD, FSUB, FMUL and FDIV are GW-BASIC's steps in
+  MBF mode and correctly rounded in nearest-even mode; FSQRT and the transcendentals are `ref.exact`'s and
+  `ref.card`'s. Each step rounds its own result; nothing is held wider between steps.
+- **A float sum** starts from 0 and adds in element order (VSUM, VDOT, MATMUL's and MAT4's dot products). With ACC,
+  VSUM and VDOT start from R[s] instead.
 
-**The operations' steps** (R[s] is SCALAR's register; "+", "−", "×" and "÷" are the scalar unit's)
+**The integer rules** (contract (a)'s "Integer arithmetic"; the job's format's range is *lo*..*hi*)
+
+- **Wrap or saturate:** a result outside the range keeps its low bits (it wraps), or with SAT is held to *lo* or
+  *hi* with OVF. Add, subtract, VCLAMP's compares and VCOPY are exact before that one step.
+- **Multiply** (VMUL, VSCALE, SAXPY, VLERP): the exact product, shifted right arithmetically by PARAM's low 5 bits,
+  rounded half up first when PARAM's bit 5 is set, then wrapped or saturated. On FIXED the shift is FixedMul's 16
+  and PARAM's low byte is 0. SAXPY without ACC rounds the product and then the add, each step its own; SAXPY with
+  ACC (integers alone) and VLERP are fused: the exact sum of B and the shifted product, one wrap or saturation.
+- **Multiply-accumulate** (VDOT, SAXPY with ACC, MATMUL, MAT4): the sum of the exact products, in element order,
+  in a 16-guard-bit accumulator that never wraps inside it; then PARAM's shift (VDOT), FIXED's products each
+  shifted by 16 before they are summed; then one wrap or saturation at the end. ACC adds R[s] after the shift. The
+  REPLY's exception is the last element's.
+- **Divide** (VDIV): truncated toward 0. By 0: *hi*, or *lo* for a negative dividend, 0 for 0, with DZ. *lo* ÷ −1
+  wraps to *lo*, or with SAT is *hi* with OVF. On FIXED, VDIV is FixedDiv with D1's answers (below).
+- **VCONV** between formats: an integer to a float as FLD loads it (the mode's precision); a float to an integer
+  as FST stores it (truncated toward 0, held to the range with OPERR); between the integer formats and FIXED by
+  value, truncated toward 0, a narrowing wrapped, or with SAT saturated with OVF.
+- **VSUM, VMAX, VMIN** on integers are exact: VSUM's sum is the accumulator's, wrapped or saturated once.
+
+**The operations' steps** (R[s] is SCALAR's register; "+", "−", "×" and "÷" are the scalar unit's, or the integer
+rules above on an integer format)
 
 | OP | Each element |
 |---|---|
@@ -209,54 +241,63 @@ these are the rules behind it. The choices the spec and the plan left open were 
 | SAXPY | D = (R[s] × A) + B |
 | VLERP | D = A + (R[s] × (B − A)) |
 | VCLAMP | D = R[s] where A < R[s], else R[s+1] where A > R[s+1], else A |
-| VFXMUL, VFXDIV, VFXRECIP | D = FixedMul(A, B), FixedDiv(A, B), FixedRecip(A), on 4-byte FIXED elements whatever FMT says; no flags |
+| VFXRECIP | D = FixedRecip(A), on FIXED elements whatever FMT says; no flags |
 | VSUM | R[s] = R[s] + A, from 0 (or R[s] with ACC) |
 | VDOT | R[s] = R[s] + (A × B), from 0 (or R[s] with ACC) |
-| VMAX, VMIN | R[s] the largest or smallest A, R[s+1] its element index (the first, on a tie: a later one replaces it only when strictly larger or smaller) |
-| VGATHER | D = B's element BOFF + *i* × STRB, where *i* is A loaded in PARAM's low nibble's format and truncated toward 0; an *i* outside B's handle gives the format's 0 and OPERR. PARAM's high nibble is 0 |
+| VMAX, VMIN | R[s] the largest or smallest A, R[s+1] its element number (the first, on a tie: a later one replaces it only when strictly larger or smaller) |
+| VGATHER | D = B's element BOFF + *i* × STRB, where *i* is A loaded in PARAM's low nibble's format (UNSIGNED reads an integer index unsigned) and truncated toward 0; an *i* outside B's handle gives the format's 0 and OPERR. An integer table's element is copied by its bits. PARAM's bits 4-7 are 0 |
 | VSQRT, VSIN, VCOS, VEXP, VLN | D = f(A) |
 | VATAN2 | D = (atan2(A, B), the magnitude): FATAN2 with A as y and B as x |
 | VPOLY | D = Horner's rule: *r* = B's element 0; then *r* = (*r* × A) + B's element *c*, for *c* = 1 to PARAM, B's elements BOFF + *c* × STRB |
-| MATMUL | D[i][j] = the sum over *k* of A[i][k] × B[k][j], from 0, *k* in order; rows *i* in order, then columns *j*; A, B and D row-major and contiguous, *m* COUNT, *n* STRA and *p* STRB (1-127 each), STRD unused. An element of the REPLY is a row |
-| MAT4 | D's vector = the matrix at B (16 contiguous elements, row-major) times A's vector: each row's sum from 0, the columns in order |
-| FFTPASS | with *h* = 2^PARAM, for each group of 2*h* points in order and *t* = 0 to *h* − 1: *w* = B's pair *t* × COUNT / 2*h*; *v* = A's point *i*₁ × *w*; D's *i*₀ = A's *i*₀ + *v*, D's *i*₁ = A's *i*₀ − *v*, where *i*₀ = the group's start + *t* and *i*₁ = *i*₀ + *h*. Both points are read before either is written; *i*₀ is written first. COUNT is a power of 2 from 2, PARAM below its log |
-| BITREV | D's element rev(*k*) = A's element *k*, *k* in order, rev reversing log₂ COUNT bits; COUNT a power of 2 |
-| FTOA | R[s]'s text, as the scalar FTOA writes TEXT, and its NUL, at D's offset; COUNT 1 |
-| ATOF | R[s] = the text at A's offset, read to its NUL or 32 bytes, as the scalar ATOF reads TEXT; COUNT 1 |
+| MATMUL | D[i][j] = the sum over *k* of A[i][k] × B[k][j], from 0, *k* in order; rows *i* in order, then columns *j*. A is *m* × *n*, B *n* × *p*, D *m* × *p*, with *m* ROWS, *n* PARAM (1 or more) and *p* COUNT; element [i][j] of an operand is at its offset + *i* × its pitch + *j* × its stride, so a transposed B is a swapped stride and pitch. The REPLY's element *i* × *p* + *j* |
+| MAT4 | D's vector = the matrix at B (16 elements by B's stride, row-major) times A's vector: each row's sum from 0, the columns in order |
+| FFTPASS | each row: with *h* = 2^PARAM's low byte, for each group of 2*h* points in order and *t* = 0 to *h* − 1: *w* = B's pair *t* × COUNT / 2*h*; *v* = A's point *i*₁ × *w*; D's *i*₀ = A's *i*₀ + *v*, D's *i*₁ = A's *i*₀ − *v*, where *i*₀ = the group's start + *t* and *i*₁ = *i*₀ + *h*. Both points are read before either is written; *i*₀ is written first. COUNT is a power of 2 from 2, the pass below its log |
+| BITREV | each row: D's element rev(*k*) = A's element *k*, *k* in order, rev reversing log₂ COUNT bits; COUNT a power of 2 |
+| FTOA | R[s]'s text, as the scalar FTOA writes TEXT, and its NUL, at D's offset's byte (offset × width); COUNT 1 |
+| ATOF | R[s] = the text at A's offset's byte, read to its NUL or 32 bytes, as the scalar ATOF reads TEXT; COUNT 1 |
 | SYNC | nothing |
 
 - **A complex product** is four products and two sums: (*ar* × *br* − *ai* × *bi*, *ar* × *bi* + *ai* × *br*), the
-  products in that order. VMUL, VDOT and FFTPASS use it. VADD, VSUB, VCOPY, VCONV, VSCALE, SAXPY and VLERP work on
-  re, then im, with R[s] real.
+  products in that order. VMUL, VDOT and FFTPASS use it, on the float formats alone. VADD, VSUB, VCOPY, VCONV,
+  VSCALE, SAXPY and VLERP work on re, then im, with R[s] real.
 - **FFTPASS's twiddles** are the host's: the pass takes B's pairs as they are, so the sign of the transform is the
-  host's choice. A whole transform is BITREV, then passes 0 to log₂ COUNT − 1.
-- **FTOA and ATOF take 32 bytes** at their offset in the range check, TEXT's size, though FTOA's text and its NUL are shorter.
-  They are one number a job: the contract names R[s] alone.
+  host's choice. A whole transform is BITREV, then passes 0 to log₂ COUNT − 1, or pass 0 with A bit-reversed and
+  then the rest.
+- **FTOA and ATOF take 32 bytes** at their offset in the range check, TEXT's size, though FTOA's text and its NUL are
+  shorter. They are one number a job: the contract names R[s] alone.
 
-**Which operations take ACC and COMPLEX** (otherwise either flag is `E_BADJOB`)
+**Which operations take ACC, COMPLEX, SAT and UNSIGNED** (otherwise the flag is `E_BADJOB`)
 
 - **ACC:** VCOPY, VCONV, VADD, VSUB, VMUL, VDIV, VSQRT, VSIN, VCOS, VEXP, VLN and VPOLY add each result, as it is
-  before its store, into R[s] (and im into R[s+1]); VSUM and VDOT start from R[s]. Not the operations that read R[s]
-  (VFILL, VSCALE, SAXPY, VLERP, VCLAMP), nor the others.
-- **COMPLEX:** VCOPY, VFILL, VCONV, VADD, VSUB, VMUL, VSCALE, SAXPY, VLERP, VSUM, VDOT and BITREV. FFTPASS's points
-  are pairs with COMPLEX set or not.
+  before its store, into R[s] (and im into R[s+1]); VSUM and VDOT start from R[s]; SAXPY on an integer format is the
+  fused multiply-accumulate above. Not the other operations that read R[s] (VFILL, VSCALE, VLERP, VCLAMP), nor SAXPY
+  on a float, nor the others.
+- **COMPLEX:** VCOPY, VFILL, VCONV, VADD, VSUB, VMUL, VSCALE, SAXPY, VLERP, VSUM, VDOT and BITREV; VMUL's and
+  VDOT's on a float format alone. FFTPASS's points are pairs with COMPLEX set or not.
+- **SAT:** a job whose formats include an integer format or FIXED. **UNSIGNED:** one whose formats include INT8,
+  INT16 or INT32.
 
 **The checks** (contract (a)'s, in this order; the first that fails is the REPLY, with 0 elements done, `$FFFF` for
 the exception's element, and nothing written)
 
-1. **`E_BADJOB`:** an operation the card doesn't have (not `$01-$7F`'s and not an overlay's); a reserved FLAGS bit; +22-23 not 0; COUNT 0; ACC or COMPLEX
-   where the operation doesn't take it; R[s] and the registers after it that the operation uses past R7; a half bit
-   in an offset the operation uses, without PACKED; a format of 8 or more, or one wider than 4 bytes with PACKED;
-   and the operations' own: FFTPASS's and BITREV's COUNT, FFTPASS's PARAM, MATMUL's STRA and STRB, FTOA's and
-   ATOF's COUNT, VGATHER's PARAM. Only the operands, registers, offsets and formats an operation uses are checked;
-   the others are ignored.
+1. **`E_BADJOB`:** an operation the card doesn't have (not a built-in one, and not an overlay's `$80-$BF`); a
+   reserved FLAGS, WIDTHS or MODES bit, or +42-43 not 0; COUNT 0, or COUNT × ROWS past 65,535; a mode 3; a format of
+   8 or more, or one wider than its operand's width; ACC, COMPLEX, SAT or UNSIGNED where the operation or its
+   formats don't take them; an integer format on an operation with no integer rule (VSQRT, the transcendentals,
+   VATAN2, VPOLY, FFTPASS); R[s] and the registers after it that the operation uses past R7; PARAM's high byte not
+   0 without a bit-reversed operand (but MATMUL's and VPOLY's, whose PARAM is all 16 bits), and with one, its bits
+   outside 1-20 or COUNT not a multiple of 2^bits, or a bit-reversed operand on MATMUL, VPOLY, FTOA or ATOF, or on
+   a B whose run isn't COUNT elements (VGATHER's, FFTPASS's and MAT4's); an integer multiply's PARAM bits 6-7
+   (FIXED's low byte not 0); and the operations' own: FFTPASS's and
+   BITREV's COUNT, FFTPASS's pass, MATMUL's *n* 0, FTOA's and ATOF's COUNT, ROWS and modes (linear), VGATHER's
+   PARAM. Only the operands, registers, offsets and formats an operation uses are checked; the others are ignored.
 2. **`E_NOUCODE`:** an overlay's operation (`$80-$BF`) with no overlay loaded. The reference has no overlay; an
    overlay's arguments are the overlay's own, so the checks of 1 don't apply to them.
 3. **`E_HANDLE`** (3): a handle the operation uses that doesn't exist. 0 never does.
-4. **`E_RANGE`** (13): an operand's run, its first and last elements and their widths, outside its handle. A
-   handle holds its size ÷ 8 elements, or ÷ 4 with PACKED. VPOLY's B covers PARAM + 1 elements, FFTPASS's B
-   COUNT ÷ 2 pairs, MATMUL's operands their whole matrices, MAT4's B 16 elements, and VGATHER's B its first
-   element only (each lookup is checked as it is made).
+4. **`E_RANGE`** (13): an operand's run, the first and last elements of its first and last rows and their widths,
+   outside its handle. A handle holds its size ÷ the operand's width elements. A circular operand is never outside.
+   VPOLY's B covers PARAM + 1 elements, FFTPASS's B COUNT ÷ 2 pairs, MATMUL's operands their whole matrices,
+   MAT4's B 16 elements, and VGATHER's B its first element only (each lookup is checked as it is made).
 
 **Measured, not pinned:** `vectors/job/`, one file an operation and mode, every record answered by `ref.jobs` and
 regenerated byte for byte by `vecgen.py --check`.
@@ -303,8 +344,11 @@ regenerated byte for byte by `vecgen.py --check`.
 - the shift right is arithmetic;
 - the casts keep the low 32 bits;
 - `abs()` is 32-bit, so `abs(INT32_MIN)` is `INT32_MIN`;
-- FixedDiv(INT32_MIN, 0) gives `INT32_MIN`;
-- the commands set no flags.
+- where id's code has no answer, FixedDiv is host 0.4's D1 (ooap issue 46): a divide by 0 gives `INT32_MIN` for a
+  negative dividend and `INT32_MAX` otherwise, with DZ; `INT32_MIN` divided by *b* with 0 < *b* < 65,536 gives
+  `INT32_MIN`, and with −65,536 ≤ *b* < 0 `INT32_MAX`, each with OPERR (ERRCODE's flags, FXDIV's and VDIV's on
+  FIXED). Every other quotient is id's, with no flag;
+- FXMUL and FXRECIP set no flags.
 
 ## GW-BASIC's steps (`ref.gw`)
 
