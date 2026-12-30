@@ -487,7 +487,11 @@ class Card:
         if fmt is not None:
             self.fmt = fmt & 0xFF
         self.cmd = cmd & 0xFF
-        self.cmd_fmt, self.cmd_mode = self.fmt & 0xF, self.control & MODE_BITS
+        # the format latch and ARGS's exponent hold 4 bits: FMT 16 and up the front end takes as 15, a reserved code,
+        # so a load or a store by FMT sets BADOP as 8-15 do (contracts/host.md, "Formats"; ooap issue 62), and a
+        # command that ignores FMT still runs
+        self.cmd_fmt = self.fmt if self.fmt < 16 else 0xF
+        self.cmd_mode = self.control & MODE_BITS
         self.errcode = 0
         self.status = (self.status | ST_BUSY) & ~(ST_DONE | ST_ERR)
         self.host_pending = True
