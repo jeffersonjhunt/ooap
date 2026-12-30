@@ -26,6 +26,7 @@ import uasm  # noqa: E402
 import usim  # noqa: E402
 
 from ref import exact  # noqa: E402
+from ref import jobs as J  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 KERNEL = ROOT / "ucode" / "kernel.uc"
@@ -238,14 +239,14 @@ class Programs(unittest.TestCase):
         before = bytes(c.vmem)
         c.post(usim.JOB_CMD, job(0x01, 2, a=1, d=9))              # to a handle that isn't there
         c.post(usim.JOB_CMD, job(0x01, 3, a=1, d=2))              # 3 elements: past the handles' 2 slots
-        c.post(usim.JOB_CMD, job(0x01, 1, a=1, d=2, doff=0x8000))  # a half bit without PACKED
+        c.post(usim.JOB_CMD, job(0x01, 1, a=1, d=2, widths=0x40))  # a reserved WIDTHS bit
         c.service()
         self.assertEqual([r[:3] for r in c.replies], [(1, mcfile.E_HANDLE, 0), (1, mcfile.E_RANGE, 0),
                                                        (1, usim.E_BADJOB, 0)])
         self.assertEqual(bytes(c.vmem), before)                    # nothing written: slot 0 kept
         c.replies.clear()
-        # PACKED: A's element 3 (slot 1's high half) to D's element 1 (slot 0's high half)
-        c.post(usim.JOB_CMD, job(0x01, 1, a=1, aoff=0x8001, d=2, doff=0x8000, flags=0x10))
+        # 4-byte elements: A's element 3 (slot 1's high half) to D's element 1 (slot 0's high half)
+        c.post(usim.JOB_CMD, job(0x01, 1, a=1, aoff=3, d=2, doff=1, widths=0b010101))
         c.service()
         self.assertEqual(c.replies[-1][:2], (1, 0))
         self.assertEqual(struct.unpack("<4i", c.mem_read(2)), (0, 40, 0, 0))
@@ -628,9 +629,10 @@ def from_i32(b):
 
 
 def job(op, count, a=0, aoff=0, b=0, boff=0, d=0, doff=0, stra=1, strb=1, strd=1, flags=0, scalar=0, param=0,
-        fmt=INT32, reserved=0):
-    return struct.pack("<BBHHHHHHHbbbBBBH", op, flags, count, a, aoff, b, boff, d, doff, stra, strb, strd, scalar,
-                       param, fmt, reserved)
+        fmt=INT32, reserved=0, widths=0):
+    """JOB's 44 bytes (contracts/host.md, "JOB"), as ref.jobs packs them."""
+    return J.Job(op, flags, count, a, aoff, b, boff, d, doff, stra, strb, strd, scalar, param, fmt, widths,
+                 reserved=reserved).pack()
 
 
 def ucload(length, bank=1, flags=0, reserved=0):
@@ -708,8 +710,8 @@ class Overlays(unittest.TestCase):
     def test_an_overlay_op_serves_a_scalar_command_at_jnext(self):
         c = self.card(self.data)
         keys = self.KEYS * 4
-        rec = struct.unpack("<BBHHHHHHHbbbBBBH", self.bsearch(c, keys))
-        status, ((a, b, d), bounds) = c.overlay_job_check(rec)
+        rec = J.Job.unpack(self.bsearch(c, keys))
+        status, ((a, b, d), bounds, _) = c.overlay_job_check(rec)
         self.assertIsNone(status)
         self.assertTrue(c.submit_job(0x80, len(keys), a, b, d, fmt=INT32, bounds=bounds))
         c.run(lambda k: k.job.done == 3, 20000)
@@ -742,8 +744,7 @@ class Overlays(unittest.TestCase):
         c.mem_alloc(1, len(xs))
         c.mem_write(1, i32(xs))
         c.mem_alloc(2, len(xs))
-        status, ((a, b, d), bounds) = c.overlay_job_check(
-            struct.unpack("<BBHHHHHHHbbbBBBH", job(0x80, len(xs), a=1, d=2)))
+        status, ((a, b, d), bounds, _) = c.overlay_job_check(J.Job.unpack(job(0x80, len(xs), a=1, d=2)))
         c.submit_job(0x80, len(xs), a, b, d, fmt=INT32, bounds=bounds)
         c.run(lambda k: k.job.done == 2, 20000)
         c.mant.ram[5], c.exp.ram[5], c.signs[5] = 300 << 31, 9, 0              # 300: past INT8's range
@@ -895,8 +896,8 @@ class Overlays(unittest.TestCase):
                  (job(0x80, 0, a=1, d=2), usim.E_BADJOB),
                  (job(0x80, 1, a=1, d=2, scalar=8), usim.E_BADJOB),
                  (job(0x80, 1, a=1, d=2, fmt=8), usim.E_BADJOB),
-                 (job(0x80, 1, a=1, d=2, fmt=7, flags=0x10), usim.E_BADJOB),   # PACKED with MBF64's 8 bytes
-                 (job(0x80, 1, a=1, aoff=0x8000, d=2), usim.E_BADJOB),         # a half bit without PACKED
+                 (job(0x80, 1, a=1, d=2, fmt=7, widths=0b010101), usim.E_BADJOB),   # 4-byte elements, MBF64's 8
+                 (job(0x80, 1, a=1, d=2, widths=0x40), usim.E_BADJOB),         # a reserved WIDTHS bit
                  (job(0x90, 1, a=1, d=2), usim.E_NOUCODE)]
         for rec, status in cases:
             c.post(usim.JOB_CMD, rec)

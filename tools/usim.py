@@ -19,8 +19,7 @@ the host's side (the scalar unit's registers, and a job's arguments as the front
 of the front end stands beside it (ooap issue 29): handles, a command ring with JOB and UCLOAD, UCLOAD's transfer and
 its checks, and an overlay operation's checks (contracts/host.md); a built-in operation's own checks are ref.jobs'.
 The address units are bounded (LDPTR, docs/microword.md, "VMEM"), and take ooap issue 46's widths, rows and modes
-(H2-H5) through submit_job; the ring's JOB and the vectors' job records are still 0.3's 24 bytes until ref/ and the
-vectors take the 44 (that issue's step 5), so the front end reads their PACKED as four-byte elements. It is written
+(H2-H5); the ring's JOB and the vectors' job records are host 0.4's 44 bytes, read by ref.jobs' Job. It is written
 from those documents, never from a datasheet, and is independent of ooe-6502's engine: two engines that agree are a
 check. The standard library only.
 """
@@ -32,6 +31,7 @@ import sys
 from dataclasses import dataclass, field
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(1, str(pathlib.Path(__file__).resolve().parent.parent))     # ref/, whose JOB record the front end reads
 import mcfile  # noqa: E402
 import microword as uw  # noqa: E402
 
@@ -49,7 +49,6 @@ FMT_ARGS2 = uw.FMT_LATCH["ARGS2"]       # the job's second argument latch: PARAM
 RAW_FORMATS = (FMT_RAWS, FMT_RAWU)
 WIDTH_BYTES = (8, 4, 2, 1)              # JOB's WIDTHS codes: a slot, four bytes, two, one (contracts/host.md)
 LINEAR, CIRCULAR, BITREV = 0, 1, 2      # JOB's MODES codes
-OLD_PACKED = 0x10                       # the 24-byte JOB's PACKED flag, until ref/ and the vectors take the 44 bytes
 MODE_BITS = 0x90        # CONTROL's ROUND (bit 4) and SINGLE (bit 7): the mode
 TRACE_HEADER = "# ooap trace 1\n#    cycle upc  microword          d          ed  mf         ef  flags\n"
 FLAG_LETTERS = "ZNCVLEXS"
@@ -615,48 +614,50 @@ class Card:
         """FWRESTART: the image booted again, vector memory emptied and every handle freed, bank 1 empty."""
         self.power_on(self.booted)
 
-    def overlay_job_check(self, j):
-        """An overlay operation's checks before it runs (contracts/host.md, "JOB" on an overlay op): the status of
-        its refusal, or None, and the pointers' (index, stride) and bounds."""
-        op, flags, count, ha, aoff, hb, boff, hd, doff, stra, strb, strd, scalar, param, fmt, rsvd = j
-        packed = bool(flags & 0x10)
-        if 0x100 + op not in self.store.named:
+    def overlay_job_check(self, jj):
+        """An overlay operation's checks before it runs (contracts/host.md, "JOB" on an overlay op), on the 44-byte
+        JOB as ref.jobs.Job unpacks it: the status of its refusal, or None, and the units' setup (job_units)."""
+        if 0x100 + jj.op not in self.store.named:
             return E_NOUCODE, None
-        if rsvd or count == 0 or scalar > 7 or fmt > 7 or (packed and FORMAT_BYTES[fmt] > 4):
+        named = [o for o in "ABD" if jj.operand(o)[0]]
+        if jj.reserved or jj.count == 0 or jj.scalar > 7 or jj.fmt > 7 or jj.widths >> 6 or jj.modes >> 6:
             return E_BADJOB, None
-        if not packed and any(off & 0x8000 for h, off in ((ha, aoff), (hb, boff), (hd, doff)) if h):
+        if any(jj.mode(o) == 3 for o in "ABD") or any(FORMAT_BYTES[jj.fmt] > jj.width(o) for o in named):
             return E_BADJOB, None
-        if any(h and h not in self.handles for h in (ha, hb, hd)):
+        if any(jj.operand(o)[0] not in self.handles for o in named):
             return mcfile.E_HANDLE, None
-        ptrs, bounds = self.job_addresses(j)
-        for h, (index, stride), (lo, size) in zip((ha, hb, hd), ptrs, bounds):
-            first, last = index - lo, index - lo + (count - 1) * stride
-            if h and not (0 <= first < size and 0 <= last < size):
+        ptrs, bounds, pitches = setup = self.job_units(jj)
+        rows = max(jj.rows, 1)
+        for k, o in enumerate("ABD"):
+            (index, stride), (lo, size), pitch = ptrs[k], bounds[k], pitches[k]
+            if o not in named or jj.mode(o) == CIRCULAR:
+                continue                                # a circular unit never runs past its handle
+            ends = [index - lo + r * pitch + n * stride for r in (0, rows - 1) for n in (0, jj.count - 1)]
+            if min(ends) < 0 or max(ends) >= size:
                 return mcfile.E_RANGE, None
-        return None, (ptrs, bounds)
+        return None, setup
 
-    def job_addresses(self, j):
-        """Each operand's first element as an index into vector memory, its stride and its handle's bounds (handle
-        0: none, so its unit starts outside), from the 24-byte JOB that ref/ and the vectors still write: PACKED's
-        halves are 4-byte elements (slot x 2 + half), as the 44-byte JOB's WIDTHS gives them."""
-        flags, ha, aoff, hb, boff, hd, doff, stra, strb, strd = j[1], *j[3:12]
-        packed = bool(flags & 0x10)
-        per = 2 if packed else 1
-        ptrs, bounds = [], []
-        for h, off, stride in ((ha, aoff, stra), (hb, boff, strb), (hd, doff, strd)):
+    def job_units(self, jj):
+        """Each operand's first element as an index into vector memory in elements of its width, its stride, its
+        handle's bounds (its first element and its elements; handle 0 has none, so its unit starts outside), and
+        its pitch, from the 44-byte JOB (ref.jobs.Job)."""
+        ptrs, bounds, pitches = [], [], []
+        for o in "ABD":
+            h, off, stride, pitch = jj.operand(o)
+            w = jj.width(o)
             slot, slots = self.handles.get(h, (0, 0)) if h else (0, 0)
-            first = (off & 0x7FFF) * per + (off >> 15 if packed else 0)
-            ptrs.append((slot * per + first if h else 0, sext(stride, 8)))
-            bounds.append((slot * per, slots * per))
-        return ptrs, bounds
+            lo = slot * 8 // w
+            ptrs.append((lo + off if h else 0, stride))
+            bounds.append((lo, slots * 8 // w))
+            pitches.append(pitch)
+        return ptrs, bounds, pitches
 
-    def builtin_job_check(self, args):
+    def builtin_job_check(self, jj):
         """A built-in operation's checks before it runs, in docs/spec.md's order ("Running a job"): ref/jobs.py's
         `E_BADJOB`, then `E_NOUCODE` (its routine isn't loaded), then ref/jobs.py's `E_HANDLE` and `E_RANGE` (each
         operand's whole run inside its handle), over the handles' sizes. The status of its refusal, or None, and
-        the pointers and bounds."""
+        the units' setup (job_units)."""
         from ref import jobs as J
-        jj = J.Job.unpack(args)
         if jj.op not in J.SHAPES or J.badjob(jj):
             return E_BADJOB, None
         if 0x100 + jj.op not in self.store.named:
@@ -665,25 +666,19 @@ class Card:
         status = J.check(jj, memory)
         if status is not None:
             return status, None
-        return None, self.job_addresses(struct.unpack("<BBHHHHHHHbbbBBBH", args))
+        return None, self.job_units(jj)
 
     def ring_job(self, args, max_cycles):
-        j = struct.unpack("<BBHHHHHHHbbbBBBH", args)
-        op, flags, count, scalar, param, fmt = j[0], j[1], j[2], j[12], j[13], j[14]
-        if op in OVERLAY_OPS:
-            status, setup = self.overlay_job_check(j)
-            if status is not None:
-                self.replies.append((op, status, 0, NO_EXCEPTION))
-                return
-            (a, b, d), bounds = setup
-        else:
-            status, setup = self.builtin_job_check(args)
-            if status is not None:
-                self.replies.append((op, status, 0, NO_EXCEPTION))
-                return
-            (a, b, d), bounds = setup
-        flags, widths = old_flags(flags)
-        if self.submit_job(op, count, a, b, d, flags, scalar, param, fmt, bounds, widths=widths):
+        """A JOB from the ring, its 44 bytes (contracts/host.md, "JOB"): checked, then run to its REPLY."""
+        from ref import jobs as J
+        jj = J.Job.unpack(args)
+        status, setup = (self.overlay_job_check if jj.op in OVERLAY_OPS else self.builtin_job_check)(jj)
+        if status is not None:
+            self.replies.append((jj.op, status, 0, NO_EXCEPTION))
+            return
+        (a, b, d), bounds, pitches = setup
+        if self.submit_job(jj.op, jj.count, a, b, d, jj.flags, jj.scalar, jj.param, jj.fmt, bounds,
+                           widths=jj.widths, modes=jj.modes, rows=jj.rows, pitches=pitches):
             self.run(lambda c: c.job is None, max_cycles)
 
     # -- one microcycle ----------------------------------------------------------------------------------------------
@@ -1004,14 +999,6 @@ class VectorError(Exception):
     pass
 
 
-def old_flags(flags):
-    """The 24-byte JOB's FLAGS (ref/ and the vectors' until ooap issue 46's step 5) as (FLAGS, WIDTHS): its PACKED
-    is four-byte elements for all three operands, and its bit is the 44-byte JOB's UNSIGNED, so it goes."""
-    if flags & OLD_PACKED:
-        return flags & ~OLD_PACKED, 0b010101
-    return flags, 0
-
-
 def read_vectors(path):
     """A vectors file's records: dicts of the fields a run needs, scalar or job (contracts/vectors.md)."""
     data = pathlib.Path(path).read_bytes()
@@ -1024,13 +1011,13 @@ def read_vectors(path):
         if rlen == 0:
             n = struct.unpack_from("<I", data, at + 4)[0]
             r = data[at:at + n]
-            rec = {"job": True, "op": struct.unpack_from("<H", r, 0)[0], "mode": r[2], "args": r[8:32],
-                   "regs": [r[32 + 5 * i:37 + 5 * i] for i in range(8)],
-                   "regs_after": [r[72 + 5 * i:77 + 5 * i] for i in range(8)], "status": r[112],
-                   "done": struct.unpack_from("<H", r, 114)[0], "first": struct.unpack_from("<H", r, 116)[0],
+            rec = {"job": True, "op": struct.unpack_from("<H", r, 0)[0], "mode": r[2], "args": r[8:52],
+                   "regs": [r[56 + 5 * i:61 + 5 * i] for i in range(8)],
+                   "regs_after": [r[96 + 5 * i:101 + 5 * i] for i in range(8)], "status": r[136],
+                   "done": struct.unpack_from("<H", r, 138)[0], "first": struct.unpack_from("<H", r, 140)[0],
                    "handles": []}
-            h = 128
-            for _ in range(r[113]):
+            h = 152                                     # vectors 0.3's job record: the 44-byte JOB
+            for _ in range(r[137]):
                 name, slots = struct.unpack_from("<HH", r, h)
                 rec["handles"].append((name, r[h + 8:h + 8 + 8 * slots], r[h + 8 + 8 * slots:h + 8 + 16 * slots]))
                 h += 8 + 16 * slots
@@ -1087,35 +1074,36 @@ def run_job_record(card, rec):
     """A job record: its handles placed in vector memory one after another from slot 0, R0-R7 loaded by FLD from
     MBF40 in the record's mode, the JOB run to its REPLY, then R0-R7 stored by FST to MBF40. Returns (the REPLY's
     status, done, first, R0-R7's bytes, the handles' bytes)."""
+    from ref import jobs as J
     card.control = 0x02 | rec["mode"]
-    (op, flags, count, ha, aoff, hb, boff, hd, doff, stra, strb, strd, scalar, param, fmt,
-     _) = struct.unpack("<BBHHHHHHHbbbBBBH", rec["args"])
+    jj = J.Job.unpack(rec["args"])
     base, slot = {}, 0
     for name, before, _after in rec["handles"]:
-        base[name] = slot
+        base[name] = (slot, len(before) // 8)
         card.vmem[8 * slot:8 * slot + len(before)] = before
         slot += len(before) // 8
     for i, r in enumerate(rec["regs"]):
         _scalar(card, FLD, regsel=i << 4, fmt=FMT_MBF40, opbuf=bytes(r) + bytes(3))
-    packed = bool(flags & OLD_PACKED)
-
-    def index(handle, off):
-        s = base.get(handle, 0) + (off & 0x7FFF)
-        return 2 * s + (off >> 15) if packed else s
-
+    ptrs, bounds, pitches = [], [], []
+    for o in "ABD":
+        h, off, stride, pitch = jj.operand(o)
+        w = jj.width(o)
+        first, slots = base.get(h, (0, VMEM_SLOTS))
+        ptrs.append((first * 8 // w + off, stride))
+        bounds.append((first * 8 // w, slots * 8 // w))
+        pitches.append(pitch)
     card.replies.clear()
-    flags, widths = old_flags(flags)
-    if card.submit_job(op, count, (index(ha, aoff), stra), (index(hb, boff), strb), (index(hd, doff), strd),
-                       flags, scalar, param, fmt, widths=widths):
+    if card.submit_job(jj.op, jj.count, *ptrs, jj.flags, jj.scalar, jj.param, jj.fmt, bounds, widths=jj.widths,
+                       modes=jj.modes, rows=jj.rows, pitches=pitches):
         card.run(lambda c: c.job is None, 1 << 24)
     if card.job is not None or len(card.replies) != 1:
-        raise VectorError(f"job ${op:02X}: no REPLY")
+        raise VectorError(f"job ${jj.op:02X}: no REPLY")
     _, status, done, first = card.replies[0]
     regs = []
     for i in range(8):
         _scalar(card, FST, regsel=i, fmt=FMT_MBF40, opbuf=bytes(8))
         regs.append(bytes(card.opbuf[:5]))
-    mem = [bytes(card.vmem[8 * base[n]:8 * base[n] + len(b)]) for n, b, _ in rec["handles"]]
+    mem = [bytes(card.vmem[8 * base[n][0]:8 * base[n][0] + len(b)]) for n, b, _ in rec["handles"]]
     return status, done, first, regs, mem
 
 

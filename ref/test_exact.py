@@ -259,17 +259,35 @@ class FixedPoint(unittest.TestCase):
 
     def test_divide_and_its_clamp_on_both_sides(self):
         one = self.ONE
-        self.assertEqual(x.fixed_div(3 * one, 2 * one), 3 * one // 2)
-        self.assertEqual(x.fixed_div(-1, 3), x._s32(-(65536 // 3)))  # truncated toward zero
+
+        def q(a, b):
+            return x.fixed_div(a, b)[0]
+        self.assertEqual(q(3 * one, 2 * one), 3 * one // 2)
+        self.assertEqual(q(-1, 3), x._s32(-(65536 // 3)))  # truncated toward zero
         b = 5
-        self.assertEqual(x.fixed_div(b << 14, b), 2 ** 31 - 1)        # (|a| >> 14) == |b|: the clamp
-        self.assertEqual(x.fixed_div((b << 14) - 1, b), ((b << 14) - 1 << 16) // b)   # just inside
-        self.assertEqual(x.fixed_div(-(b << 14), b), -2 ** 31)
-        self.assertEqual(x.fixed_div(one, 0), 2 ** 31 - 1)
-        self.assertEqual(x.fixed_div(-one, 0), -2 ** 31)
-        self.assertEqual(x.fixed_div(-2 ** 31, 0), -2 ** 31)
-        self.assertEqual(x.fixed_div(-2 ** 31, -2 ** 31), 2 ** 31 - 1)  # abs(INT32_MIN) is itself: the clamp
-        self.assertEqual(x.fixed_div(-2 ** 31, 1), 0)                 # not clamped; the cast keeps 32 bits
+        self.assertEqual(q(b << 14, b), 2 ** 31 - 1)        # (|a| >> 14) == |b|: the clamp
+        self.assertEqual(q((b << 14) - 1, b), ((b << 14) - 1 << 16) // b)   # just inside
+        self.assertEqual(q(-(b << 14), b), -2 ** 31)
+        self.assertEqual(q(one, 0), 2 ** 31 - 1)
+        self.assertEqual(q(-one, 0), -2 ** 31)
+        self.assertEqual(q(-2 ** 31, 0), -2 ** 31)
+        self.assertEqual(q(-2 ** 31, -2 ** 31), 2 ** 31 - 1)  # abs(INT32_MIN) is itself: the clamp
+        self.assertEqual(q(-2 ** 31, 65536), -2 ** 31)              # INT32_MIN / 1.0, id's own answer
+
+    def test_ref_fixeddiv_no_answer_cases(self):
+        # D1 (ooap issue 46): a = INT32_MIN with b in -65,536..65,535 is where C's 32-bit abs() lets id's clamp test
+        # pass a quotient that doesn't fit. The card saturates toward the true quotient's sign with OPERR, and b = 0
+        # gives the clamp by a's sign with DZ; b = -65,536 and below, and 65,536 and up, are id's answer, exact.
+        lo, hi = -2 ** 31, 2 ** 31 - 1
+        for b in range(-65536, 65536):
+            want = (lo, x.DZ) if b == 0 else ((lo, x.OPERR) if b > 0 else (hi, x.OPERR))
+            self.assertEqual(x.fixed_div(lo, b), want, b)
+        for b in (-65537, 65536, 65537, lo, hi):
+            self.assertEqual(x.fixed_div(lo, b), (x._s32(x._cdiv(lo << 16, b)) if b != lo else hi, 0), b)
+        # through FXDIV's record: the flags are ERRCODE's
+        opbuf = lo.to_bytes(4, "little", signed=True) + (1).to_bytes(4, "little", signed=True)
+        out, err = x.execute(x.FXDIV, MBF, x.FIXED, opbuf, b"", x.FIXED)
+        self.assertEqual((int.from_bytes(out[:4], "little", signed=True), err), (lo, x.OPERR))
 
     def test_reciprocal(self):
         self.assertEqual(x.fixed_recip(0), 0xFFFFFFFF)

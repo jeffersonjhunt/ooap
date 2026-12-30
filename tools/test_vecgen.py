@@ -137,7 +137,7 @@ class TheSet(unittest.TestCase):
         self.assertTrue(files)
         for path in files:
             head, recs = vecgen.read_vec(path)
-            self.assertEqual((head["major"], head["minor"], head["fmt"], head["count"]), (0, 2, 0xFF, len(recs)))
+            self.assertEqual((head["major"], head["minor"], head["fmt"], head["count"]), (0, 3, 0xFF, len(recs)))
             for r in recs:
                 if head["op"] != vecgen.JOB_SEVERAL:
                     self.assertEqual((r["op"], r["mode"]), (head["op"], head["mode"]), path.name)

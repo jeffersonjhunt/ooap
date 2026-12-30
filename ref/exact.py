@@ -372,12 +372,20 @@ def fixed_mul(a, b):
 
 
 def fixed_div(a, b):
-    """FixedDiv: the clamp when (abs(a) >> 14) >= abs(b), else (fixed_t)(((int64_t)a << 16) / b). abs() is
-    32-bit, so abs(INT32_MIN) is INT32_MIN; INT32_MIN / 0, a divide by 0 in C, takes the clamp's INT32_MIN."""
+    """FixedDiv as the card gives it (host 0.4, ooap issue 46's D1): (the quotient, ERRCODE's flags). id's code: the
+    clamp when (abs(a) >> 14) >= abs(b), else (fixed_t)(((int64_t)a << 16) / b), abs() 32-bit, so abs(INT32_MIN) is
+    INT32_MIN. Where id's code has no answer the card saturates toward the true quotient's sign with OPERR: a =
+    INT32_MIN with 0 < b < 65,536 gives INT32_MIN, with -65,536 <= b < 0 INT32_MAX. b = 0 gives id's clamp by a's
+    sign (INT32_MIN for a < 0, INT32_MAX otherwise) with DZ, for every a. Every other a and b is id's answer."""
+    a, b = _s32(a), _s32(b)
+    if b == 0:
+        return (-2 ** 31 if a < 0 else 2 ** 31 - 1), DZ
+    if a == -2 ** 31 and -65536 <= b < 65536:
+        return (-2 ** 31 if b > 0 else 2 ** 31 - 1), OPERR
     aa, ab = _s32(abs(a)), _s32(abs(b))
-    if (aa >> 14) >= ab or b == 0:
-        return -2 ** 31 if (a ^ b) < 0 else 2 ** 31 - 1
-    return _s32(_cdiv(a << 16, b))
+    if (aa >> 14) >= ab:
+        return (-2 ** 31 if (a ^ b) < 0 else 2 ** 31 - 1), 0
+    return _s32(_cdiv(a << 16, b)), 0
 
 
 def fixed_recip(x):
@@ -552,13 +560,14 @@ def run(op, mode, fmt, a, b, result_fmt, text=b"", model=None):
     if op in (FXMUL, FXDIV, FXRECIP):
         x = int.from_bytes(a[0:4], "little", signed=True)
         y = int.from_bytes(a[4:8], "little", signed=True)
+        flags = 0
         if op == FXMUL:
             r = fixed_mul(x, y)
         elif op == FXDIV:
-            r = fixed_div(x, y)
+            r, flags = fixed_div(x, y)
         else:
             r = _s32(fixed_recip(x))
-        return r.to_bytes(4, "little", signed=True) + bytes(4), none, 0, bytes(32)
+        return r.to_bytes(4, "little", signed=True) + bytes(4), none, flags, bytes(32)
     if op == FLD:
         v, f1 = load(fmt, a, mode)
         out, f2 = store(result_fmt, v, mode)
