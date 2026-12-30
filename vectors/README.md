@@ -11,8 +11,8 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 - **Error distributions** of the card's transcendentals are recorded here at each microcode release: none yet.
 - **The check:** `tools/vecgen.py --check vectors` makes the set again and compares it byte for byte (`tools/check.sh` runs it).
 
-453 files, 25441 records, 2745216 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `635b5ceafc7b`, `8e7f71872b58`, `b58fcd84d576`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
-`7df260839335431f9e5d68abd420551709785f9f6e37c6c936e4f3980fcfa775`.
+453 files, 25443 records, 2745952 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `635b5ceafc7b`, `8e7f71872b58`, `b58fcd84d576`, `df6e114535c9`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
+`b363e5fce5440c0b0e91362b8a50c5223da7c30e1771485677ef90ac6a8befde`.
 
 | File | Records | Made at | sha256 |
 |---|---:|---|---|
@@ -374,7 +374,7 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `job/matmul-mbf.vec` | 8 | `b58fcd84d576` | `b5467104dd8f349cf2943e1918a8bf7fe9675609d5daff9c868ceaed65c30853` |
 | `job/matmul-ne-single.vec` | 3 | `b58fcd84d576` | `15d3818bf65f68f8a4c94a04068bbb1a2a0df91ca8d27d0afdd0e16706f686a0` |
 | `job/matmul-ne.vec` | 3 | `b58fcd84d576` | `e2422f1d6c026149f060b3140e71a8b6348ffb7509cc01aa806c234e06f6e514` |
-| `job/refused-mbf.vec` | 46 | `b58fcd84d576` | `cffe6f989fdaa684239ae54c85445e3183bba1fd8e3c212f3b4ce6be75f709ba` |
+| `job/refused-mbf.vec` | 48 | `df6e114535c9` | `54917a7c931dc5f321e523b2b82c8bf78c6e704ea8d0823a5ea44f602b414a44` |
 | `job/saxpy-mbf-single.vec` | 5 | `b58fcd84d576` | `3b257a2d8670cd508f3796fbec6fef3663c47b1f1ad5dcb0299257fd880dafd4` |
 | `job/saxpy-mbf.vec` | 20 | `b58fcd84d576` | `0dd49c8817296ad7436f82a11e14d7f509949d711161ab45b621bfe0b953c4e7` |
 | `job/saxpy-ne-single.vec` | 5 | `b58fcd84d576` | `1ba1dc12a2779b0292f168b93bc853138b416ceaca94a6f1e5e10ee79fd6537b` |
