@@ -287,8 +287,10 @@ operations"](../contracts/host.md#job-operations).
   a row counter sits beside the element counter. At a row's end (COUNT elements) every unit moves to its row's start
   plus its pitch, in the same microcycle, and "element count zero" (COND 9) comes at the last row's end. So a 2-D
   job's microcode is a 1-D loop.
-- **A circular unit** wraps its index at its handle's end; **a bit-reversed unit** reverses the index's low bits
-  (JOB's PARAM's high byte of them). Each is a mode of the address unit, set from JOB's MODES.
+- **A circular unit** wraps its index at its handle's end; **a bit-reversed unit** reverses the low bits (JOB's
+  PARAM's high byte of them) of the element's index in its row, 0 to COUNT − 1, not of the byte index, and steps
+  its stride from the row's start by the reversed index (contract (a), ooap issue 49). Each is a mode of the address
+  unit, set from JOB's MODES.
 
 **Running a job**
 

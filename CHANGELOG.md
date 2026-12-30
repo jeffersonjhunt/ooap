@@ -18,6 +18,9 @@ firmware contract 0.3, changed in place** (no OO-AP has shipped). Vectors 0.2 an
   entries 13-20.
 - `docs/spec.md` and `docs/design.md`: the lane unit, the direct mode, the one-cycle multiplier, the barrel shifter
   and DSTEP, the address units, the memory controller, the counts reported and not bounded, and the decisions.
+- `contracts/host.md` and `docs/spec.md`, still host 0.4 (ooap issue 49): the rules pull request 48's review left
+  unclear: AUTO, bit-reversed addressing, VFIR's PARAM, DOP's constant, DSEEK's life, DERR's first error, the
+  pointers out of range, an overlay's step in a program and PROG_DEF's waits, and `E_RANGE`.
 - Not yet: the tools, the microcode, the reference and the vectors still implement host 0.3's JOB and codes; they
   follow in the issue's later steps.
 
