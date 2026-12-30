@@ -380,7 +380,7 @@ class NewOperations(unittest.TestCase):
         xs = [F(1), F(0), F(0), F(2), F(-3), F(0)]
         mem = {1: handle(x.MBF40, xs, 6), 2: handle(x.MBF40, coef, 5), 3: handle(x.MBF40, [], 6)}
         state = [F(0), F(1), F(-1, 2), F(0), F(1)]
-        _, regs = self.job(J.VBIQUAD, x.MBF40, mem, 6, scalar=2, widths=0, regs=REGS[:2] + state + REGS[7:])
+        _, regs = self.job(J.VBIQUAD, x.MBF40, mem, 6, scalar=2, widths=0, regs=REGS[:2] + state[1:] + REGS[6:])
         x1, x2, y1, y2 = state[1:]
         want = []
         for v in xs:
@@ -388,7 +388,7 @@ class NewOperations(unittest.TestCase):
             want.append(y)
             x1, x2, y1, y2 = v, x1, y, y1
         self.assertEqual([element(mem[3], x.MBF40, i) for i in range(6)], want)
-        self.assertEqual(regs[3:7], [x1, x2, y1, y2])
+        self.assertEqual(regs[2:6], [x1, x2, y1, y2])
         # VCROSS: the exact sign, where the products pass 2^61 and differ by 1
         big = 2 ** 31 - 1
         pa = [big, big - 1, 3, 4, 0, 0, -big, big]

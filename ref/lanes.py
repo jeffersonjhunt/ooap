@@ -175,8 +175,23 @@ def shift(a, n, w, op, unsigned, sat):
     return select(m, _sat_value(neg, w, unsigned), r), bad
 
 
+DOP_WIDTHS = {0: 8, 1: 16, 2: 32}                  # DOP's +1 bits 1-0; 3 is E_BADJOB
+DOP_SAT, DOP_UNSIGNED, DOP_CONST, DOP_FIXED = 0x04, 0x08, 0x10, 0x20
+
+
+def dop_badjob(mode):
+    """True when DOP's +1 (contracts/host.md, "The direct mode") is E_BADJOB: a lane width code of 3, bits 7-6 set,
+    or FIXED on lanes narrower than 32 bits or with UNSIGNED."""
+    if mode & 0xC0 or (mode & 3) not in DOP_WIDTHS:
+        return True
+    return bool(mode & DOP_FIXED) and (DOP_WIDTHS[mode & 3] != 32 or bool(mode & DOP_UNSIGNED))
+
+
 def run(op, width, a, b=0, flags=0, param=0, regs=(), fixed=False, index=0):
-    """One slot through the lane unit (the module's docstring)."""
+    """One slot through the lane unit (the module's docstring). FIXED lanes are 32 bits: on narrower ones a DOP is
+    E_BADJOB (dop_badjob), and so is this call."""
+    if fixed and width != 32:
+        raise ValueError("FIXED lanes are 32 bits: E_BADJOB")
     w = width
     uns, sat = bool(flags & J.UNSIGNED), bool(flags & J.SAT)
     fmt = x.FIXED if fixed else {8: x.INT8, 16: x.INT16, 32: x.INT32}[w]
@@ -208,7 +223,9 @@ def run(op, width, a, b=0, flags=0, param=0, regs=(), fixed=False, index=0):
         lt, gt = spread(less(a, b, w, uns), w), spread(less(b, a, w, uns), w)
         eq = spread(zero(a ^ b, w), w)
         low_p = param & 0xFF
-        if low_p == 0:
+        if low_p == 0 and fixed:                   # FIXED: -1.0 and 1.0, raw -65,536 and 65,536 (R58-2)
+            r = (lt & (low * 0xFFFF0000)) | (gt & (low << 16))
+        elif low_p == 0:
             r = lt | (gt & low)                    # -1 is all ones, 1 the low bit
         else:
             r = {1: lt, 2: lt | eq, 3: eq, 4: ~eq & ones}[low_p]

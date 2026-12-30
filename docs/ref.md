@@ -259,7 +259,7 @@ rules above on an integer format)
 | VABS, VNEG | D = \|A\|, −A: exact, then on the integer formats wrapped (the most negative's is itself) or saturated |
 | VMIN2, VMAX2 | D = the smaller, the larger of A and B |
 | VAVG | integers: D = (A + B) >> 1, floor, which never overflows; floats: (A + B) then × ½, each rounded |
-| VCMP | D = −1, 0 or 1 as A <, =, > B; with PARAM 1-4, −1 where A <, ≤, =, ≠ B, else 0 (PARAM 5 or more is `E_BADJOB`). Integers: the integer (on FIXED its raw bits, so −1 is all ones); floats: −1.0, 0, 1.0 |
+| VCMP | D = −1, 0 or 1 as A <, =, > B; with PARAM 1-4, −1 where A <, ≤, =, ≠ B, else 0 (PARAM 5 or more is `E_BADJOB`). Integers: the integer; on FIXED the three-way result is −1.0, 0 or 1.0 (raw ±65,536) and a mask the raw −1, all ones; floats: −1.0, 0, 1.0 |
 | VSEL | D = A where B's element isn't 0, else R[s] |
 | VSCATTER | D's element DOFF + *i* × STRD = B, *i* A's index as VGATHER's; an *i* outside D's handle writes nothing, with OPERR. In element order: a repeated index's last write wins |
 | VHIST | D's element *i* (as VSCATTER's) plus 1 (1.0 on FIXED), or with ACC plus B; in element order, so a repeated index takes each add; outside, nothing and OPERR |
@@ -271,9 +271,9 @@ rules above on an integer format)
 | VAND, VOR, VXOR | integers only: A AND, OR, XOR B, on their bits |
 | VRAMP | D = R[s] + *e* × R[s+1], *e* the element's number across rows; integers exact, then wrapped or saturated; floats the product rounded, then the sum |
 | VFIR | D's element *k* = Σ over *t* = 0 to PARAM − 1 of B's tap *t* × A's element *k* + *t*, in *t*'s order; integers the multiply-accumulate's rule with no shift; floats each product and add rounded, from 0. PARAM all 16 bits, 1 or more; A may be circular |
-| VBIQUAD | floats only: direct form I. B's elements 0-4 are b0, b1, b2, a1, a2; R[s+1]-R[s+4] hold x[n−1], x[n−2], y[n−1], y[n−2], and R[s] isn't used. y = b0·x + b1·x[n−1] + b2·x[n−2] − a1·y[n−1] − a2·y[n−2], each product and each add or subtract rounded in that order; the state is written back at the end |
-| VCROSS | D = −1, 0 or 1, the sign of *ax* × *by* − *ay* × *bx*, exact, A's and B's elements (*x*, *y*) pairs (a stride counts pairs), D's one element each |
-| VRAND | integers only: the state is R[s] read as an unsigned 32-bit integer; each element in order steps it by xorshift32 (13, 17, 5) and takes its low bits in D's format (FIXED all 32); the state goes back to R[s] as FLD loads it, so under SINGLE it is rounded to 24 bits. A state of 0 stays 0 |
+| VBIQUAD | floats only: direct form I. B's elements 0-4 are b0, b1, b2, a1, a2; R[s]-R[s+3] hold x[n−1], x[n−2], y[n−1], y[n−2]. y = b0·x + b1·x[n−1] + b2·x[n−2] − a1·y[n−1] − a2·y[n−2], each product and each add or subtract rounded in that order; the state is written back at the end |
+| VCROSS | D = −1, 0 or 1, the sign of *ax* × *by* − *ay* × *bx*, exact, A's and B's elements (*x*, *y*) pairs (a stride counts pairs), D's one element each, in D's format (−1.0, 0 or 1.0 on FIXED and the floats) |
+| VRAND | integers only: the state is R[s] read as an unsigned 32-bit integer; each element in order steps it by xorshift32 (13, 17, 5) and takes its low bits in D's format (FIXED all 32); the state goes back to R[s] exactly, all 32 bits, whatever SINGLE says. A state of 0 stays 0 |
 
 - **A complex product** is four products and two sums: (*ar* × *br* − *ai* × *bi*, *ar* × *bi* + *ai* × *br*), the
   products in that order. VMUL, VDOT and FFTPASS use it, on the float formats alone. VADD, VSUB, VCOPY, VCONV,
@@ -307,7 +307,7 @@ the exception's element, and nothing written)
    VATAN2, VPOLY, FFTPASS); R[s] and the registers after it that the operation uses past R7; PARAM's high byte not
    0 without a bit-reversed operand (but MATMUL's and VPOLY's, whose PARAM is all 16 bits), and with one, its bits
    outside 1-20 or COUNT not a multiple of 2^bits, or a bit-reversed operand on MATMUL, VPOLY, FTOA or ATOF, or on
-   a B whose run isn't COUNT elements (VGATHER's, FFTPASS's and MAT4's); an integer multiply's PARAM bits 6-7
+   a B whose run isn't COUNT elements (VGATHER's, FFTPASS's, MAT4's and VBIQUAD's); an integer multiply's PARAM bits 6-7
    (FIXED's low byte not 0); and the operations' own: FFTPASS's and
    BITREV's COUNT, FFTPASS's pass, MATMUL's *n* 0, FTOA's and ATOF's COUNT, ROWS and modes (linear), VGATHER's
    PARAM. Only the operands, registers, offsets and formats an operation uses are checked; the others are ignored.

@@ -118,12 +118,12 @@ SHAPES = {
     VSEL: Shape("ABD", 1), VCOMPRESS: Shape("ABD", 1), VEXPAND: Shape("ABD"), VCOUNT: Shape("A", 1),
     VSHL: Shape("ABD", ints=True), VSAR: Shape("ABD", ints=True), VSHR: Shape("ABD", ints=True),
     VAND: Shape("ABD", ints=True), VOR: Shape("ABD", ints=True), VXOR: Shape("ABD", ints=True),
-    VRAMP: Shape("D", 2), VFIR: Shape("ABD"), VBIQUAD: Shape("ABD", 5, floats=True), VCROSS: Shape("ABD"),
+    VRAMP: Shape("D", 2), VFIR: Shape("ABD"), VBIQUAD: Shape("ABD", 4, floats=True), VCROSS: Shape("ABD"),
     VRAND: Shape("D", 1, ints=True),
 }
 TRANS = {VSIN: x.FSIN, VCOS: x.FCOS, VEXP: x.FEXP, VLN: x.FLN}
 WHOLE_PARAM = (MATMUL, VPOLY, VFIR)                # PARAM is all 16 bits: no bit-reversed operand
-BITREV_NO_B = (VGATHER, FFTPASS, MAT4)             # B's run isn't COUNT elements: no bit-reversed B (R57-1)
+BITREV_NO_B = (VGATHER, FFTPASS, MAT4, VBIQUAD)    # B's run isn't COUNT elements: no bit-reversed B (R57-1, R58-1)
 SHIFTS = (VSHL, VSAR, VSHR)
 INDEXED = (VGATHER, VSCATTER, VHIST)               # PARAM's low nibble the indices' format, at A
 MASKED = (VSEL, VCOMPRESS, VEXPAND)                # B is a mask: an element is set when it isn't 0
@@ -1108,8 +1108,8 @@ def _sign(c):
 def _elementwise(m, j, ops):
     """VABS, VNEG, VMIN2, VMAX2, VAVG, VCMP and VSEL, one element at a time. On the integer formats: VABS and VNEG
     exact, then wrapped or saturated (the most negative's absolute value wraps to itself); VAVG (A + B) >> 1, which
-    never overflows; VCMP -1, 0 or 1, or with PARAM 1-4 a mask (-1 or 0) for <, <=, =, != (on FIXED, the raw -1 is all
-    ones); VSEL A where B's element isn't 0, else R[s]. On the floats: VABS and VNEG exact, VAVG the add and then the
+    never overflows; VCMP -1, 0 or 1 (on FIXED -1.0, 0 or 1.0), or with PARAM 1-4 a mask (-1 or 0, all ones on FIXED too) for <,
+    <=, =, !=; VSEL A where B's element isn't 0, else R[s]. On the floats: VABS and VNEG exact, VAVG the add and then the
     halving, each rounded, VCMP's results -1.0, 0 or 1.0."""
     fmt, a, b, d = j.fmt, ops["A"], ops.get("B"), ops["D"]
     integer = fmt in INTEGER
@@ -1129,6 +1129,8 @@ def _elementwise(m, j, ops):
             c = _sign(va - vb)
             low = j.param & 0xFF
             n = c if low == 0 else (-1 if cond[low](c) else 0)
+            if fmt == x.FIXED and low == 0:
+                n *= 65536                          # -1.0, 0 or 1.0 (R58-2); a mask stays all ones or 0
             n = n if integer else Fraction(n)
         elif j.op in (VMIN2, VMAX2):
             n = min(va, vb) if j.op == VMIN2 else max(va, vb)
@@ -1208,15 +1210,14 @@ def xorshift32(state):
 def _rand(m, j, ops):
     """VRAND: the state is R[s] read as an unsigned 32-bit integer (as FST to INT32 with UNSIGNED would store it);
     each element, in order, steps it once by xorshift32 and takes its low bits in D's format (FIXED all 32). At the
-    end the state goes back to R[s] as FLD loads it (rounded to 24 bits under SINGLE). A state of 0 stays 0."""
+    end the state goes back to R[s] exactly, all 32 bits, whatever SINGLE says. A state of 0 stays 0."""
     fmt, d = j.fmt, ops["D"]
     state, f = to_int(m.r[j.scalar], x.INT32, True)
     for r, k, e in m.elements():
         state = xorshift32(state)
         m.istore(fmt, d, r, k, state)
         m.note(e, f if e == 0 else 0)
-    m.r[j.scalar], fl = x.fit(Fraction(state), x.prec(m.mode), x.conversion_rule(m.mode))
-    m.note(m.last(), fl)
+    m.r[j.scalar] = Fraction(state)                 # exact, all 32 bits, whatever SINGLE says
 
 
 def _index(m, j, a, r, k):
@@ -1327,8 +1328,8 @@ def _fir(m, j, ops):
 
 
 def _biquad(m, j, ops):
-    """VBIQUAD, the float formats: a direct-form-I section. B's elements 0-4 are b0, b1, b2, a1, a2; R[s+1]-R[s+4] hold
-    x[n-1], x[n-2], y[n-1], y[n-2] (R[s] isn't used). Each element: y = b0 x + b1 x[n-1] + b2 x[n-2] - a1 y[n-1] -
+    """VBIQUAD, the float formats: a direct-form-I section. B's elements 0-4 are b0, b1, b2, a1, a2; R[s]-R[s+3] hold
+    x[n-1], x[n-2], y[n-1], y[n-2]. Each element: y = b0 x + b1 x[n-1] + b2 x[n-2] - a1 y[n-1] -
     a2 y[n-2], each product and each add or subtract rounded, in that order; y goes to D and the state moves on. The
     state is written back at the end."""
     fmt, a, b, d, s = j.fmt, ops["A"], ops["B"], ops["D"], j.scalar
@@ -1337,7 +1338,7 @@ def _biquad(m, j, ops):
         v, fl = m.load(fmt, b, 0, t)
         coef.append(v)
         f0 |= fl
-    x1, x2, y1, y2 = m.r[s + 1:s + 5]
+    x1, x2, y1, y2 = m.r[s:s + 4]
     for r, k, e in m.elements():
         xv, f = m.load(fmt, a, r, k)
         f |= f0 if e == 0 else 0
@@ -1350,12 +1351,12 @@ def _biquad(m, j, ops):
         f |= m.store(fmt, d, r, k, y)
         x1, x2, y1, y2 = xv, x1, y, y1
         m.note(e, f)
-    m.r[s + 1:s + 5] = [x1, x2, y1, y2]
+    m.r[s:s + 4] = [x1, x2, y1, y2]
 
 
 def _cross(m, j, ops):
     """VCROSS: D = -1, 0 or 1, the sign of ax by - ay bx, exact, A's and B's elements (x, y) pairs; D's element in D's
-    format (an integer, or -1.0, 0 or 1.0)."""
+    format (an integer; -1.0, 0 or 1.0 on FIXED and the floats)."""
     fmt, a, b, d = j.fmt, ops["A"], ops["B"], ops["D"]
     for r, k, e in m.elements():
         f = 0
@@ -1367,6 +1368,7 @@ def _cross(m, j, ops):
                 f |= fl
         ax, ay, bx, by = vals
         c = _sign(ax * by - ay * bx)
+        c = c * 65536 if fmt == x.FIXED else c      # FIXED: -1.0, 0 or 1.0 (R58-2)
         f |= _set(m, fmt, d, r, k, c if fmt in INTEGER else Fraction(c))
         m.note(e, f)
 
