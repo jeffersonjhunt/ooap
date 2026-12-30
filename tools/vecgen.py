@@ -865,6 +865,12 @@ def new_op_cases(op, mode, rng):
             case(sm, n=6, modes=J.modes(J.CIRCULAR))
         if op == J.VBIQUAD:
             case(sm, regs=job_regs(rng, mode, r2=1, r3=-1, r4=2, r5=0))
+        if op == J.VAVG and mode == x.ROUND:        # one element, two classes: A's NaN OPERR, then the add's OVF;
+            ieee = x.IEEE32                         # the REPLY's status is the lower class, E_OVF (ooap issue 46)
+            out.append((J.Job(op, count=1, a=1, b=2, d=3, fmt=ieee, widths=J.widths(J.W4, J.W4, J.W4)),
+                        [F(k) for k in range(8)],
+                        {1: handle(1, ieee, True, [0x7FC00000]), 2: handle(1, ieee, True, [F(2) ** 127]),
+                         3: handle(1, ieee, True, [])}))
     if (mode == 0 or op == J.VRAND) and not shape.floats:    # the integer formats (VRAND's state in every mode)
         regs = job_regs(rng, 0, r2=100, r3=-7)
         if op == J.VRAND:

@@ -17,7 +17,8 @@
         .equ FMT_RAWS     11            ; an element's raw bits, sign-extended, at mantissa bits 39-8
         .equ FMT_RAWU     12            ; the same, zero-extended
         .equ FMT_ARGS2    13            ; the job's PARAM, ROWS and MODES
-        .equ FLAG_SAT      $08          ; a job's FLAGS (ARGS's byte 0: RJ's and RM's mantissa): integers saturate
+        .equ FLAG_ACC      $02          ; a job's FLAGS (ARGS's byte 0: RJ's and RM's mantissa): accumulate
+        .equ FLAG_SAT      $08          ; integers saturate
         .equ FLAG_UNSIGNED $10          ; the integer formats read unsigned
 
 ; The registers the routines share (spec, section 8: R0-R7 the host's). The scalar unit's scratch R8-R11 holds
