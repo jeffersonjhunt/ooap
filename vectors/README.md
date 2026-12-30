@@ -11,8 +11,8 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 - **Error distributions** of the card's transcendentals are recorded here at each microcode release: none yet.
 - **The check:** `tools/vecgen.py --check vectors` makes the set again and compares it byte for byte (`tools/check.sh` runs it).
 
-531 files, 25998 records, 2984752 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `635b5ceafc7b`, `7309ce93ad07`, `8e7f71872b58`, `b34a3cf8d6f8`, `b58fcd84d576`, `c435e33600e0`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
-`178e24783f56155022799c83c8eb39b530d6fbfd5899ce9aff486d5e494fafed`.
+531 files, 26046 records, 2989360 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `635b5ceafc7b`, `7309ce93ad07`, `8e7f71872b58`, `910920cb4ef3`, `b34a3cf8d6f8`, `b58fcd84d576`, `c435e33600e0`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
+`7477f56180ec614891cb2d9b01afab9c3042d9992908a08a937ba7d824593b08`.
 
 | File | Records | Made at | sha256 |
 |---|---:|---|---|
@@ -215,15 +215,15 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `edge/atof-mbf-single-mbf32.vec` | 66 | `5a4c4586488c` | `faa2e615afcc9947fee70b67a068fbbb08d08716a98f0655b1284f9867533547` |
 | `edge/atof-ne-mbf40.vec` | 66 | `2ba1093a7e59` | `26ab79378af41720416a3cc6873bff454fbe9a5f013a37014630ac32418b15bb` |
 | `edge/atof-ne-single-mbf32.vec` | 66 | `2ba1093a7e59` | `650372e1ef16af483588a90c19c524086a8061f70b0dfe89716e9c87646f7438` |
-| `edge/fadd-mbf-ieee32.vec` | 82 | `8e7f71872b58` | `d28df04132c86cc2efa40cd28baf394226f27fc63cc164e5c2f892b3124883a0` |
-| `edge/fadd-mbf-mbf32.vec` | 70 | `8e7f71872b58` | `845c36335bd4d3d0c722a2ee0b07a070e9495dfa3e8582fc96af8f639ca336bb` |
-| `edge/fadd-mbf-mbf40.vec` | 71 | `8e7f71872b58` | `e653921f84a8d4713010a6dea6d7a60159828e719c6f45b1a13f955c0cd47235` |
+| `edge/fadd-mbf-ieee32.vec` | 84 | `910920cb4ef3` | `5af6c6ffc7568a974f3f29f59a3dac0421f4e68db75b1005d338254579246beb` |
+| `edge/fadd-mbf-mbf32.vec` | 72 | `910920cb4ef3` | `e7c7f03f55576b4c2e6d94f41bbe24f552c8733366cdab72a5ac7ef8478c038e` |
+| `edge/fadd-mbf-mbf40.vec` | 73 | `910920cb4ef3` | `d0d5132bf0040b2544ee66129178da60f9bf7b2c106d6d06b804e0c09e83eaff` |
 | `edge/fadd-mbf-single-ieee32.vec` | 82 | `8e7f71872b58` | `43e0dec99791ae47c79919bf18dd34771911e02e781e4d8681f6127bc4ecd8fb` |
 | `edge/fadd-mbf-single-mbf32.vec` | 70 | `8e7f71872b58` | `095f08d58b45703405c938b80b0c17526e652b65e0b813b9ff23475b56911127` |
 | `edge/fadd-mbf-single-mbf40.vec` | 71 | `8e7f71872b58` | `3cdf555817a24c34dde324982e6ba822e93a81379979240b15c29f05efe57afe` |
-| `edge/fadd-ne-ieee32.vec` | 82 | `8e7f71872b58` | `4f28af1dda6d3aee29a30600415c6942f1b3e051e28bb7960dbbfce6212256e7` |
-| `edge/fadd-ne-mbf32.vec` | 70 | `8e7f71872b58` | `01caacf158d514d8c16ce1903f9f761b86004906138967a5b0df4fef6ea3b564` |
-| `edge/fadd-ne-mbf40.vec` | 71 | `8e7f71872b58` | `2d901ab79eae21956bb7d57b75e192097f35311f0e30e351af4652f296ce5087` |
+| `edge/fadd-ne-ieee32.vec` | 84 | `910920cb4ef3` | `138d0b22ac4c52d9764bcdb13fd5e40e774b87de43080895edd865a6981a8b4f` |
+| `edge/fadd-ne-mbf32.vec` | 72 | `910920cb4ef3` | `5ed6cd9b5875f2f70b1cc1e4c1d0dce86e42b99d78abfbf5631371bb8710a5a3` |
+| `edge/fadd-ne-mbf40.vec` | 73 | `910920cb4ef3` | `fa58e94cd331c5b9cb2930924f52b6aa1f2070b072a5a88a2ccd721b5f385d9e` |
 | `edge/fadd-ne-single-ieee32.vec` | 82 | `8e7f71872b58` | `c24bf5b45ed434011acb957e5501c64fd2c19303f93b5fdb723e0a34b98fa219` |
 | `edge/fadd-ne-single-mbf32.vec` | 70 | `8e7f71872b58` | `76dbd3df1b8eb04ef3e38823e0ebcf022b9d6a26e75cf581fc67f6b4cdcc1a2f` |
 | `edge/fadd-ne-single-mbf40.vec` | 71 | `8e7f71872b58` | `c7eeec3b57235d106faf8029e09458d0bc0015c959083088c6f6863d3c100192` |
@@ -239,15 +239,15 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `edge/fcmp-ne-single-ieee32.vec` | 33 | `8e7f71872b58` | `c313ad1299209d646c11e5812c2f2865dbf460a5aad1e1bd813c400ee1cc9b12` |
 | `edge/fcmp-ne-single-mbf32.vec` | 22 | `8e7f71872b58` | `56dd008ef1b49355fcaa3e262b8cfae745a89031856a687da4c48bfbdb4c5f18` |
 | `edge/fcmp-ne-single-mbf40.vec` | 22 | `8e7f71872b58` | `723b7dd66f3ea78d097d0a2ac1c62f8bc1088998417a20efa0f45811bb998271` |
-| `edge/fdiv-mbf-ieee32.vec` | 82 | `8e7f71872b58` | `9f4927946c827ebe9531671f27f83172b8d09da1ca1152978862d43cda40ffc1` |
-| `edge/fdiv-mbf-mbf32.vec` | 70 | `8e7f71872b58` | `6c88cb5f2aa0cf8c0b49a9dc9c24b1cfcc853a6b15b3e56a1fc68bbb37cc46ed` |
-| `edge/fdiv-mbf-mbf40.vec` | 71 | `8e7f71872b58` | `514ee2a2be8829cded602f476877489bb453d6114d6076094cdcef3bf7f0db09` |
+| `edge/fdiv-mbf-ieee32.vec` | 84 | `910920cb4ef3` | `22df9c6c7994f966821a46dfc4a88e568659f9e53bf831de2182071024b8397f` |
+| `edge/fdiv-mbf-mbf32.vec` | 72 | `910920cb4ef3` | `f08eb45e5111a171fa319d11894fbfdc3344c9c23fe0888fd94d22e8ba3c47cf` |
+| `edge/fdiv-mbf-mbf40.vec` | 73 | `910920cb4ef3` | `fd9f9f13ed43d769a05b79ac41747bac0cf96cc800946f89c20051abe83a819d` |
 | `edge/fdiv-mbf-single-ieee32.vec` | 82 | `8e7f71872b58` | `d0439bcb15b2de655655d5c16f18f293cbeae1c0b1909a9deb84ea61356f54a3` |
 | `edge/fdiv-mbf-single-mbf32.vec` | 70 | `8e7f71872b58` | `2279bc188d653d99d125dfdf9f7eaec9d7f49324667ec0417cc19c6064e71084` |
 | `edge/fdiv-mbf-single-mbf40.vec` | 71 | `8e7f71872b58` | `dc34f3f404073f14a260bdc11e9e633cf29ece2ea8a3e9f103f3a077525fae51` |
-| `edge/fdiv-ne-ieee32.vec` | 82 | `8e7f71872b58` | `cab43548caa58e75e7ccdac934566cbb9baa22adc9cf4b4c8f27dc59dbabf71a` |
-| `edge/fdiv-ne-mbf32.vec` | 70 | `8e7f71872b58` | `de3a4e1cdf530ca77a01d16186eafd4e0c6d13d78689c54cf2685f103714d99c` |
-| `edge/fdiv-ne-mbf40.vec` | 71 | `8e7f71872b58` | `13816fba194c0de03f55258ca3fb982b2a9d16f2c3d33b2da24ad575d805906f` |
+| `edge/fdiv-ne-ieee32.vec` | 84 | `910920cb4ef3` | `6e9c3035d863324ece275f5dea52e8f7f1653d8f39a1787c8d4a7807fc9e9f14` |
+| `edge/fdiv-ne-mbf32.vec` | 72 | `910920cb4ef3` | `9f7cea27749fefa45bc33d3c5e85267847b47d877a21ad79bc504a5be59a4e66` |
+| `edge/fdiv-ne-mbf40.vec` | 73 | `910920cb4ef3` | `09e05db956654f226716409055da75753b1a1ad974b1f54903c2d7d2b2d6a430` |
 | `edge/fdiv-ne-single-ieee32.vec` | 82 | `8e7f71872b58` | `1571fd1b7f17b53334edcf00ef47cfb3bf18c0425fc178349fbbdeeba4d1b3ed` |
 | `edge/fdiv-ne-single-mbf32.vec` | 70 | `8e7f71872b58` | `39046ab85eab4bbb5f6c9404ecdabd673d145d0ec42fa79813312107a12ea7a3` |
 | `edge/fdiv-ne-single-mbf40.vec` | 71 | `8e7f71872b58` | `eac61c1b95fe40e33db3078c99bde9e7ebd2334c9a1c331ce31746e497001d4b` |
@@ -295,15 +295,15 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `edge/fld-ne-single-mbf32.vec` | 168 | `8e7f71872b58` | `2494a77f745d2ee1c86ea03a2e2cfbc5131bac2fc84b7ea196be3427aed357d6` |
 | `edge/fld-ne-single-mbf40.vec` | 192 | `8e7f71872b58` | `b786085b81b027dc5270f387ac4dbcd31a053e4c025806c604e05b76fb124f6e` |
 | `edge/fld-ne-single-mbf64.vec` | 144 | `8e7f71872b58` | `2b59750765e2f34b869be8a4c8de806fc772f838c3e1162477df2296884081e7` |
-| `edge/fmul-mbf-ieee32.vec` | 82 | `8e7f71872b58` | `a1a2e20e706b047295ccf542f85df8899f1050702b81c4bef19b9b2590e2050b` |
-| `edge/fmul-mbf-mbf32.vec` | 70 | `8e7f71872b58` | `6ff8489ce8c54da3b79e65c6f021d170195d61d1c7f65abc7ff83abed28fdb77` |
-| `edge/fmul-mbf-mbf40.vec` | 71 | `8e7f71872b58` | `8e8360ff50dcb1c7f34769f1b4416da50c3ebcb663a57a609e4c7e4aa100898a` |
+| `edge/fmul-mbf-ieee32.vec` | 84 | `910920cb4ef3` | `d79da00eebecfcf59051135b3a97e5c6d35d6fc0a39fa1647bc5e1bb3fbb03e8` |
+| `edge/fmul-mbf-mbf32.vec` | 72 | `910920cb4ef3` | `f5d09a013532dd84ea6a36056bb04f76e202435ba86249296756ba5fbba400d6` |
+| `edge/fmul-mbf-mbf40.vec` | 73 | `910920cb4ef3` | `c14e1308a04144c077114e13e6c307134800369ade59d8355836d930817d8c6c` |
 | `edge/fmul-mbf-single-ieee32.vec` | 82 | `8e7f71872b58` | `87ca3ce4fa96b91e6dcb4427ac89788b7863f42fc6895a658817be1bcf28c27f` |
 | `edge/fmul-mbf-single-mbf32.vec` | 70 | `8e7f71872b58` | `45514fe39d60a13e08e3e6023f49baca4b3422c422ab2e3a112aa528a2b00198` |
 | `edge/fmul-mbf-single-mbf40.vec` | 71 | `8e7f71872b58` | `57f81d502438ea0e2d046d24570d078a5244b4e0a6d5fe86f95a00f6388a4bc9` |
-| `edge/fmul-ne-ieee32.vec` | 82 | `8e7f71872b58` | `1e9059a8e002b582201b8efb87cac85051cb9d05a06003e78c6e6b54d76704ea` |
-| `edge/fmul-ne-mbf32.vec` | 70 | `8e7f71872b58` | `ef4da8451446d216fc9032b113626c96010c2bb31482e6593d2abec1fda3c6cd` |
-| `edge/fmul-ne-mbf40.vec` | 71 | `8e7f71872b58` | `07c42d6f8b6648a5513fb61c5b623d12f38b58801f163d038faf9b0f6384b65c` |
+| `edge/fmul-ne-ieee32.vec` | 84 | `910920cb4ef3` | `3e453090e969aa203e7ac1f2895d73ca09e5a659584bb5724fc0525931b8199b` |
+| `edge/fmul-ne-mbf32.vec` | 72 | `910920cb4ef3` | `7bd45466ff260c64a99495b27666addb02bb7ec80a5c989b53aeee6741a544e5` |
+| `edge/fmul-ne-mbf40.vec` | 73 | `910920cb4ef3` | `6c12d7a3f4d557ab327341a65d3e4bf5a1d23e93064db8610c26c4bf08411e50` |
 | `edge/fmul-ne-single-ieee32.vec` | 82 | `8e7f71872b58` | `ef1478bad4f9992520c5dabc4ecae09e1e91afa5a69d9043ebc6d86b4a2ba801` |
 | `edge/fmul-ne-single-mbf32.vec` | 70 | `8e7f71872b58` | `a87103109115d0a18e463d4e14fafe2302182750074b1150d53020d4c2ec260b` |
 | `edge/fmul-ne-single-mbf40.vec` | 71 | `8e7f71872b58` | `4e8f3a5b376b472765fa19e99619f6a972378de296202c4a35a4d05b5b4e8b9d` |
@@ -319,15 +319,15 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `edge/fsqrt-ne-single-ieee32.vec` | 40 | `8e7f71872b58` | `dee20c16d3b1ed90599e66146a9f85d06c827d9cebad2bbd73d5ed7b0ee45816` |
 | `edge/fsqrt-ne-single-mbf32.vec` | 34 | `8e7f71872b58` | `96a642b1ecd599eac46688f2388dc5fd789a2c35a374e4d746d6799620828194` |
 | `edge/fsqrt-ne-single-mbf40.vec` | 37 | `8e7f71872b58` | `91f331eab4ed38a1010d43ad7e4bb695bb6806d1c7b82957ef4401b9f4d60e18` |
-| `edge/fsub-mbf-ieee32.vec` | 82 | `8e7f71872b58` | `3db7f6ca7401e321add7571827770dea602a40c8a427561225be441d8e30bf44` |
-| `edge/fsub-mbf-mbf32.vec` | 70 | `8e7f71872b58` | `1b93fbe8673bec0b55958a270b0ad9afb029f68868666ad900d78542a4e1206e` |
-| `edge/fsub-mbf-mbf40.vec` | 71 | `8e7f71872b58` | `c45ccc0b13ecdd40d6ace8d08df4af41bc161525d71966cf26a62473a15532bd` |
+| `edge/fsub-mbf-ieee32.vec` | 84 | `910920cb4ef3` | `7c6277a320cfc8106656c9bda93962c893d9f7a014d9530f78e28f0e29c83bf2` |
+| `edge/fsub-mbf-mbf32.vec` | 72 | `910920cb4ef3` | `211c051fc8202fd17bb14184463e9750a9730fe60f4626ff6e9d14a1fcda1e33` |
+| `edge/fsub-mbf-mbf40.vec` | 73 | `910920cb4ef3` | `65628438039fe4ead2a1e4a5a28fc9b6cfc66a2d4c9cc2fadead9ffd9fd01635` |
 | `edge/fsub-mbf-single-ieee32.vec` | 82 | `8e7f71872b58` | `c4283de6e4c932fd50a285571bcbb1ea66abc3eaf478ab7c515b89fe3f0abeea` |
 | `edge/fsub-mbf-single-mbf32.vec` | 70 | `8e7f71872b58` | `fc331e5b73775f03ee6e19ca9726b25f70ef1f1f960ad9904870ad8f8ff9466c` |
 | `edge/fsub-mbf-single-mbf40.vec` | 71 | `8e7f71872b58` | `1d0c29d833ee4e3d1280ca43f213506e9ab20d6a341463623f849ef74018e94d` |
-| `edge/fsub-ne-ieee32.vec` | 82 | `8e7f71872b58` | `3a865d6e947c039f02b157dc0d162090aca35758e1dc6f6b323d262f7feea881` |
-| `edge/fsub-ne-mbf32.vec` | 70 | `8e7f71872b58` | `253e2b37f2ba7a24ae4518f4c8c1f65ae67a09a4b181b87498af7c295bfc5708` |
-| `edge/fsub-ne-mbf40.vec` | 71 | `8e7f71872b58` | `b5d62fa2c773b130cc0cf113837f575c25fba4e7eedb344b300ae9f0ddc57b15` |
+| `edge/fsub-ne-ieee32.vec` | 84 | `910920cb4ef3` | `87747073827eb03440c3d3855a7ace6c30b07b9a4c6e1f8c885cebcbef82f2ad` |
+| `edge/fsub-ne-mbf32.vec` | 72 | `910920cb4ef3` | `10fbf2bc34884566cb20f6a7a005eae9285ba2ffabbbc9c1a526731b9424e29f` |
+| `edge/fsub-ne-mbf40.vec` | 73 | `910920cb4ef3` | `58dba8439db7ebf785dc4d667e35da7e3ee95ec52d3ca867aaa4b20ff385b23d` |
 | `edge/fsub-ne-single-ieee32.vec` | 82 | `8e7f71872b58` | `740f69091ec75cc906e00b51d3e7c758df6a12b0a198970a85e447faaeb1489d` |
 | `edge/fsub-ne-single-mbf32.vec` | 70 | `8e7f71872b58` | `0bb9627761b350f829ea83cda4799199860d7b77cc5158f434cdc7e9b4607ecd` |
 | `edge/fsub-ne-single-mbf40.vec` | 71 | `8e7f71872b58` | `de844e1527a2c490a67c4764de8067eb7d1bc13c9cc5ea066cb1377322cb4cbe` |

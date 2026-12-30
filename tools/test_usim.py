@@ -586,6 +586,42 @@ class Vectors(unittest.TestCase):
         # and the one-cycle multiplier
         self.run_files(FLOAT_VECTORS)
 
+    def test_usim_float_register_source(self):
+        # guards: a register-source FADD, FSUB, FMUL, FDIV or FSQRT ($48-$4B, $4D: src is R[s], CMD's bit 6)
+        # differing from ref.exact, or changing R[s]; SRCR is a path of its own beside SRC's OPBUF load (ooap
+        # issue 62). The float vectors' operands, formats and modes, each record twice: A in R[d] and B in R[s]
+        # with d != s, then A in both (d == s).
+        import make_fw
+        image = make_fw.build(1)[0]
+
+        def go(card, cmd, regsel, fmt, opbuf=bytes(8)):
+            self.assertIsNotNone(card.scalar(cmd, regsel=regsel, fmt=fmt, opbuf=opbuf), hex(cmd))
+            return card.errcode
+
+        for path in FLOAT_VECTORS:
+            with self.subTest(path.relative_to(ROOT).as_posix()):
+                failures, n = [], 0
+                for k, rec in enumerate(usim.read_vectors(path)):
+                    op, mode, fmt, rfmt = rec["op"], rec["mode"], rec["fmt"], rec["result_fmt"]
+                    d, s = k % 8, (k + 3) % 8
+                    for b, src in ((rec["b"], s), (rec["a"], d)):
+                        card = usim.Card(image)
+                        card.control = 0x02 | mode
+                        err = go(card, 0x01, d << 4, fmt, rec["a"])       # src's load: ref.exact counts it
+                        if src != d:
+                            err = go(card, 0x01, src << 4, fmt, b)        # and not A's
+                        before = (card.mant.ram[src], card.exp.ram[src], card.signs[src])
+                        err |= go(card, op | 0x40, (d << 4) | src, fmt)
+                        after = (card.mant.ram[src], card.exp.ram[src], card.signs[src])
+                        err |= go(card, 0x02, d, rfmt)
+                        want, _, want_err, _ = exact.run(op, mode, fmt, rec["a"], b, rfmt)
+                        got = (bytes(card.opbuf), err, after if src != d else before)
+                        n += 1
+                        if got != (want, want_err, before):
+                            failures.append((k, src == d, got, (want, want_err, before)))
+                self.assertEqual(failures[:3], [])
+                self.assertTrue(n)
+
 
 @unittest.skipUnless(HAVE_MPMATH, "no mpmath")
 class Skeleton(unittest.TestCase):
