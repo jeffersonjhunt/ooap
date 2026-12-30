@@ -334,7 +334,11 @@ only shrinks against `contracts/calls.sym`, the frozen one.
 `fldv` and `fstv` (`ucode/sfloat.uc`) are FLD's and FST's job-safe entries, through pointers A and D; FLD and FST
 share their format code with them (`fldcvt`, `fstcvt`). The exact integer entries (`ucode/fixint.uc`, ooap issue 46's
 step 4: `fxmul`, `fxdiv`, `imul`, `idiv`, `ildv`, `istv`, `icmp`) work on raw 32-bit values at bits 39-8, on the
-product's parts, DSTEP, TSTLT and the raw formats; `jargs2` (`kernel.uc`) puts ARGS2 in R13.
+product's parts, DSTEP, TSTLT and the raw formats; `jargs2` (`kernel.uc`) puts ARGS2 in R13. The float arithmetic
+(`sfloat.uc`, step 6), FADD, FSUB, FMUL, FDIV and FSQRT, works on RW (src, then the result) and RT (R[d], by `getd`,
+which brings S[d] over by TSTX) and ends with R[d] = RW; MBF mode's rounding as GW-BASIC's $ROUNS does it is
+`mbfrnd`, and `rnde` is `round` by the even rule in either mode. FXMUL, FXDIV and FXRECIP (`fixint.uc`) read OPBUF
+raw and through format 8, and write it back raw.
 
 **The registers the routines share** (`kernel.uc`'s names, in `ucode/names.uc`, which an overlay includes too): R8 (RM) the mode word, the argument latch as read,
 FMT and the mode in its exponent; R9 (RW) the working value; R10 and R11 (RT, RK) temporaries; R12 (RJ) and R13

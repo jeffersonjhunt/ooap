@@ -1,6 +1,6 @@
 ; Fixed point and integer, $0600-$07FF (design.md, "Control store map"): the call table's exact integer entries
 ; 13-19 (ooap issue 46, step 4; contracts/firmware.md, "The call table"), on the one-cycle multiplier's parts, DSTEP,
-; TSTLT and the raw formats. The scalar FXMUL, FXDIV and FXRECIP come later (step 6), built on these.
+; TSTLT and the raw formats; and the scalar commands FXMUL, FXDIV and FXRECIP (step 6), built on them, at the end.
 ;
 ; An integer here is raw: a 32-bit value at mantissa bits 39-8, bits 7-0 0, as RAWS and RAWU load it, two's
 ; complement, or unsigned where an entry reads RM's FLAG_UNSIGNED (the job's FLAGS, which jrest puts in RM). The
@@ -193,3 +193,46 @@ udiv32: a=RT mi=NOP,OR,ZA
         seq=CJP cond=N next=uneg
         seq=CRTN
 uneg:   a=RW b=RW mi=RAMF,SUBS,ZA carry=ONE seq=CRTN
+
+; -- FXMUL ($20), FXDIV ($21) and FXRECIP ($22): the scalar fixed-point commands (contracts/host.md) -------------
+; OPBUF[0-3] = FixedMul or FixedDiv of OPBUF[0-3] and OPBUF[4-7], or FixedRecip of OPBUF[0-3]: fxmul's and fxdiv's
+; words, and udiv32's. They ignore REGSEL and FMT, so they need no args. a is read raw (RAWS, at bits 39-8); b, at
+; OPBUF[4-7], through format 8 (INT32HI), which gives its magnitude at bits 31-0 and its sign, made raw here. The
+; answer is stored raw, bytes 0-3; FXDIV's flags are fxdiv's.
+
+fxab:   dsrc=IMM imm=8 mi=NOP,OR,DZ vmem=LDFMT                   ; b, OPBUF[4-7]
+        dsrc=OPBUF b=RT mi=RAMF,OR,DZ ei=RAMF,OR,DZ sgn=XBAR
+        dsrc=IMM imm=FMT_RAWS mi=NOP,OR,DZ vmem=LDFMT            ; a, OPBUF[0-3]
+        dsrc=OPBUF b=RW mi=RAMF,OR,DZ ei=RAMF,OR,DZ
+        a=RT mi=NOP,OR,ZA
+        dsrc=ALIGN align=LIMM imm=8 a=RT b=RT mi=RAMF,OR,DZ sgn=TSTA flags   ; |b| at bits 39-8; N: b < 0
+        seq=CJP cond=N next=fxabn
+        seq=CRTN
+fxabn:  a=RT b=RT mi=RAMF,SUBS,ZA carry=ONE seq=CRTN             ; b, negative
+
+fxmulc: seq=CJS next=fxab
+        seq=CJS next=fxmul
+fxput:  a=RW mi=NOP,OR,ZA ei=NOP,OR,ZA host=OPBUF                ; the format latch RAWS (or RAWU): bits 39-8
+        seq=CRTN host=DONE
+fxdivc: seq=CJS next=fxab
+        seq=CJS next=fxdiv
+        seq=CJP next=fxput
+
+; FixedRecip: 0xFFFFFFFF / x unsigned, by udiv32: the dividend (2^32 - 1) x 2^15 across RW (127) and Q (2^40 -
+; 2^15); x = 0 gives 0xFFFFFFFF
+fxrcpc: dsrc=IMM imm=FMT_RAWU mi=NOP,OR,DZ vmem=LDFMT
+        dsrc=OPBUF b=RT mi=RAMF,OR,DZ ei=RAMF,OR,DZ sgn=CLR      ; x, unsigned; the quotient positive
+        a=RT mi=NOP,OR,ZA flags                                  ; Z: x = 0
+        seq=CJP cond=Z next=fxr0
+        dsrc=ZERO mi=NOP,EXNOR,DZ                                ; all 40 bits 1
+        dsrc=ALIGN align=LIMM imm=15 mi=QREG,OR,DZ               ; Q: bits 39-15
+        dsrc=IMM imm=127 b=RW mi=RAMF,OR,DZ flags                ; RW: 127; N clear for the first step
+        seq=CJS next=udiv32
+        seq=CJP next=fxput
+fxr0:   dsrc=ZERO b=RW mi=RAMF,EXNOR,DZ
+        dsrc=IMM imm=$FF a=RW b=RW mi=RAMF,NOTRS,DA
+        seq=CJP next=fxput
+
+        .map $20 fxmulc
+        .map $21 fxdivc
+        .map $22 fxrcpc

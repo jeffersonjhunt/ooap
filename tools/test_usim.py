@@ -34,6 +34,11 @@ KERNEL = ROOT / "ucode" / "kernel.uc"
 UCODE = ROOT / "ucode"
 # the vectors bank 0's routines cover so far (AP8 group 1): FLD's round trips run the primitives
 COVERED = sorted((ROOT / "vectors").glob("*/fld-*.vec")) + [ROOT / "vectors" / "job" / "sync-mbf.vec"]
+# ooap issue 46, step 6: the scalar fixed-point commands, and the float arithmetic on the one-cycle multiplier, the
+# barrel shifter and DSTEP, over the basic and edge vectors in every mode
+FX_VECTORS = sorted(p for s in ("basic", "edge") for p in (ROOT / "vectors" / s).glob("fx*.vec"))
+FLOAT_VECTORS = sorted(p for s in ("basic", "edge") for op in ("fadd", "fsub", "fmul", "fdiv", "fsqrt")
+                       for p in (ROOT / "vectors" / s).glob(f"{op}-*.vec"))
 try:
     import mpmath  # noqa: F401
     HAVE_MPMATH = True
@@ -561,6 +566,26 @@ class Vectors(unittest.TestCase):
                 self.assertEqual((failures[:3], skipped), ([], 0))
                 self.assertTrue(n)
 
+    def run_files(self, paths):
+        import make_fw
+        image = make_fw.build(1)[0]
+        self.assertTrue(paths)
+        for path in paths:
+            with self.subTest(path.relative_to(ROOT).as_posix()):
+                n, failures, skipped = usim.run_vectors(image, path)
+                self.assertEqual((failures[:3], skipped), ([], 0))
+                self.assertTrue(n)
+
+    def test_usim_fx_vectors(self):
+        # guards: the microcode's FixedMul, FixedDiv or FixedRecip differing from the reference on any vector,
+        # edges included
+        self.run_files(FX_VECTORS)
+
+    def test_usim_float_vectors_new_datapath(self):
+        # guards: FADD, FSUB, FMUL, FDIV or FSQRT differing from the reference after the move to the barrel shifter
+        # and the one-cycle multiplier
+        self.run_files(FLOAT_VECTORS)
+
 
 @unittest.skipUnless(HAVE_MPMATH, "no mpmath")
 class Skeleton(unittest.TestCase):
@@ -602,7 +627,7 @@ class Skeleton(unittest.TestCase):
 
     def test_badop_noucode_and_the_job_entry(self):
         card = usim.Card(self.image)
-        for cmd, err in ((0x06, 0x10), (0x80, 0x10), (0x08, 0x40), (0x43, 0x40)):
+        for cmd, err in ((0x06, 0x10), (0x80, 0x10), (0x18, 0x40), (0x43, 0x40)):
             self.assertIsNotNone(card.scalar(cmd))
             self.assertEqual((card.errcode, card.status & usim.ST_ERR), (err, usim.ST_ERR), hex(cmd))
         self.assertIsNotNone(card.scalar(0x00))
