@@ -13,7 +13,7 @@ vectors 0.3, gwbasic 0.1, each changed in place since 0.6 (no OO-AP has shipped)
 **For a consumer:** host 0.4's JOB is 44 bytes (it was 24), the operations are renumbered (VFXMUL and VFXDIV are gone:
 VMUL and VDIV on FIXED), and the job vectors carry the new record, so a consumer of host 0.3 or vectors 0.2 takes the
 new headers and vectors together. The frozen call table, `contracts/calls.sym`, grows at its end from 13 entries to 21
-(`fxmul` to `jargs2`); the first 13 are unchanged. No measured counts yet: the HLE keeps `docs/spec.md` section 7's estimates
+(`fxmul` to `jargs2`); the first 13 are unchanged. No measured counts yet: the HLE keeps `docs/spec.md`'s estimates
 until a release carries `counts.sym`. Not yet in microcode: VFIR, VBIQUAD and VSORT (the issue's step 16).
 
 The array-processor design, step 7 (ooap issue 46): the job operations the lane unit doesn't take, in bank 0's
