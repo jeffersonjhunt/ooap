@@ -223,7 +223,9 @@ more saturates with OVF.
 - **Nearest-even** (ROUND 1) **is the correctly rounded mode:** every result is the true value rounded once, a half
   to even, on guard, round and sticky.
 - **SINGLE** (CONTROL bit 7): every result is rounded once, to 24 bits. Rounding to 32 bits and then again on an
-  MBF32 store would now and then give a different answer from GW-BASIC's.
+  MBF32 store would now and then give a different answer from GW-BASIC's. A register that holds a 32-bit value
+  (loaded or computed without SINGLE) used under SINGLE gives an undefined result: a host sets SINGLE before it
+  loads the registers it uses.
 - **Fixed point** (FXMUL, FXDIV, FXRECIP, and in jobs VMUL and VDIV on FIXED and VFXRECIP) doesn't round: it is the
   spec's C definitions exactly ([the spec, section 5](../docs/spec.md#5-number-formats)), with FixedDiv's answers
   and flags where id's code has none (0.4, below).
@@ -787,6 +789,9 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
   run, DERR and DPSTEP naming it; an overlay's step runs whatever the overlay loaded at the run has for its number,
   the host's to define again after another UCLOAD; AUTO, and the registers, on an APPEND record are ignored;
   UNSIGNED with FIXED in a DOP is `E_BADJOB`.
+- **0.4, the float routines' follow-ups (ooap issue 62; the owner, 2026-12-30), in place:** a 32-bit register used
+  under SINGLE is undefined; FMT 16 and up sets BADOP on a load or a store, as 8-15 do (the front end had taken
+  FMT's low 4 bits).
 - **0.4, the rules left unclear (ooap issue 49), decided by the owner, in place:** when AUTO fires and its
   `E_PARAM`s; a bit-reversed operand reverses the element index, COUNT a multiple of 2^*b*, and not on MATMUL, VPOLY
   or VFIR; VFIR's sum has no shift; DOP's constant, and VRAMP and VRAND open in a DOP; DSEEK's life, VLD and VST not
