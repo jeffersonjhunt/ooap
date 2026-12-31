@@ -55,7 +55,9 @@ entry's depth and what it changes go in calls.sym; a scalar routine deeper than 
 jnext, which serves one, has a fixed depth; no call-table entry may end or write a scalar command (HOST DONE, TEXT
 or OPBUF). An overlay is refused for a call or a branch into bank 0 that isn't a call-table entry, for JMAP and
 CJV (both take their address from the mapping RAM), and for any operation whose deepest call path, through the
-table's depths, is more than 5. Its header's k is the highest entry it uses + 1, and `needs` bit 0 is set when a
+table's depths, is more than 5. Bank 0's job operations, which JMAP reaches with the stack empty, are held to the
+same 5, a command served at jnext counted in, and call jnext only at their top level (docs/microword.md, "The
+kernel and the primitives"). Its header's k is the highest entry it uses + 1, and `needs` bit 0 is set when a
 word uses VMEM's LDPTR.
 """
 
@@ -103,10 +105,11 @@ class Line:
 
 
 class Result:
-    def __init__(self, mc, listing, symbols, calls=None, ops=None):
+    def __init__(self, mc, listing, symbols, calls=None, ops=None, jobs=None):
         self.mc, self.listing, self.symbols = mc, listing, symbols
         self.calls = calls or []        # bank 0: [CallEntry], the call table in order
         self.ops = ops or {}            # an overlay: {job operation: its label}
+        self.jobs = jobs or {}          # bank 0: {job operation: (its label, its depth, its deepest path)}
 
 
 class CallEntry:
@@ -125,12 +128,15 @@ class CallEntry:
 class Summary:
     """What uasm knows of a routine from its words: its depth, what it changes, the words reached that end or write
     a scalar command, whether it can return (a CRTN reached), whether it can end the job instead, and whether it
-    can reach JZ or an empty word (the reset, which never replies: `resets`, the first such word)."""
+    can reach JZ or an empty word (the reset, which never replies: `resets`, the first such word). path is its
+    deepest call path, the routines called in turn; calls, its own level's calls, (the CJS word, its target); jnext,
+    a word at its own level or below that calls jnext (bank 0), or None."""
 
     def __init__(self):
         self.depth, self.changes, self.scalar_words = 0, set(), set()
         self.returns = self.ends = False
         self.resets = None
+        self.path, self.calls, self.jnext = [], [], None
 
 
 def strip_comment(text):
@@ -648,6 +654,9 @@ class Assembler:
         self.fields = {base | a: uw.decode(w) for a, w in image.items()}
         self.src = src
         self.memo, self.walking = {}, set()
+        self.names = {a: n for n, a in reversed(list(self.labels.items()))}     # an address's first label
+        self.jnext = self.labels.get("jnext") if self.bank == 0 else None
+        self.jobs = {}
         calls = self.check_stack(maps)
         if self.errors:
             raise AsmError(self.errors)
@@ -661,7 +670,8 @@ class Assembler:
                        needs)
         ops = {index - 0x100: self.map_labels[index][1] for index, _ in maps if index in mcfile.OVERLAY_MAP}
         return Result(mc, self.make_listing(image, src, maps), dict(sorted(self.labels.items(),
-                                                                            key=lambda kv: kv[1])), calls, ops)
+                                                                            key=lambda kv: kv[1])), calls, ops,
+                      self.jobs)
 
     # -- the stack: each routine's depth, and what it changes, from its words ------------------------------------
 
@@ -720,9 +730,13 @@ class Assembler:
             if a in seen:
                 continue
             seen.add(a)
+            if a == self.jnext and a != start and s.jnext is None:
+                s.jnext = a                 # a branch into jnext: its CRTN returns to this routine's caller
             if a in self.calls_in:          # a branch (a tail call) into the call table
                 t = self.summary(a)
-                s.depth, s.changes = max(s.depth, t.depth), s.changes | t.changes
+                if t.depth > s.depth:
+                    s.depth, s.path = t.depth, t.path
+                s.changes |= t.changes
                 s.returns, s.ends = s.returns or t.returns, s.ends or t.ends
                 continue
             f = self.fields.get(a)
@@ -759,9 +773,13 @@ class Assembler:
                     if t.ends:
                         self.stack_err(a, "a call to a routine that can end the job: the stack would keep this "
                                           "call's return; branch to it (CJP) instead")
-                    s.depth = max(s.depth, 1 + t.depth)
+                    if 1 + t.depth > s.depth:
+                        s.depth, s.path = 1 + t.depth, [self.names.get(target, f"${target:04X}")] + t.path
                     s.changes |= t.changes
                     s.scalar_words |= t.scalar_words
+                    s.calls.append((a, target))
+                    if s.jnext is None:
+                        s.jnext = a if target == self.jnext else t.jnext
                 todo.append(nxt)
             elif seq == "CRTN":
                 if cond != "NEVER":
@@ -770,7 +788,8 @@ class Assembler:
                     todo.append(nxt)
             elif seq == "CJV":              # serve: a scalar command's routine, which returns to our caller
                 if cond != "NEVER":
-                    s.depth = max(s.depth, SCALAR_DEPTH_CAP)
+                    if SCALAR_DEPTH_CAP > s.depth:
+                        s.depth, s.path = SCALAR_DEPTH_CAP, [f"a served command's routine, {SCALAR_DEPTH_CAP} deep"]
                     s.changes |= SERVED_CHANGES
                     s.returns = True
                 if maybe:
@@ -783,16 +802,38 @@ class Assembler:
         self.memo[start] = s
         return s
 
+    def check_job(self, index, addr):
+        """A bank 0 job operation: JMAP reaches it with the stack empty, so its depth, a command served at jnext
+        counted in, is what the stack holds at its deepest; and it calls jnext only at its top level, so the served
+        command runs at a fixed depth below it, whatever the routine's own helpers do."""
+        s = self.summary(addr)
+        ln, label = self.map_labels[index]
+        self.jobs[index - 0x100] = (label, s.depth, [label] + s.path)
+        if s.depth > STACK_DEPTH:
+            self.err(ln, f"job operation ${index - 0x100:02X}'s {label} goes {s.depth} deep through its calls "
+                         f"({' > '.join([label] + s.path)}): the Am2910's stack holds {STACK_DEPTH}, and a push "
+                         "past it writes over the top")
+        for a, target in s.calls:
+            t = self.summary(target)
+            if target != self.jnext and t.jnext is not None:
+                name = self.names.get(target, f"${target:04X}")
+                self.stack_err(a, f"job operation ${index - 0x100:02X}'s {label} calls {name}, which calls jnext "
+                                  f"(at ${t.jnext:04X}): a job calls jnext only at its top level, so a command "
+                                  "served there runs at a fixed depth")
+
     def stack_err(self, addr, msg):
         ln = self.src.get(addr & 0xFFF, (Line("?", 0, ""), ""))[0]
         self.err(ln, msg)
 
     def check_stack(self, maps):
         """Bank 0: every call-table entry's depth and changes worked out, none ending or writing a scalar command,
-        and every scalar routine within the cap. An overlay: every operation's deepest path within the stack."""
+        every scalar routine within the cap, and every job operation within the stack, calling jnext only at its
+        top level. An overlay: every operation's deepest path within the stack."""
         calls = []
         if self.bank == 0:
             for index, addr in maps:
+                if index >= 0x100 and addr != mcfile.NO_ROUTINE:
+                    self.check_job(index, addr)
                 if index < 0x100 and addr != mcfile.NO_ROUTINE:
                     s = self.summary(addr)
                     ln, label = self.map_labels[index]

@@ -358,6 +358,13 @@ AP8 (ooap issue 16) adds:
   own call, then `jrest` puts back what the job keeps. **`jend`**: JOBEND, the REPLY with the exception HOST ERR
   kept.
 
+**A job operation's stack** (ooap issue 69): JMAP reaches a job's routine with the stack empty, so what its calls
+push, a command served at `jnext` counted in (`jnext`'s call, then its own 3), is all the stack holds, and it goes
+at most 5 deep. A job calls `jnext` only at its top level, never from a routine it calls, so a served command's
+routine always runs at the same depth below JMAP, whatever the job's own helpers do. `uasm.py` refuses a bank 0 job
+operation that breaks either, and names its deepest path; an overlay's operations are held to the 5 through the
+call table's depths (contracts/firmware.md, "The call table").
+
 **The call table** (ooap issue 29), `$0080-$00FF` (`ucode/calls.uc`): an overlay's interface to bank 0, an entry a
 word that jumps to its routine. Its entries, their stack depths and what each changes are [contracts/firmware.md,
 "The call table"](../contracts/firmware.md#the-call-table). Two rules bind bank 0's microcode: no entry reaches HOST
