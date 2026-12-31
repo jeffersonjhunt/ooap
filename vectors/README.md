@@ -11,8 +11,8 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 - **Error distributions** of the card's transcendentals are recorded here at each microcode release: none yet.
 - **The check:** `tools/vecgen.py --check vectors` makes the set again and compares it byte for byte (`tools/check.sh` runs it).
 
-531 files, 26050 records, 2990688 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `635b5ceafc7b`, `7309ce93ad07`, `8e7f71872b58`, `910920cb4ef3`, `ad6df9226b44`, `b34a3cf8d6f8`, `b58fcd84d576`, `bdde1f49a746`, `c435e33600e0`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
-`d00717821a95281d406acd28c4831451210cc2e583fad3a330693c1e3df233dc`.
+531 files, 26171 records, 3056120 bytes, made at `2ba1093a7e59`, `5a4c4586488c`, `635b5ceafc7b`, `69f0c1db3c43`, `7309ce93ad07`, `8e7f71872b58`, `910920cb4ef3`, `ad6df9226b44`, `b34a3cf8d6f8`, `b58fcd84d576`, `bdde1f49a746`, `c435e33600e0`. `SHA256SUMS` holds each file's sum (`sha256sum -c SHA256SUMS`); its own sha256 is
+`588bffed8097ab9a4db74c3e4595d866b75a8df313dd16f0d838451952f49eb9`.
 
 | File | Records | Made at | sha256 |
 |---|---:|---|---|
@@ -462,10 +462,10 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `job/vgather-mbf.vec` | 7 | `b58fcd84d576` | `6a64194e74957b97053c7cd16dcefd33596735dc00fb4cad9a9b4deb87b0f9c4` |
 | `job/vgather-ne-single.vec` | 3 | `b58fcd84d576` | `a2eeed30cdfc39fe39e9498840ca2c4cf1f8a4b50162695ddbcf9f90ec128c52` |
 | `job/vgather-ne.vec` | 3 | `b58fcd84d576` | `7907f47ad0121480045ee78bfd75d758135197c61c4d54f8c99baf729d210d37` |
-| `job/vhist-mbf-single.vec` | 4 | `c435e33600e0` | `cc63b3684606531fbfbc5abfc528a243755e00635add797e591ad713cdba4d32` |
-| `job/vhist-mbf.vec` | 14 | `c435e33600e0` | `38191e76b4a58e6251f0b4d5940e90fca8a7f88946bc63d093d8c5fc360c9b9d` |
-| `job/vhist-ne-single.vec` | 4 | `c435e33600e0` | `8925ef37cca9a50eb8a27f10a339624711926e3872fa47884235b313f42b014b` |
-| `job/vhist-ne.vec` | 4 | `c435e33600e0` | `7cbcbac874f4e877f9ec535353d69ce56e1455e786298bdfe296b69d199572ee` |
+| `job/vhist-mbf-single.vec` | 17 | `69f0c1db3c43` | `c742070a12d618c48c9b67d915bca8a41f0f8f4fd63e2088748d2ea5c9f647a3` |
+| `job/vhist-mbf.vec` | 40 | `69f0c1db3c43` | `1de33feacdca0d6d916b9fd8613af9c7238d754316c79bea73c617786673af38` |
+| `job/vhist-ne-single.vec` | 17 | `69f0c1db3c43` | `303f0a2e7732cd60c26ca1d9188e66e98c2f125ccc6ef0e0eb1a82c4675e00a2` |
+| `job/vhist-ne.vec` | 17 | `69f0c1db3c43` | `9557413065abbb52727e33e1cf4c973d1b2ee0881a580bc1915d73919dc2f1bb` |
 | `job/vlerp-mbf-single.vec` | 5 | `b58fcd84d576` | `1963e7e39ce9ffcd9101933c9b79ba30fd7da012adbbb20b40de21d8b86e35cf` |
 | `job/vlerp-mbf.vec` | 17 | `b58fcd84d576` | `69e1a6f1deb20a63f2087a7ebd3b45bb1e73aaedadb9f76f18b2a70d11eefc93` |
 | `job/vlerp-ne-single.vec` | 5 | `b58fcd84d576` | `256f032ee948f502a04911d19993882190700baed4e1c61d925378699e1bef5e` |
@@ -520,10 +520,10 @@ Made by `tools/vecgen.py` from the reference model (`ref.exact`); don't edit the
 | `job/vscan-mbf.vec` | 12 | `c435e33600e0` | `323f238e7f34b816315b054f5c93e55e45f70a2bc37c065ab3953a0ad7209221` |
 | `job/vscan-ne-single.vec` | 3 | `c435e33600e0` | `811ae4b3b6df0c4bb59f574455e61dbb1586b36b3346cbd5937fa0f76e9ff84b` |
 | `job/vscan-ne.vec` | 3 | `c435e33600e0` | `e97068bb5fa651306ad57c8d001b466d99a189186b736b4fc4f959cf98ab79f0` |
-| `job/vscatter-mbf-single.vec` | 3 | `c435e33600e0` | `2639ec238869759f4f5fc006ba5ce3e1c3721f593df9d39d80e7c268c5a9ae68` |
-| `job/vscatter-mbf.vec` | 12 | `c435e33600e0` | `e92c3ae7b4b1e71148c51a6bc09e2de02b34c6ccbcd17b3b9a9c54056720eb1a` |
-| `job/vscatter-ne-single.vec` | 3 | `c435e33600e0` | `9d3de8347e89c116a93c21f341f6e70997c5b4044c7058604a8ed98138deb2ca` |
-| `job/vscatter-ne.vec` | 3 | `c435e33600e0` | `44c58b062d40f9dd63c6b3e743ba978a0dd8e16593b7c3908823a699b95dbf93` |
+| `job/vscatter-mbf-single.vec` | 16 | `69f0c1db3c43` | `2ac90f0bb0935cf66b23f021e2cdf26fa55ea573ea535df296453a90e2ea8550` |
+| `job/vscatter-mbf.vec` | 29 | `69f0c1db3c43` | `bc095336f8cc0de3c738179473f1cd780151f4af98b96527ed8dc68180c572f9` |
+| `job/vscatter-ne-single.vec` | 16 | `69f0c1db3c43` | `237cca4bb4b226c093f2d0f78af3f8bc86719c8270e0486bd7d102a437d2ad85` |
+| `job/vscatter-ne.vec` | 16 | `69f0c1db3c43` | `27718aea73963697807020ee040a7bcab9554be6c7dd33cd86992be98513c7ca` |
 | `job/vsel-mbf-single.vec` | 3 | `c435e33600e0` | `8bd1c5e4911f44ce9d31bc3db55879e3b253869432480690c04a6a90e2ef490d` |
 | `job/vsel-mbf.vec` | 12 | `c435e33600e0` | `400c603febd876c2c01ea12031bc03580e48fcb6e8ec7bd72af497fd92e50b5d` |
 | `job/vsel-ne-single.vec` | 3 | `c435e33600e0` | `922066329bdb628087e97a18f2605e6e5c339671fa13e9ae912359cf432358a2` |
