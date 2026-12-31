@@ -8,6 +8,11 @@ on its tag's Gitea release.
 - `contracts/host.md`, the direct mode (ooap issue 71): the questions the emulator's model of the 0.7 card met,
   settled in place (host 0.4, no version change): DSEEK, VLD's, VST's, VGATHER's and VSHUF's edges, refused issues
   and steps, DPSTEP, the pointers' bytes, the read-only registers, DONE at STOP and the resets, and CONTROL's RUN.
+- `vectors/job/` (ooap issue 69, item 1): VSCATTER and VHIST over each index format A takes, not INT8's alone: FIXED,
+  MBF40 and IEEE32 indices with fractions either side of 0, NaN, the infinities and huge values, through a D that
+  steps forward, back and not at all; INT16 and INT32 indices signed and unsigned; and VHIST on FIXED with SAT and
+  UNSIGNED over bins at and either side of 0 and at the range's ends. New records in the existing files (vectors
+  0.3, no version change); bank 0's microcode answers every one as `ref.jobs` does.
 
 ## 0.7 (2026-12-30, tag `ooap-0.7`)
 
