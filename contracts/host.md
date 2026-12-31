@@ -76,7 +76,7 @@ effect.
 | `$6D` | DSTAT | read | the direct mode's status: the bits below |
 | `$6E` | DERR | read | the direct mode's status code, as a REPLY's: 0, the class's or the protocol's |
 | `$6F` | VL | read/write | the vector length in lanes, 1-64 |
-| `$70-$74` | DSEEK | read/write | a handle (+0-1) and a byte offset in it (+2-4): DIN writes there instead, until the next issue's run ends; handle 0 is off |
+| `$70-$74` | DSEEK | read/write | a handle (+0-1) and a byte offset in it (+2-4), taken at the write of +4: DIN writes there instead, until the next issue's run ends; handle 0 is off |
 | `$75-$76` | DELEM | read | the first exception's lane or element, `$FFFF` (`OOAP_JR_NONE`) with none |
 | `$77` | DPSTEP | read | the step of the program that had it, `$FF` (`OOAP_DP_NONE`) with none |
 | `$78` | DCTL | read/write | bit 0 IEN (`OOAP_DC_IEN`): DONE or ERR interrupt, through DP_ISR's OWN; bit 6 IACK (`OOAP_DC_IACK`), a strobe, reads 0, clears DSTAT's IRQ; the rest 0 |
@@ -642,6 +642,15 @@ needs neither the slices nor the ring. How it shares the card is [the spec, sect
 - **DSEEK's life** (ooap issue 49): a seek holds from its write through the next issue's run, so that run's VLD and
   VST use it, and goes off when that run ends, a lone DOP's or a program's. DIN writes step its offset; VLD and VST
   don't, so each VLD or VST in a program uses the offset as the seek left it.
+- **A seek is taken at the write of DSEEK's last byte, +4** (ooap issue 71): writing +0-3 alone changes nothing
+  yet, so a host turns a seek off by writing handle 0 and then +4. It is checked then: the handle must be one the
+  card has (not `$FFFF`, which only a program's JOB step names) and the offset inside it, less than its size; an
+  offset equal to the size is past its end. **DSEEK reads back its five bytes as last written,** not the offset as
+  DIN's writes have stepped it: a host knows where DIN writes by counting its own writes, as for DWPTR. When the seek
+  goes off at a run's end, or at a reset, DSEEK reads 0.
+- **The seek names its handle, and each use checks it again** (ooap issue 71): a DIN write, VLD, VST or VGATHER
+  whose seek's handle is gone is `E_HANDLE`, and one whose offset is no longer inside it (the handle freed and
+  allocated again smaller) is `E_RANGE`, each with nothing moved.
 - **DWIN** (`$30-$3F`): 16 bytes of DRPTR's register from DRPTR's byte on; past the register's last byte it reads
   `$FF`. **Reading it has no side effect**, as for every register here: the host moves the window by writing
   DRPTR.
@@ -662,15 +671,33 @@ needs neither the slices nor the ring. How it shares the card is [the spec, sect
   VDOT, VMAX, VMIN) writes the destination's lane 0, and VMAX's and VMIN's index lane 1. VLD loads VL lanes into the
   destination, and VST stores the first source's, at DSEEK's handle and offset: one whose VL lanes don't fit inside
   the handle from that offset is refused (ERR, DERR `E_RANGE`) and moves nothing. VGATHER loads each destination
-  lane from the table at DSEEK's handle, by the index in the first source's lane: an index outside the table reads 0
-  for that lane and raises OPERR, as a bounded address unit does. **Open** (ooap issues 46 and 49): where SAXPY,
-  VLERP, VCLAMP and VSEL, which take three inputs, find their third, and where VRAMP and VRAND find R[s] and
-  R[s+1] (and VRAND writes its seed back); until it is settled they are `E_BADJOB` in a DOP.
+  lane from the table at DSEEK's handle and offset, by the index in the first source's lane: entry *i* is the lane's
+  width of bytes at the offset + *i* × the width, and an index whose entry isn't wholly inside the handle (negative,
+  or past its end) reads 0 for that lane and raises OPERR, as a bounded address unit does. **VLD, VST and VGATHER
+  with no seek on** are refused, `E_HANDLE` (ooap issue 71), and move nothing. **VSHUF** takes each lane's index
+  from the second source's lane as unsigned at the lane width; an index past the register's last lane at that width
+  (64 / *w*, *w* the width in bytes) gives 0 for that lane, with no exception. **Open** (ooap issues 46 and 49):
+  where SAXPY, VLERP, VCLAMP and VSEL, which take three inputs, find their third, and where VRAMP and VRAND find R[s]
+  and R[s+1] (and VRAND writes its seed back); until it is settled they are `E_BADJOB` in a DOP.
 - **DRUN** (`$6C`): writing *n* runs prepared program *n* (PROG_DEF), BUSY set in the same cycle. A program whose AUTO
   bit is set also runs when DIN's write fills VL lanes of its input register (PROG_DEF's AUTO). A program's JOB
   steps wait for a ring job under way to end; its DOP steps don't.
 - **At a program's end** DWPTR is put at its input register's byte 0, DRPTR at its output register's byte 0 (if it
   has one), and DSEEK off, as at a lone DOP's end.
+- **A lone DOP is a run of one step** (ooap issue 71). At its write, `$6B`, only its operation and bits are
+  checked (the table's `E_BADJOB` row, below); what hangs on VL and DSEEK (VL lanes fitting a register, VLD's, VST's
+  and VGATHER's seek and range) is checked at its run, as a program's step is, so the issue is made and the run ends
+  at that step as the table's last row says, DPSTEP `$FF`. A host tells the two apart by DONE (below).
+- **A refused issue** (ooap issue 71): a DOP or DRUN refused at its write is an issue that runs nothing. It clears
+  DONE, ERR, the class, DERR, DELEM and DPSTEP as any issue does, then sets ERR and DERR its code; BUSY isn't set
+  and DONE stays clear. So a host always sees why a DOP or DRUN was refused, whatever came before, and tells a
+  refusal at the write (ERR with DONE clear) from a run's end (DONE set). Nothing else changes: the registers, the
+  pointers, VL, and DSEEK, which stays on for the next issue.
+- **CONTROL's RUN clear** (ooap issue 71) halts the microcode sequencer, not the lane unit. A direct run's DOP steps
+  go on; a JOB step, built-in or an overlay's, is a routine on the sequencer, so it doesn't start, or stops where it
+  is, until RUN is set again (CONTROL's STEP runs it a microcycle at a time). BUSY holds meanwhile.
+- **Times** (ooap issue 71): the contract promises no direct instruction's or step's length, and a host waits on
+  BUSY or DONE. The spec's section 7 gives the estimates; they are reported, and no test checks them.
 
 **DSTAT** (`$6D`), DERR, DELEM and DPSTEP:
 
@@ -684,11 +711,15 @@ needs neither the slices nor the ring. How it shares the card is [the spec, sect
 
 - **DERR** is the status a REPLY would have had: 0, an exception's `E_OVF`-`E_OPERR`, or a refusal's code.
 - **DELEM** is the first exception's lane, or a JOB step's element; **DPSTEP** the step of the program that had it.
-- An issue (DOP's `$6B`, DRUN, an AUTO start) clears DONE, ERR, the class, DERR, DELEM and DPSTEP.
+- An issue (DOP's `$6B`, DRUN, an AUTO start), refused or not, clears DONE, ERR, the class, DERR, DELEM and DPSTEP.
 - **The first error wins** (ooap issue 49): DERR keeps the first status set since the last issue, and a later one
   doesn't replace it. A refused write during a run sets ERR and DERR (`E_BUSY`) at once; the run's own status is set
   at its end, with DONE, and goes in DERR only if DERR is still 0. DSTAT's class, DELEM and DPSTEP keep the run's
   first exception whatever DERR holds.
+- **A step refused at its run** (ooap issue 71) sets DERR its code at that step, if DERR is still 0, so its code
+  comes before the run's own status, an earlier step's exception, which DERR then doesn't take. DPSTEP names the
+  refused step only when no step before it had an exception: with one, the class, DELEM and DPSTEP keep that first
+  exception, as above, so the three always describe one event.
 - **An IRQ with BUSY set is a refused write** (ooap issues 44 and 49): the run's DONE follows and sets IRQ again. So
   a host that takes the interrupt (DCTL's IEN) reads DERR and writes IACK once BUSY clears, not at the first IRQ.
 
@@ -696,25 +727,26 @@ needs neither the slices nor the ring. How it shares the card is [the spec, sect
 
 | Case | What happens |
 | --- | --- |
-| A write to any direct register but DCTL while BUSY | ignored; ERR set, DERR the protocol's `E_BUSY`; the run goes on |
+| A write to any direct register but DCTL while BUSY | ignored; ERR set, DERR the protocol's `E_BUSY`; the run goes on. A write to a register that is read-only (DWIN, DSTAT, DERR, DELEM, DPSTEP) or kept (`$62-$63`, `$79-$7A`) isn't one: it is ignored, BUSY or not, with no error (ooap issue 71) |
 | DIN past a register's last byte | the write is dropped; ERR, DERR `E_RANGE`; DWPTR stays at the end: after the write of byte 63 it reads byte 63, and each DIN write after it is dropped this way until DWPTR is written or a program's end moves it. **DWPTR reads 63 both before and after byte 63 is written** (ooap issue 46): the pointer is 6 bits and doesn't carry. A host knows a register is full by counting its own writes (64 from byte 0); one past it is DERR `E_RANGE` |
-| DWPTR or DRPTR written with a byte past 63 (+0) or a register past 15 (+1) | refused; ERR, DERR the protocol's `E_PARAM`; the pointer unchanged, both bytes |
-| DSEEK naming a handle the card doesn't have, or an offset past its end | refused at the seek; ERR, DERR the protocol's `E_HANDLE` or `E_RANGE`; DIN writes are dropped until a good seek or the next issue's run ends |
+| DWPTR or DRPTR written with a byte past 63 (+0) or a register past 15 (+1) | refused; ERR, DERR the protocol's `E_PARAM`; that byte unchanged. Each byte is taken at its own write (ooap issue 71), so in a 16-bit store a good +0 stands when +1 is refused |
+| DSEEK naming a handle the card doesn't have (`$FFFF` included), or an offset at or past its end | refused at the seek's +4; ERR, DERR the protocol's `E_HANDLE` or `E_RANGE`; DIN writes are dropped until a good seek or the next issue's run ends, with no error of their own (the seek's was the first) |
 | DIN, after a good DSEEK, past the seek's handle's end | the write is dropped; ERR, DERR `E_RANGE` |
-| VLD or VST whose VL lanes don't fit inside DSEEK's handle from its offset | refused; ERR, DERR `E_RANGE`; nothing moved |
-| VGATHER with an index outside the table at DSEEK's handle | that lane reads 0 and the instruction runs on; OPERR, the first kept in DSTAT and DELEM |
-| DRUN of a program not defined, or DOP with an unknown operation or bad bits | refused; ERR, DERR `E_BADJOB`; nothing changes |
+| VLD, VST or VGATHER with no seek on, or whose seek's handle is gone | refused at its run; ERR, DERR the protocol's `E_HANDLE`; nothing moved (ooap issue 71) |
+| VLD or VST whose VL lanes don't fit inside DSEEK's handle from its offset, or VGATHER whose seek's offset is no longer inside its handle | refused at its run; ERR, DERR `E_RANGE`; nothing moved |
+| VGATHER with an index whose entry isn't wholly inside DSEEK's handle from its offset | that lane reads 0 and the instruction runs on; OPERR, the first kept in DSTAT and DELEM |
+| DRUN of a program not defined, or DOP with an unknown operation or bad bits | refused at the write, an issue that runs nothing ("A refused issue"); ERR, DERR `E_BADJOB`, DONE clear; nothing else changes |
 | An exception inside a run (OVF and the rest) | the run goes on, as a job does; the first is kept in DSTAT, DELEM and DPSTEP |
-| A program's step refused at its run (an overlay step's `E_NOUCODE`, a VLD's or VST's `E_RANGE`, a DOP step whose VL lanes don't fit, `E_BADJOB`) (ooap issue 46) | the run ends at that step: nothing of the step is written and the steps after it don't run; ERR, DERR its code (the first error still wins), DPSTEP the step; then DONE, and DWPTR, DRPTR and DSEEK as at any program's end. What the steps before it wrote stays |
+| A program's step refused at its run (an overlay step's `E_NOUCODE`, a VLD's, VST's or VGATHER's `E_HANDLE` or `E_RANGE`, a DOP step whose VL lanes don't fit, `E_BADJOB`), or a lone DOP's (ooap issues 46 and 71) | the run ends at that step: nothing of the step is written and the steps after it don't run; ERR, DERR its code (the first error still wins), DPSTEP the step unless an earlier step had an exception ("A step refused at its run"), `$FF` for a lone DOP; then DONE, and DWPTR, DRPTR and DSEEK as at any program's end. What the steps before it wrote stays |
 
 **The resets:**
 
 | Event | A run under way | The vector registers | The prepared programs | DWPTR, DRPTR, DSEEK, VL, DCTL, DSTAT |
 | --- | --- | --- | --- | --- |
 | CONTROL's RESET (the scalar unit's) | goes on | kept | kept | kept |
-| STOP (the protocol's `$02`) | stops between steps; ERR, DERR the protocol's `E_ABORTED` | kept | kept | reset |
-| DP_CTRL's RESET, /RESET | stops at once; ERR, DERR `E_ABORTED` | kept, as vector memory is | kept, as handles are | reset |
-| FREEALL | stops as at STOP; then every program freed, then every handle (so no `E_BUSY`) | cleared to 0 | all freed | reset |
+| STOP (the protocol's `$02`) | stops between steps; DONE and ERR, DERR the protocol's `E_ABORTED` | kept | kept | reset |
+| DP_CTRL's RESET, /RESET | stops at once; DONE and ERR, DERR `E_ABORTED` | kept, as vector memory is | kept, as handles are | reset |
+| FREEALL | stops as at STOP, so a JOB step under way ends first; then every program freed, then the registers cleared, then every handle (so no `E_BUSY`); FREEALL's REPLY comes after all of it | cleared to 0 | all freed | reset |
 | FWRESTART, power-on | gone | cleared to 0 | all freed | reset, DSTAT 0 |
 | MEM_FREE of a handle a program names | not touched | – | the program keeps it; MEM_FREE answers `E_BUSY` | – |
 | OODOS's `AP_CLOSE` (PROG_FREE of all, with CLEAR) | OODOS waits for BUSY to clear | cleared to 0 | all freed | reset, DSTAT, DERR and DELEM 0 |
@@ -796,6 +828,12 @@ version and the ooap commit it was made from, and defines `OOAP_HOST_MAJOR` and 
 - **0.4, the float routines' follow-ups (ooap issue 62; the owner, 2026-12-30), in place:** a 32-bit register used
   under SINGLE is undefined; FMT 16 and up sets BADOP on a load or a store, as 8-15 do (the front end had taken
   FMT's low 4 bits).
+- **0.4, the direct mode's open questions (ooap issue 71; the owner, 2026-12-30), in place:** a seek taken at
+  DSEEK's +4, checked at each use and read back as written; VLD, VST and VGATHER with no seek on `E_HANDLE`;
+  VGATHER's table at the seek's offset; VSHUF's index past the register 0; a lone DOP's checks at its write and at
+  its run; a refused DOP or DRUN an issue that runs nothing; a step refused at its run and DPSTEP; DWPTR's and
+  DRPTR's bytes each taken at its write; read-only and kept registers ignored with no error; DONE at STOP and the
+  resets, and FREEALL after a JOB step; CONTROL's RUN and a direct run; no times promised.
 - **0.4, the rules left unclear (ooap issue 49), decided by the owner, in place:** when AUTO fires and its
   `E_PARAM`s; a bit-reversed operand reverses the element index, COUNT a multiple of 2^*b*, and not on MATMUL, VPOLY
   or VFIR; VFIR's sum has no shift; DOP's constant, and VRAMP and VRAND open in a DOP; DSEEK's life, VLD and VST not

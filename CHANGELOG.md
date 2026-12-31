@@ -3,6 +3,12 @@
 ooap's releases, newest first. Each release's full notes (its contracts' versions and how a consumer takes it) are
 on its tag's Gitea release.
 
+## Unreleased
+
+- `contracts/host.md`, the direct mode (ooap issue 71): the questions the emulator's model of the 0.7 card met,
+  settled in place (host 0.4, no version change): DSEEK, VLD's, VST's, VGATHER's and VSHUF's edges, refused issues
+  and steps, DPSTEP, the pointers' bytes, the read-only registers, DONE at STOP and the resets, and CONTROL's RUN.
+
 ## 0.7 (2026-12-30, tag `ooap-0.7`)
 
 0.6 with the array-processor design (ooap issue 46, decided by the owner 2026-12-30), steps 2 to 7: the 44-byte JOB,
