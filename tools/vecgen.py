@@ -904,12 +904,89 @@ def new_op_cases(op, mode, rng):
     return out
 
 
+def index_cases(op, mode, rng):
+    """VSCATTER's and VHIST's indices in each format A takes (ooap issue 69): FIXED, MBF40 and IEEE32 with fractions
+    either side of 0, NaN and the infinities, and huge values, through a D that steps forward, back (so a negative
+    index lands) and not at all; INT16 and INT32 indices signed and unsigned, through a D that steps back, so their
+    top bit shows; and in mode `mbf` the integer formats at D, VHIST on FIXED with SAT and UNSIGNED (UNSIGNED the
+    indices', never FIXED's add) over bins at and either side of 0 and at the range's ends."""
+    sm = x.MBF32 if mode & x.SINGLE else x.MBF40
+    out = []
+    fidx = {                                    # A's elements in each float format, and their width code
+        x.FIXED: (J.W4, [0x28000, -0x8000, 0x5555, -0x1C000, 0x7FFFFFFF, -0x80000000, 0x7FFFF, 8 << 16]),
+        x.MBF40: (J.W8, [F(27, 10), F(-1, 2), F(1, 3), F(-7, 4), F(2 ** 40), -F(2 ** 100), 8 - F(1, 2 ** 29),
+                         F(8)]),
+        x.IEEE32: (J.W4, [F(27, 10), 0x7FC00000, F(1, 3), F(-7, 4), 0x7F800000, 0xFF800000, F(2 ** 100),
+                          7 + F(999, 1000)]),
+    }
+    back = {                                    # for D from its element 7 back: negatives land, 8 and past don't
+        x.FIXED: [-0x8000, -0x18000, -0x6E666, -0x78000, 0x28000, 0x70000, -0x80000000, 0xFFFF],
+        x.MBF40: [F(-1, 2), F(-3, 2), F(-69, 10), F(-15, 2), F(5, 2), F(7), -F(2 ** 40), F(-8)],
+        x.IEEE32: [F(-1, 2), F(-3, 2), F(-69, 10), F(-15, 2), 0xFF800000, F(7), 0xFFC00001, F(-8)],
+    }
+    iidx = {
+        x.INT16: (J.W2, [0xFFFF, 0x8000, 0x7FFF, 1, 0, 0xFFFE, 3, 7]),
+        x.INT32: (J.W4, [0xFFFFFFFF, 0x80000000, 0xFFFFFFFE, 2, 5, 0x7FFFFFFF, 0, 6]),
+    }
+
+    def rounded(fi, vals):
+        bits = 32 if fi == x.MBF40 else 24
+        return [v if isinstance(v, int) else x.round_bits(v, bits, "even") for v in vals]
+
+    def case(fmt, fi, wi, idx, flags=0, wd=J.W8, d=None, b=None, **kw):
+        n = len(idx)
+        uses_b = op == J.VSCATTER or flags & J.ACC
+        slots = -(-16 * J.WIDTH_BYTES[wd] // 8)
+        if fmt in J.INTEGER:
+            vals = b if b is not None else [int_random(rng, fmt, bool(flags & J.UNSIGNED)) for _ in range(n)]
+            mem_b = handle(-(-n * J.WIDTH_BYTES[wd] // 8), fmt, J.WIDTH_BYTES[wd], vals)
+            mem_d = handle(slots, fmt, J.WIDTH_BYTES[wd], d or [])
+        else:
+            mem_b = handle(n, fmt, False, [job_value(rng, fmt, mode, op) for _ in range(n)])
+            mem_d = handle(16, fmt, False, d or [])
+        mem = {1: handle(-(-n * J.WIDTH_BYTES[wi] // 8), fi, J.WIDTH_BYTES[wi], idx), 3: mem_d}
+        if uses_b:
+            mem[2] = mem_b
+        job = J.Job(op, flags, count=n, a=1, b=2 if uses_b else 0, d=3, fmt=fmt, param=fi, scalar=2,
+                    widths=J.widths(wi, wd, wd), **kw)
+        out.append((job, job_regs(rng, mode), mem))
+
+    for fi, (wi, vals) in fidx.items():
+        case(sm, fi, wi, rounded(fi, vals))
+        case(sm, fi, wi, rounded(fi, back[fi]), doff=7, strd=-1)
+        case(sm, fi, wi, rounded(fi, vals), doff=5, strd=0)
+    for fi, (wi, vals) in iidx.items():
+        case(sm, fi, wi, vals, J.UNSIGNED, doff=7, strd=-1)
+        case(sm, fi, wi, vals, doff=7, strd=-1)
+    if mode == 0:
+        case(x.INT32, x.INT16, J.W2, iidx[x.INT16][1], J.UNSIGNED, wd=J.W4, doff=7, strd=-1)
+        case(x.INT16, x.INT32, J.W4, iidx[x.INT32][1], J.UNSIGNED | J.SAT, wd=J.W2, doff=7, strd=-1)
+        case(x.FIXED, x.FIXED, J.W4, back[x.FIXED], J.SAT, wd=J.W4, doff=7, strd=-1)
+        case(x.FIXED, x.INT16, J.W2, iidx[x.INT16][1], J.UNSIGNED, wd=J.W4, doff=7, strd=-1)
+        if op == J.VHIST:
+            # bins at -1, -1/2, just under the top, -2^-16, 0, the top, the bottom, 1/2 under the top: each takes
+            # two adds, so -1/2 crosses 0 and the top ones pass it (wrapped, or held with SAT)
+            bins = [-0x10000, -0x8000, 0x7FFF0000, -1, 0, 0x7FFFFFFF, -0x80000000, 0x7FFF8000]
+            twice = [0, 1, 2, 3, 4, 5, 6, 7, 7, 6, 5, 4, 3, 2, 1, 0]
+            for fi, wi in ((x.INT16, J.W2), (x.INT32, J.W4), (x.INT8, J.W1)):
+                case(x.FIXED, fi, wi, twice, J.SAT | J.UNSIGNED, wd=J.W4, d=bins)
+                case(x.FIXED, fi, wi, twice, J.UNSIGNED, wd=J.W4, d=bins)
+            case(x.FIXED, x.FIXED, J.W4, [k << 16 | 0x8000 for k in twice], J.SAT, wd=J.W4, d=bins)
+            case(x.FIXED, x.INT16, J.W2, twice, J.ACC | J.SAT | J.UNSIGNED, wd=J.W4, d=bins,
+                 b=[0x10000, -0x10000, 0x8000, 2, -1, -0x7FFFFFFF, -0x80000000, 0x10000] * 2)
+            case(x.FIXED, x.FIXED, J.W4, [k << 16 for k in twice], J.ACC | J.SAT, wd=J.W4, d=bins,
+                 b=[0x10000, -0x10000, 0x8000, 2, -1, -0x7FFFFFFF, -0x80000000, 0x10000] * 2)
+    return out
+
+
 def job_cases(op, mode, rng):
     """Each operation's cases in a mode; the refusals with mode 0's."""
     bits = x.prec(mode)
     sm = x.MBF32 if mode & x.SINGLE else x.MBF40
     if op in NEW_OPS:
         out = new_op_cases(op, mode, rng)
+        if op in (J.VSCATTER, J.VHIST):
+            out += index_cases(op, mode, rng)
     elif op in MAP_OPS:
         out = map_cases(op, mode, rng)
     elif op == J.VFXRECIP:
