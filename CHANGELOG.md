@@ -13,6 +13,9 @@ on its tag's Gitea release.
   steps forward, back and not at all; INT16 and INT32 indices signed and unsigned; and VHIST on FIXED with SAT and
   UNSIGNED over bins at and either side of 0 and at the range's ends. New records in the existing files (vectors
   0.3, no version change); bank 0's microcode answers every one as `ref.jobs` does.
+- `tools/uasm.py` (ooap issue 69, item 2): bank 0's job operations are held to the Am2910's 5-deep stack, counted
+  from JMAP with a command served at `jnext` in it, and call `jnext` only at their top level; a bank 0 that breaks
+  either is refused with the deepest path named (docs/microword.md, "The kernel and the primitives").
 
 ## 0.7 (2026-12-30, tag `ooap-0.7`)
 

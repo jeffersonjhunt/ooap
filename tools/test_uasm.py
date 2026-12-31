@@ -473,6 +473,59 @@ class Overlays(Case):
             .call fst
         """, line=7, has="ends or writes a scalar command")
 
+    def test_job_stack_depth_within_limit(self):
+        # bank 0's job operations: JMAP reaches each with the stack empty, and a command served at jnext adds
+        # jnext's own call, serve's and the served routine's 2; uasm refuses a deeper one, or one whose helper
+        # calls jnext, so the resident microcode assembles only within the Am2910's 5
+        bank0 = pathlib.Path(__file__).resolve().parent.parent / "ucode" / "bank0.uc"
+        jobs = uasm.assemble(bank0, crom=False).jobs
+        self.assertIn("vscatter", [label for label, _, _ in jobs.values()])
+        for op, (label, depth, path) in jobs.items():
+            self.assertLessEqual(depth, uasm.STACK_DEPTH, f"${op:02X} {label}: {' > '.join(path)}")
+        kernel = """
+            .bank 0
+            idle:   seq=CJS cond=HOST next=serve
+                    seq=CJP cond=JOB next=job
+                    seq=CJP next=idle
+            serve:  seq=CJV
+            job:    seq=JMAP
+            jnext:  seq=CJP cond=HOST next=jserve
+                    seq=CRTN
+            jserve: seq=CJS next=serve
+                    seq=CRTN
+            jend:   seq=CJP next=idle host=JOBEND
+            nop:    seq=CRTN host=DONE
+            h1:     seq=CJS next=h2
+                    seq=CRTN
+            h2:     seq=CRTN
+            .map $00 nop
+            .mapjob $25 op
+        """
+        r = self.asm(kernel + """
+            op:     seq=CJS next=h1                 ; 2 deep
+                    seq=CJS next=jnext              ; 1 + jnext's 3: 4
+                    seq=CJP next=jend
+        """)
+        self.assertEqual(r.jobs[0x25][1], 4)
+        self.refused(kernel + """
+            op:     seq=CJS next=h3                 ; h3 > h4 > h5 > h6 > h1 > h2: 6 deep
+                    seq=CJP next=jend
+            h3:     seq=CJS next=h4
+                    seq=CRTN
+            h4:     seq=CJS next=h5
+                    seq=CRTN
+            h5:     seq=CJS next=h6
+                    seq=CRTN
+            h6:     seq=CJS next=h1
+                    seq=CRTN
+        """, line=18, has="goes 6 deep")
+        self.refused(kernel + """
+            op:     seq=CJS next=elem
+                    seq=CJP next=jend
+            elem:   seq=CJS next=jnext              ; jnext below the top level: 1 + 1 + 3, within 5
+                    seq=CRTN
+        """, line=20, has="calls jnext only at its top level")
+
     def test_uasm_counts_the_counter_among_an_entrys_changes(self):
         # an entry that loads the Am2910's counter, or counts it down, changes it: an overlay can't keep a loop's
         # count there across the call
