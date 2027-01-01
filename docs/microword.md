@@ -395,7 +395,7 @@ exponent bits, saturating with OPERR). A caller that rounds a store to 24 bits s
 ## A job's arguments, the format latch between elements, and text (AP7)
 
 **Decided (AP7) by the owner on 2026-12-18; the first revised by the owner on 2026-12-19 (AP8).** AP6 left these
-three for AP7 to settle with the jobs' reference ([docs/ref.md, "Jobs"](ref.md#jobs-ap7-2026-12-18)). Nothing here
+three for AP7 to settle with the jobs' reference ([docs/ref.md, "Jobs"](ref.md#jobs-ap7-2026-12-18-host-04s-job-ooap-issue-46)). Nothing here
 changes `microword.py`'s fields or codes: each uses one of the format latch's free codes 9-15. AP8 built them in
 `usim.py` (ooap issue 16).
 

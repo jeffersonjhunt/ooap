@@ -34,7 +34,7 @@ This page also records what GW-BASIC's routines do, read line by line, and the o
 | Flags | OVF, UNF, DZ, OPERR, BADOP (a format code of 8 or more), INEXACT |
 
 The rest of the scalar set (FST alone, FMOV, FNEG, FABS, the transcendentals, FTOA and ATOF) and the jobs are later
-milestones' (the plan, section 6); AP5's part is [above](#what-ap5-adds-2026-12-18), AP7's [below](#jobs-ap7-2026-12-18). Every value is a Python `Fraction`, and `ref.gw` works in Python's integers. The
+milestones' (the plan, section 6); AP5's part is [below](#what-ap5-adds-2026-12-18), and so is AP7's ([Jobs](#jobs-ap7-2026-12-18-host-04s-job-ooap-issue-46)). Every value is a Python `Fraction`, and `ref.gw` works in Python's integers. The
 square root is exact by `math.isqrt`. AP3 needs nothing from mpmath; its tests use mpmath as an independent check of
 the square root.
 
@@ -147,7 +147,7 @@ match it bit for bit; `ref.exact` measures it.
 - **Measured:** 20,000 seeded operands an operation and mode, all within 1 ulp of the correctly rounded value, with
   the same flags; the hardest reductions are bit for bit. The vectors' `card/` set
   holds the card's bits for `bound/`'s operands, and `tools/test_vecgen.py` holds them within `bound/`'s ulps.
-- **The constant ROM** (`tools/crom.py`) has the design's 40-bit words, 1,044 of 8K used, each entry rounded to
+- **The constant ROM** (`tools/crom.py`) has the design's 40-bit words, 1,042 of 8K used, each entry rounded to
   nearest:
   - the circular and hyperbolic tables and their gains, at 2^-61;
   - π/2 and ln 2 to 96 bits;
