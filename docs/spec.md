@@ -305,7 +305,7 @@ operations"](../contracts/host.md#job-operations).
    integer formats and FIXED, the operations contract (a) marks L run in the lane unit, a slot at a time, which gives
    the same results as element by element; the rest run in the slices' microcode. Reductions (VSUM, VDOT,
    VMAX and VMIN) and FFT passes are exact in that order; the order is part of the result. Each operation's steps,
-   and what ACC and COMPLEX do, are [docs/ref.md, "Jobs"](ref.md#jobs-ap7-2026-12-18), which `ref.jobs` runs.
+   and what ACC and COMPLEX do, are [docs/ref.md, "Jobs"](ref.md#jobs-ap7-2026-12-18-host-04s-job-ooap-issue-46), which `ref.jobs` runs.
 4. **An exception** (OVF, UNF, DZ or OPERR) doesn't end the job (the plan's question 8, (b)): the element gets the
    saturated or flushed result the scalar unit would give, or the integer rules' wrapped or saturated one, and the job
    runs on. The card keeps the first exception

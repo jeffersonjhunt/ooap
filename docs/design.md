@@ -158,8 +158,9 @@ The datapath is 13 Am2901-style 4-bit slices (3 for the exponent, 10 for the man
 | Flags | Z, N, C, V, normalized (bit 39), exponent sign, sticky, loop zero, host and job requests | Registers |
 
 **The register file's split** (the plan's question 6): a scalar command can run between a job's elements, so the
-two never share scratch registers. R8–R11 are the scalar routines', R12–R15 the job loops'; the microassembler
-checks it.
+registers are split: a scalar routine never writes R12–R15, and a job's routine keeps nothing in R8–R11 across an
+element's end (it may use them within an element: the owner, 2026-12-19). The microassembler checks the scalar
+side.
 
 **Shifting**
 
@@ -192,25 +193,25 @@ routine is a new firmware image sent by the protocol's update, with no ROM to re
 | Field | Bits | Drives |
 | --- | --- | --- |
 | SEQ | 4 | Sequencer instruction: the Am2910's sixteen (JZ, CJS, JMAP, CJP, PUSH, JSRP, CJV, JRP, RFCT, RPCT, CRTN, CJPP, LDCT, LOOP, CONT, TWB) |
-| COND | 4 | Condition select: Z, N, C, V, normalized, exponent sign, exponent zero, sticky, element count zero, host command, job pending, Q0, packed half, halt request, always, never |
+| COND | 4 | Condition select: Z, N, C, V, normalized, exponent sign, exponent zero, sticky, element count zero, host command, job pending, Q0, pointer A's element index odd (AODD; it was the packed half), halt request, always, never |
 | NEXT / IMM | 12 | Branch target, or an immediate value for the D bus, the constant ROM address or a counter load |
 | MI | 9 | Mantissa slices: source, function, destination (2901 I0–I8) |
 | EI | 9 | Exponent slices: source, function, destination |
 | A, B | 4 + 4 | Register file addresses (shared by both slice groups) |
 | DSRC | 3 | D bus source: none, vector memory, host operand buffer, constant ROM, multiplier, aligner, immediate, LZC |
 | ALIGN | 3 | Barrel shifter direction and amount source (microword, exponent difference, LZC), 0–40 bits |
-| CARRY | 3 | Carry-in (0, 1, C) and shift fill (0, 1, sticky, Q) |
+| CARRY | 3 | Carry-in (0, 1, C) and shift fill (0, 1, sticky, this cycle's carry out, this cycle's F's top bit) |
 | MSEL | 4 | With DSRC's product, the part of the 32 × 32 product on D; otherwise the sign unit (DSTEP and TSTLT among its codes) |
 | VMEM | 4 | Vector memory read/write by the unit's element width, pointer select (A, B, D), step by stride, rows, LDPTR |
-| HOST | 4 | Update flags, write result buffer, set DONE, raise IRQ, clear sticky |
-| BANK, BRK, spare | 5 | 1 bit BANK (high microaddress bit: bank 0 resident, bank 1 overlay); 1 bit BRK, a microcode breakpoint; 3 reserved |
+| HOST | 4 | One bit latches the flags; the other three write OPBUF or TEXT, end a scalar command (DONE), report an error (ERR), clear sticky, end a job's element (ENDEL) or end the job (JOBEND) |
+| BANK, BRK, RSEL, spare | 5 | 1 bit BANK (high microaddress bit: bank 0 resident, bank 1 overlay); 1 bit BRK, a microcode breakpoint; 2 bits RSEL (the A and B addresses from REGSEL's nibbles); 1 reserved |
 
 The exact bit positions, and each field's codes, are [the spec's section 8](spec.md#8-the-microcode-engine).
 
 **Sequencer**
 
 - Behaves like an Am2910: its sixteen instructions, a 12-bit microaddress (plus BANK for 8K words), a 5-deep return stack and a 12-bit loop counter.
-- A **mapping R**AM (512 × 13), loaded with the microcode, turns a host scalar opcode or a job opcode into a routine entry address for JMAP.
+- A **mapping RAM** (512 × 13), loaded with the microcode, turns a host scalar opcode (for CJV) or a job opcode (for JMAP) into a routine's entry address.
 - A separate 16-bit **element counter** counts vector jobs, because the 2910 counter is only 12 bits.
 - **Pipelining:** conditions sample the flags from the previous microcycle. The microassembler enforces the one-cycle delay, so the emulator, the RTL and the FPGA card all run the same binary.
 - **Clock targets:** emulator — the card's clock modelled exactly; FPGA 25 MHz.
@@ -223,7 +224,7 @@ The exact bit positions, and each field's codes, are [the spec's section 8](spec
 | FMUL | One-cycle 32 × 32 product, its top 40 bits | \~8 |
 | FDIV | Non-restoring division by DSTEP, 1 bit per cycle (2901 Q register) | \~45 |
 | FSQRT | Non-restoring square root | \~80 |
-| FLT, FIX, FINT | Shift + normalize; truncate or floor | 10–20 |
+| FINT, FTRUNC | Shift + normalize; floor or truncate | 10–20 |
 | FXMUL | 16.16 multiply: the product's bits 47-16 | \~8 |
 | FXDIV | 16.16 divide by DSTEP, with `FixedDiv`'s overflow clamp and its answers where id's has none | \~45 |
 | FXRECIP | `0xffffffff / x` (DOOM's `dc_iscale`, sprite scales) | \~40 |
@@ -237,8 +238,9 @@ The exact bit positions, and each field's codes, are [the spec's section 8](spec
 **Toolchain**
 
 The microassembler, `uasm.py`, is Python, in this repository's `tools/` (the owner's decision 3). It has symbolic
-field names, macros for common sequences (align, normalize, round) and timing checks. It emits a `.MC` image for
-the firmware, the emulator, the FPGA and the control store, plus a listing that maps each microaddress back to its
+field names, macros (`.macro`), and checks of the pipeline's one-cycle delay, the register file's split and the
+stack's depth; normalize and round are routines the microcode calls (`norm` and `round`, `ucode/prim.uc`), not
+macros. It emits a `.MC` image for the firmware, the emulator, the FPGA and the control store, plus a listing that maps each microaddress back to its
 source line. A slow Python microcode simulator, `usim.py`, proves a microcode release against the vectors here,
 before any consumer takes it (the plan's question 15).
 
@@ -252,7 +254,7 @@ The control store is 8K × 72, split into two 4K banks by the BANK bit. Bank 0 h
 | --- | --- | --- |
 | `$0000`–`$00FF` | Kernel | Reset, idle loop, MAP dispatch, the job runner, JOB's arguments and pointer setup, the REPLY, the scalar command check between elements, error trap |
 | `$0100`–`$02FF` | Primitives | Unpack and pack for each format, align, normalize, round (both modes), sticky, overflow and underflow saturation. Every other block calls these |
-| `$0300`–`$05FF` | Scalar float | FLD, FST, FADD, FSUB, FCMP, FMUL, FDIV, FSQRT, FLT, FIX, FINT |
+| `$0300`–`$05FF` | Scalar float | FLD, FST, FADD, FSUB, FCMP, FMUL, FDIV, FSQRT, FINT, FTRUNC |
 | `$0600`–`$07FF` | Fixed point and integer | FXMUL, FXDIV, FXRECIP (bit-exact with `m_fixed.c`), 32-bit integer multiply and divide, int ↔ 16.16, the call table's integer entries |
 | `$0800`–`$0AFF` | Transcendentals | Circular and hyperbolic CORDIC cores, range reduction, FSIN, FCOS, FATAN, FATAN2, FEXP, FLN |
 | `$0B00`–`$0DFF` | Vector jobs | Shared element loop (widths, strides, rows, COUNT), the float formats' VADD…VCLAMP, VSUM, VDOT, VMAX/VMIN, VGATHER, VCONV, VPOLY, MATMUL, MAT4; scatter, scan, histogram, compress, expand, VCROSS (the lane unit takes the integer formats' element-wise work) |
